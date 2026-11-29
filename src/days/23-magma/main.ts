@@ -4,7 +4,7 @@ import {
   CHAMBER_BOTTOM_Y,
   CHAMBER_ROOF_Y,
   EMBER_COUNT,
-  MAX_LOBES,
+  FUME_WISP_COUNT,
   ROCK_CHIP_COUNT,
   SLAB_COLUMNS,
   STRATA_TIERS,
@@ -21,6 +21,7 @@ import {
   buildPressFrameAssembly,
   buildRockCoreAssembly,
   updateDikeGeometry,
+  updateLavaMantleGeometry,
   updateSillGeometry,
 } from './geometry';
 
@@ -44,15 +45,17 @@ const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _mat4 = new THREE.Matrix4();
 const _worldOriginNdc = new THREE.Vector3();
 const _worldPlusXNdc = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
+const _velDir = new THREE.Vector3();
 
-// 6 drifting dark vesicular basalt xenoliths staged visibly behind front (+Z) & back (-Z) quartz panes
+// 6 roof-stoped dark vesicular basalt xenoliths foundering asymmetrically in downwelling chamber troughs
 const XENOLITH_BASE: ReadonlyArray<readonly [number, number, number, number]> = [
-  [-0.42, -0.37, 0.485, 0.7],
-  [0.10, -0.39, 0.492, 1.9],
-  [0.46, -0.36, 0.482, 3.1],
-  [-0.38, -0.38, -0.485, 4.4],
-  [0.08, -0.39, -0.492, 5.2],
-  [0.44, -0.36, -0.482, 2.5],
+  [-0.50, -0.34, 0.456, 0.7],
+  [0.19, -0.45, 0.458, 1.9],
+  [0.53, -0.33, 0.454, 3.1],
+  [-0.46, -0.36, -0.456, 4.4],
+  [0.15, -0.44, -0.458, 5.2],
+  [0.50, -0.34, -0.454, 2.5],
 ];
 
 async function mountDay23Magma(): Promise<void> {
@@ -107,22 +110,22 @@ async function mountDay23Magma(): Promise<void> {
     }
   }
 
-  // Two restrained warm volcanic point lights (interior chamber glow + active intrusion crest glow)
-  const chamberGlowLight = new THREE.PointLight(0xe06d2b, 1.35, 3.4, 1.9);
-  chamberGlowLight.position.set(0, -0.38, 0.72);
+  // Two restrained warm volcanic point lights (tucked inside chamber behind quartz so glass never gets a glare flare!)
+  const chamberGlowLight = new THREE.PointLight(0xe06d2b, 0.85, 3.0, 2.0);
+  chamberGlowLight.position.set(0, -0.40, 0.42);
   stage.specimenGroup.add(chamberGlowLight);
 
-  const crestGlowLight = new THREE.PointLight(0xc93b2b, 0.75, 2.8, 2.0);
+  const crestGlowLight = new THREE.PointLight(0xc93b2b, 0.72, 2.8, 2.0);
   crestGlowLight.position.set(0, 0.48, 0.45);
   stage.specimenGroup.add(crestGlowLight);
 
   // Core geomechanics solver & GPU scene assemblies
-  // Boot pressurized in extensional rifting so radiating hairline fractures, swelling vertical dikes
-  // and braided pahoehoe crest/face spillovers are immediately visible on Frame 0!
+  // Boot pressurized in extensional rifting so angular en-echelon fractures, rising dikes,
+  // and heavy crusting-and-cracking pahoehoe lava flows over the basalt rim are alive on Frame 0!
   const sim = new TectonicMagmaSolver({
-    initialPressure: 0.78,
-    initialCompression: -0.54,
-    preWarmSec: 3.8,
+    initialPressure: 0.80,
+    initialCompression: -0.58,
+    preWarmSec: 4.8,
   });
   const materials = createMagmaMaterials();
 
@@ -280,6 +283,17 @@ async function mountDay23Magma(): Promise<void> {
       if (activeDrag === 'piston' || activeDrag === 'chamber' || activeDrag === 'core') {
         // Dragging vertically upward pumps hydraulic magma pressure upward; downward relieves
         sim.nudgePressure(-dy / 190);
+        // If dragging directly across the rock core / hot extruded lava, apply tactile viscoplastic squish!
+        if (activeDrag === 'core') {
+          updateNdc(ev.clientX, ev.clientY);
+          _raycaster.setFromCamera(_ndc, stage.camera);
+          const lavaHits = _raycaster.intersectObject(rockCore.coreHitMesh, false);
+          if (lavaHits.length > 0) {
+            const pt = lavaHits[0].point;
+            const speedGain = Math.min(1.0, Math.hypot(dx, dy) / 26);
+            sim.applySquishPoke(pt.x, pt.y, pt.z, 0.22 + speedGain * 0.24, 0.19);
+          }
+        }
       } else if (activeDrag === 'leftClamp' || activeDrag === 'rightClamp') {
         // Dragging inward toward the center increases compression; outward opens extensional tension
         const projAlongWorldX = projectDragAlongWorldX(dx, dy);
@@ -294,6 +308,14 @@ async function mountDay23Magma(): Promise<void> {
 
     const hit = raycastSpecimen(ev.clientX, ev.clientY);
     hoveredPart = hit;
+    if (hit === 'core') {
+      // Gentle compliant squish & silvery-skin wake when cursor glides across soft hot lava!
+      const lavaHits = _raycaster.intersectObject(rockCore.coreHitMesh, false);
+      if (lavaHits.length > 0) {
+        const pt = lavaHits[0].point;
+        sim.applySquishPoke(pt.x, pt.y, pt.z, 0.08, 0.16);
+      }
+    }
     if (hit === 'piston' || hit === 'chamber' || hit === 'core') {
       canvas.style.cursor = 'ns-resize';
     } else if (hit === 'leftClamp' || hit === 'rightClamp') {
@@ -366,33 +388,32 @@ async function mountDay23Magma(): Promise<void> {
   stage.onTick(({ dtSec, elapsedSec }) => {
     sim.step(dtSec);
 
-    // 1. Update Full-Skirted Hydraulic Piston Vertical Stroke & Chamber Melt Volume
+    // 1. Update Full-Skirted Hydraulic Piston Vertical Stroke & Deep Cauldron Melt Volume
     piston.ramGroup.position.y = sim.pistonTravel;
 
-    const plungerTopY = CHAMBER_BOTTOM_Y + 0.088 + sim.pistonTravel;
-    const meltBottomY = Math.min(CHAMBER_ROOF_Y - 0.11, plungerTopY - 0.012);
-    const meltHeight = Math.max(0.11, CHAMBER_ROOF_Y - meltBottomY);
+    const plungerTopY = CHAMBER_BOTTOM_Y + 0.024 + sim.pistonTravel;
+    const meltBottomY = Math.min(CHAMBER_ROOF_Y - 0.13, plungerTopY - 0.012);
+    const meltHeight = Math.max(0.13, CHAMBER_ROOF_Y - meltBottomY);
     const baseMeltH = CHAMBER_ROOF_Y - CHAMBER_BOTTOM_Y - 0.025;
     magmaSystem.chamberMeltMesh.scale.y = meltHeight / baseMeltH;
     magmaSystem.chamberMeltMesh.position.y = meltBottomY + meltHeight * 0.5;
 
-    // 2. Update 6 Drifting Dark Basalt Xenoliths Emerging Visibly Behind Front & Back Quartz Panes
-    const meltMidY = 0.5 * (plungerTopY + (CHAMBER_ROOF_Y - 0.085));
+    // 2. Update 6 Roof-Stoped Dark Basalt Xenoliths Foundering in the Convective Melt
     for (let i = 0; i < magmaSystem.xenolithMeshes.length; i++) {
       const xm = magmaSystem.xenolithMeshes[i];
       const base = XENOLITH_BASE[i];
       const phase = base[3];
-      const bob = Math.sin(elapsedSec * (0.58 + 0.14 * i) + phase) * 0.018;
-      const driftX = Math.cos(elapsedSec * 0.30 + phase) * 0.036;
-      const minY = plungerTopY + 0.038;
-      const maxY = CHAMBER_ROOF_Y - 0.095;
-      const targetY = meltMidY + ((i % 3) - 1) * 0.014 + bob;
+      const bob = Math.sin(elapsedSec * (0.28 + 0.07 * i) + phase) * 0.012;
+      const driftX = Math.cos(elapsedSec * 0.14 + phase) * 0.022;
+      const minY = plungerTopY + 0.042;
+      const maxY = CHAMBER_ROOF_Y - 0.076;
+      const targetY = base[1] + sim.pistonTravel * 0.35 + bob;
       const clampedY = Math.max(minY, Math.min(maxY, targetY));
       xm.position.set(base[0] + driftX, clampedY, base[2]);
       xm.rotation.set(
-        elapsedSec * 0.16 + phase,
-        elapsedSec * 0.21 + phase * 1.3,
-        elapsedSec * 0.11
+        elapsedSec * 0.06 + phase,
+        elapsedSec * 0.08 + phase * 1.3,
+        elapsedSec * 0.05
       );
     }
 
@@ -437,13 +458,16 @@ async function mountDay23Magma(): Promise<void> {
       pressFrame.heaveGaugeRods[i].position.y = baseTopY + crownSlab.dy + slopeY + 0.002;
     }
 
-    // 6. Update 3 Seam-Conforming Vertical Magma Dikes (jagged fracture fit + viscous convex meniscus bulge!)
+    // 6. Update 3 Seam-Conforming Vertical Magma Dikes (en-echelon fracture fit + squishy convex meniscus!)
     for (let i = 0; i < sim.dikes.length; i++) {
       const d = sim.dikes[i];
       const mesh = magmaSystem.dikeMeshes[i];
       const visibleH = d.height;
       const veinThickness = Math.max(d.aperture * 1.18, d.quenchedObsidian * 0.017);
-      const oozeBulge = Math.max(0, Math.min(1, sim.chamberPressure * (0.45 + 0.55 * d.temperature)));
+      const oozeBulge = Math.max(
+        0,
+        Math.min(1.25, sim.chamberPressure * (0.45 + 0.55 * d.temperature) + Math.max(0, sim.chamberSquish) * 0.35)
+      );
 
       if (visibleH > 0.018 && veinThickness > 0.004) {
         mesh.visible = true;
@@ -453,17 +477,20 @@ async function mountDay23Magma(): Promise<void> {
       }
     }
 
-    // 7. Update 2 Arched Horizontal Laccolith Sill Lenses (strictly gated so closed extensional bedding never slices across vertical dikes!)
+    // 7. Update 2 Arched Horizontal Laccolith Sill Lenses (persists as cooled obsidian vein when quenched!)
     const maxDikeAperture = Math.max(sim.dikes[0].aperture, sim.dikes[1].aperture, sim.dikes[2].aperture);
     for (let i = 0; i < sim.sills.length; i++) {
       const s = sim.sills[i];
       const mesh = magmaSystem.sillMeshes[i];
-      const sillThick = Math.max(s.thickness * 1.15, s.quenchedObsidian * 0.013);
+      const sillThick = Math.max(s.thickness * 1.15, s.quenchedObsidian * 0.014);
       const hasOpenBedding = s.thickness > 0.014;
       const hasQuenchedCompressionalSill =
-        s.quenchedObsidian > 0.40 && s.halfWidth > 0.26 && maxDikeAperture < 0.016;
+        s.quenchedObsidian > 0.30 && s.halfWidth > 0.22 && maxDikeAperture < 0.022;
       const sillActive = s.halfWidth > 0.06 && (hasOpenBedding || hasQuenchedCompressionalSill);
-      const sillBulge = Math.max(0, Math.min(1, sim.chamberPressure * (0.45 + 0.55 * s.temperature)));
+      const sillBulge = Math.max(
+        0,
+        Math.min(1.25, sim.chamberPressure * (0.45 + 0.55 * s.temperature) + Math.max(0, sim.chamberSquish) * 0.35)
+      );
 
       if (sillActive) {
         mesh.visible = true;
@@ -473,40 +500,13 @@ async function mountDay23Magma(): Promise<void> {
       }
     }
 
-    // 8. Update MAX_LOBES Instanced Smooth Braided Ropy Pahoehoe Magma Lobes (1 draw call, zero alloc)
-    const thermalArr = magmaSystem.lobeThermalAttr.array as Float32Array;
-    for (let i = 0; i < MAX_LOBES; i++) {
-      const lobe = sim.lobes[i];
-      if (lobe.active && lobe.growth > 0.01) {
-        const g = lobe.growth;
-        const swell = 0.35 + 0.65 * g;
-        _pos.set(lobe.posX, lobe.posY, lobe.posZ);
-        _euler.set(lobe.pitch, lobe.yaw, lobe.roll, 'YXZ');
-        _quat.setFromEuler(_euler);
-        _scale.set(lobe.radiusX * swell, lobe.radiusY * swell, lobe.radiusZ * swell);
-        _mat4.compose(_pos, _quat, _scale);
-        magmaSystem.lobeInstancedMesh.setMatrixAt(i, _mat4);
-
-        const base = i * 4;
-        thermalArr[base] = lobe.coreTemp;
-        thermalArr[base + 1] = lobe.crustTemp;
-        thermalArr[base + 2] = lobe.crackIntensity;
-        thermalArr[base + 3] = lobe.seed;
-      } else {
-        _scale.set(0, 0, 0);
-        _pos.set(0, -10, 0);
-        _quat.identity();
-        _mat4.compose(_pos, _quat, _scale);
-        magmaSystem.lobeInstancedMesh.setMatrixAt(i, _mat4);
-        const base = i * 4;
-        thermalArr[base] = 0;
-        thermalArr[base + 1] = 0;
-        thermalArr[base + 2] = 0;
-        thermalArr[base + 3] = 0;
-      }
-    }
-    magmaSystem.lobeInstancedMesh.instanceMatrix.needsUpdate = true;
-    magmaSystem.lobeThermalAttr.needsUpdate = true;
+    // 8. Update Single Watertight Continuous Wrap-Around Viscoplastic Pahoehoe Lava Mantle (1 draw call, zero alloc!)
+    updateLavaMantleGeometry(
+      magmaSystem.lavaMantleMesh.geometry,
+      sim.lavaFlow,
+      sim.slabs,
+      sim.platenOffset
+    );
 
     // 8b. Sync ROCK_CHIP_COUNT Dislodged Angular Basalt & Yellow-Ochre Tuff Spall Chips (1 draw call, zero alloc)
     const chipToneArr = magmaSystem.rockChipToneAttr.array as Float32Array;
@@ -535,18 +535,24 @@ async function mountDay23Magma(): Promise<void> {
     magmaSystem.rockChipInstancedMesh.instanceMatrix.needsUpdate = true;
     magmaSystem.rockChipToneAttr.needsUpdate = true;
 
-    // 9. Sync EMBER_COUNT Drifting Incandescent Volcanic Embers from Solver (1 draw call, zero alloc)
+    // 9. Sync EMBER_COUNT Velocity-Stretched Ballistic Spatter Droplets & Micro-Cinders (1 draw call, zero alloc)
     const emberHeatArr = magmaSystem.emberHeatAttr.array as Float32Array;
     for (let i = 0; i < EMBER_COUNT; i++) {
       const ep = sim.embers[i];
       if (ep.active) {
         const u = ep.age / Math.max(0.05, ep.life);
-        const curHeat = ep.heat * Math.max(0, 1 - u * 1.15);
-        const sc = ep.scale * (1 - u * 0.55);
+        const curHeat = ep.heat * Math.max(0, 1 - u * 0.92);
+        const sc = ep.scale * (1 - u * 0.42);
         _pos.set(ep.x, ep.y, ep.z);
-        _euler.set(ep.age * 3.1, ep.age * 4.2, 0, 'YXZ');
-        _quat.setFromEuler(_euler);
-        _scale.set(sc, sc, sc);
+        const speed = Math.hypot(ep.vx, ep.vy, ep.vz);
+        if (speed > 1e-3) {
+          _velDir.set(ep.vx / speed, ep.vy / speed, ep.vz / speed);
+          _quat.setFromUnitVectors(_upAxis, _velDir);
+        } else {
+          _quat.identity();
+        }
+        const stretch = ep.ballistic ? 1.0 + Math.min(1.65, speed * 1.85) : 1.15;
+        _scale.set(sc, sc * stretch, sc);
         _mat4.compose(_pos, _quat, _scale);
         magmaSystem.emberInstancedMesh.setMatrixAt(i, _mat4);
         emberHeatArr[i] = curHeat;
@@ -561,6 +567,36 @@ async function mountDay23Magma(): Promise<void> {
     }
     magmaSystem.emberInstancedMesh.instanceMatrix.needsUpdate = true;
     magmaSystem.emberHeatAttr.needsUpdate = true;
+
+    // 9b. Sync FUME_WISP_COUNT Subtle Backlit Volcanic Mineral-Vapor / Heat-Shimmer Plumes (1 draw call, zero alloc)
+    const fumeMetaArr = magmaSystem.fumeMetaAttr.array as Float32Array;
+    for (let i = 0; i < FUME_WISP_COUNT; i++) {
+      const fw = sim.fumeWisps[i];
+      if (fw.active) {
+        const u = Math.min(1, fw.age / Math.max(0.05, fw.life));
+        const fadeIn = Math.min(1, u / 0.24);
+        const fadeOut = Math.max(0, 1 - Math.max(0, u - 0.24) / 0.76);
+        const env = fadeIn * fadeOut * fadeOut * fw.density;
+        _pos.set(fw.x, fw.y, fw.z);
+        _euler.set(0, fw.yaw, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.set(fw.scaleXZ, fw.scaleY, fw.scaleXZ);
+        _mat4.compose(_pos, _quat, _scale);
+        magmaSystem.fumeInstancedMesh.setMatrixAt(i, _mat4);
+        fumeMetaArr[i * 2] = env;
+        fumeMetaArr[i * 2 + 1] = fw.underlitHeat;
+      } else {
+        _pos.set(0, -10, 0);
+        _quat.identity();
+        _scale.set(0, 0, 0);
+        _mat4.compose(_pos, _quat, _scale);
+        magmaSystem.fumeInstancedMesh.setMatrixAt(i, _mat4);
+        fumeMetaArr[i * 2] = 0;
+        fumeMetaArr[i * 2 + 1] = 0;
+      }
+    }
+    magmaSystem.fumeInstancedMesh.instanceMatrix.needsUpdate = true;
+    magmaSystem.fumeMetaAttr.needsUpdate = true;
 
     // 10. Sync Shared TSL Uniforms & Volcanic Point Lights
     const d0 = sim.dikes[0];
@@ -579,7 +615,7 @@ async function mountDay23Magma(): Promise<void> {
       sim.chamberPressure,
       sim.tectonicCompression,
       maxHeat,
-      sim.pressureSurge
+      Math.max(sim.pressureSurge, Math.abs(sim.chamberSquish))
     );
     materials.uDikeHeights.value.set(d0.height, d1.height, d2.height, maxDikeTemp);
     materials.uDikeThermal.value.set(
@@ -612,7 +648,7 @@ async function mountDay23Magma(): Promise<void> {
     materials.uHoverState.value.z += (rightHoverGoal - materials.uHoverState.value.z) * hAlpha;
     materials.uHoverState.value.w += (coreHoverGoal - materials.uHoverState.value.w) * hAlpha;
 
-    chamberGlowLight.intensity = 0.68 + sim.chamberPressure * 1.32;
+    chamberGlowLight.intensity = 0.48 + sim.chamberPressure * 0.82;
     crestGlowLight.position.y = Math.min(0.88, CHAMBER_ROOF_Y + sim.activeDikeHeight * 0.85 + 0.14);
     crestGlowLight.intensity = 0.22 + maxHeat * 1.15;
   });

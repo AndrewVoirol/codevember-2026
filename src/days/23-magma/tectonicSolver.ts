@@ -1,4 +1,5 @@
 import { MINERAL_PALETTE } from '../../core/palette';
+import { LavaFlowField, type LavaInjectionParams } from './lavaFlowField';
 
 /**
  * Day 23 - Magma: Pure Geomechanics, Hydraulic Fracture & Viscoplastic Thermal Solver
@@ -62,11 +63,12 @@ export const SILL_BED_Y: readonly [number, number] = [0.07, 0.36];
 export const MAX_HEAVE_DISPLACEMENT = 0.24; // Keeps top crest safely below upper tie-beam (y = 0.94)
 export const MAX_PLATEN_EXTENSION = 0.125; // Max outward clamp travel at compression = -1 (tightly tracks expanding rock)
 export const MAX_PLATEN_COMPRESSION = 0.016; // Max inward elastic clamp preload at compression = +1 (realistic rock strain)
-export const MAX_PISTON_TRAVEL = 0.155; // Vertical hydraulic piston stroke into lower chamber (keeps upper half blazing with melt)
+export const MAX_PISTON_TRAVEL = 0.112; // Keeps 80%+ of quartz window filled with deep churning magma even at peak pressure
 export const ACME_THREAD_PITCH = 0.048; // Exact helical lead pitch (4.8 cm axial travel per revolution)
 export const MAX_LOBES = 44;
 export const ROCK_CHIP_COUNT = 44;
-export const EMBER_COUNT = 48;
+export const EMBER_COUNT = 56;
+export const FUME_WISP_COUNT = 16;
 
 export type StressRegime = 'extensional' | 'transitional' | 'compressional';
 
@@ -204,6 +206,26 @@ export interface EmberMoteState {
   heat: number;
   scale: number;
   seed: number;
+  /** true = parabolic ballistic molten spatter droplet; false = ultra-fine buoyant cinder spark */
+  ballistic: boolean;
+}
+
+export interface FumeWispState {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  density: number;
+  underlitHeat: number;
+  scaleXZ: number;
+  scaleY: number;
+  yaw: number;
+  seed: number;
 }
 
 export interface Day23Telemetry {
@@ -223,6 +245,12 @@ export interface Day23Telemetry {
   activeRockChips: number;
   activeEmbers: number;
   gaugeNeedleAngle: number;
+  lavaVolume: number;
+  lavaCrestCoverage: number;
+  lavaFaceDripCoverage: number;
+  lavaAvgCrustTemp: number;
+  lavaQuenchedFraction: number;
+  chamberSquish: number;
   simTimeSec: number;
 }
 
@@ -337,39 +365,151 @@ export function computeSillFraction(tectonicCompression: number): number {
 }
 
 /**
- * Deterministic fracture boundary profile shared by geometry builder & solver
- * so neighboring rock slabs interlock cleanly along matching jagged joints.
+ * Evaluates a piecewise-linear polyline along normalized parameter t in [0, 1]
+ * to produce genuine angular cleaved stone facets instead of smooth sine curves.
+ */
+function sampleAngularPolyline(pts: ReadonlyArray<readonly [number, number]>, tRaw: number): number {
+  const t = clamp(tRaw, 0, 1);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const t0 = pts[i][0];
+    const t1 = pts[i + 1][0];
+    if (t <= t1 || i === pts.length - 2) {
+      const u = clamp((t - t0) / Math.max(1e-5, t1 - t0), 0, 1);
+      return pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u;
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+
+// Asymmetric angular fracture-plane polylines with authentic en-echelon lateral jogs
+// right at the lower (yNorm ~ 0.333) and upper (yNorm ~ 0.667) basalt/tuff bedding planes!
+const SEAM_Y_POLYLINES: Readonly<Record<number, ReadonlyArray<readonly [number, number]>>> = {
+  // Left flank vertical fault (base x = -0.35): sharp conjugate segments + bedding jogs
+  1: [
+    [0.0, -0.012],
+    [0.18, 0.022],
+    [0.31, -0.008],
+    [0.355, -0.036], // en-echelon jog along lower basalt/tuff bedding contact!
+    [0.52, -0.006],
+    [0.645, 0.026],
+    [0.69, 0.002], // en-echelon step at upper tuff/basalt cap contact!
+    [0.84, -0.024],
+    [1.0, 0.010],
+  ],
+  // Central primary feeder dike (base x = 0.0): dramatic stepped angular basalt/tuff cleavage
+  2: [
+    [0.0, -0.016],
+    [0.16, 0.026],
+    [0.31, -0.006],
+    [0.355, 0.032], // pronounced en-echelon jog stepping right onto welded tuff bed!
+    [0.50, 0.004],
+    [0.645, -0.030],
+    [0.69, -0.004], // conjugate step back into upper columnar basalt cap!
+    [0.83, 0.024],
+    [1.0, -0.010],
+  ],
+  // Right flank vertical fault (base x = +0.35): distinct asymmetric stepped fracture
+  3: [
+    [0.0, 0.014],
+    [0.19, -0.020],
+    [0.315, 0.012],
+    [0.36, 0.036], // en-echelon step along lower tuff horizon!
+    [0.53, -0.004],
+    [0.64, -0.026],
+    [0.685, 0.006], // upper bedding jog
+    [0.85, 0.022],
+    [1.0, -0.012],
+  ],
+};
+
+// Piecewise-linear Z-cleavage steps so front-to-back fracture walls show real angular rock facets
+const SEAM_Z_POLYLINES: Readonly<Record<number, ReadonlyArray<readonly [number, number]>>> = {
+  1: [
+    [0.0, -0.010],
+    [0.28, 0.012],
+    [0.56, -0.009],
+    [0.82, 0.011],
+    [1.0, -0.006],
+  ],
+  2: [
+    [0.0, 0.011],
+    [0.24, -0.013],
+    [0.52, 0.012],
+    [0.78, -0.010],
+    [1.0, 0.009],
+  ],
+  3: [
+    [0.0, -0.008],
+    [0.30, -0.012],
+    [0.58, 0.013],
+    [0.84, -0.009],
+    [1.0, 0.008],
+  ],
+};
+
+/**
+ * Deterministic angular fracture boundary profile shared by geometry builder & solver
+ * so neighboring rock slabs interlock cleanly along sharp cleaved faces & en-echelon bedding jogs.
  */
 export function evalColumnSeamX(seamIdx: number, y: number, z: number): number {
   if (seamIdx <= 0) return COLUMN_BOUNDARIES_X[0];
   if (seamIdx >= SLAB_COLUMNS) return COLUMN_BOUNDARIES_X[SLAB_COLUMNS];
   const base = COLUMN_BOUNDARIES_X[seamIdx];
-  const phase = seamIdx * 2.17;
-  // Natural stepped rock-cleavage zig-zag along height and depth (bounded +/-0.042m)
-  const yNorm = (y - OVERBURDEN_BOTTOM_Y) / OVERBURDEN_HEIGHT;
-  const jagY =
-    Math.sin(yNorm * Math.PI * 3.0 + phase) * 0.022 +
-    Math.sin(yNorm * Math.PI * 7.0 + phase * 1.9) * 0.0085 +
-    Math.sin(yNorm * Math.PI * 13.0 + phase * 2.7) * 0.0042;
-  const jagZ =
-    Math.sin(z * 4.3 + phase * 0.7) * 0.0115 +
-    Math.cos(z * 9.1 - phase * 1.4) * 0.0036;
+  const yNorm = clamp((y - OVERBURDEN_BOTTOM_Y) / OVERBURDEN_HEIGHT, 0, 1);
+  const zNorm = clamp((z + CORE_HALF_D) / CORE_DEPTH, 0, 1);
+  const yPoly = SEAM_Y_POLYLINES[seamIdx] ?? SEAM_Y_POLYLINES[2];
+  const zPoly = SEAM_Z_POLYLINES[seamIdx] ?? SEAM_Z_POLYLINES[2];
+  const jagY = sampleAngularPolyline(yPoly, yNorm);
+  const jagZ = sampleAngularPolyline(zPoly, zNorm);
   return base + jagY + jagZ;
 }
 
+const BEDDING_X_POLYLINES: Readonly<Record<number, ReadonlyArray<readonly [number, number]>>> = {
+  // Lower volcanic unconformity (Lower Basalt -> Welded Ochre Tuff)
+  1: [
+    [0.0, -0.008],
+    [0.20, 0.014],
+    [0.42, -0.015],
+    [0.64, 0.017],
+    [0.84, -0.010],
+    [1.0, 0.009],
+  ],
+  // Upper volcanic unconformity (Welded Ochre Tuff -> Upper Columnar Basalt)
+  2: [
+    [0.0, 0.010],
+    [0.22, -0.014],
+    [0.46, 0.016],
+    [0.70, -0.013],
+    [0.88, 0.012],
+    [1.0, -0.007],
+  ],
+  // Rough cleaved upper basalt crown topography
+  3: [
+    [0.0, -0.011],
+    [0.18, 0.012],
+    [0.38, -0.008],
+    [0.54, 0.016],
+    [0.74, -0.012],
+    [0.90, 0.010],
+    [1.0, -0.009],
+  ],
+};
+
 /**
- * Deterministic undulating sedimentary bedding surface shared between stacked tiers.
+ * Deterministic stepped volcanic unconformity bedding surface shared between stacked strata tiers.
  */
 export function evalBeddingPlaneY(tierBoundaryIdx: number, x: number, z: number): number {
   const base = TIER_BOUNDARIES_Y[tierBoundaryIdx];
   if (tierBoundaryIdx === 0) return base; // Flat seat onto steel chamber roof collar
-  const amp = tierBoundaryIdx === STRATA_TIERS ? 0.016 : 0.012;
-  const phase = tierBoundaryIdx * 1.63;
-  return (
-    base +
-    Math.sin(x * 3.1 + phase) * amp * 0.65 +
-    Math.cos(z * 3.7 - phase * 0.8) * amp * 0.45
-  );
+  const xNorm = clamp((x + CORE_HALF_W) / CORE_WIDTH, 0, 1);
+  const zNorm = clamp((z + CORE_HALF_D) / CORE_DEPTH, 0, 1);
+  const poly = BEDDING_X_POLYLINES[tierBoundaryIdx] ?? BEDDING_X_POLYLINES[1];
+  const stepX = sampleAngularPolyline(poly, xNorm);
+  const phase = tierBoundaryIdx * 1.73;
+  const stepZ =
+    Math.cos(zNorm * Math.PI * 2.4 + phase) * 0.007 +
+    Math.sin(zNorm * Math.PI * 5.2 - phase) * 0.003;
+  return base + stepX + stepZ;
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +551,11 @@ export class TectonicMagmaSolver {
   clampScrewAngle = 0;
   /** Instantaneous pressure rate dP/dt used to trigger live obsidian re-cracking */
   pressureSurge = 0;
+  /** Instantaneous lateral clamp inward compression rate dC/dt (drives magma toothpaste squeeze-out!) */
+  compressionRate = 0;
+  /** Damped viscoplastic hydraulic squish oscillation [-1, +1] (molten chamber & pillow compliance!) */
+  chamberSquish = 0;
+  private chamberSquishVel = 0;
   /** Secondary branching hairline pressure-crack dilation state in [0, 1] */
   hairlineCrackOpenness = 0;
   /** Peak hairline fracture scar retained in rock even after depressurization */
@@ -430,16 +575,31 @@ export class TectonicMagmaSolver {
   readonly lobes: MagmaLobeState[];
   readonly rockChips: RockChipState[];
   readonly embers: EmberMoteState[];
+  readonly fumeWisps: FumeWispState[];
+  /** Continuous wrap-around 2D viscoplastic Bingham-fluid lava mantle solver */
+  readonly lavaFlow: LavaFlowField;
 
   private prevPressure: number;
+  private prevCompression: number;
   private readonly prevDikeApertures: Float32Array = new Float32Array(3);
+  private readonly prevDikeHeights: Float32Array = new Float32Array(3);
   private readonly prevSillThicknesses: Float32Array = new Float32Array(2);
+  private readonly scratchDikeHeights: [number, number, number] = [0, 0, 0];
+  private readonly scratchDikeApertures: [number, number, number] = [0, 0, 0];
+  private readonly scratchDikeTemps: [number, number, number] = [0, 0, 0];
+  private readonly scratchDikeBreached: [boolean, boolean, boolean] = [false, false, false];
+  private readonly scratchSillHalfWidths: [number, number] = [0, 0];
+  private readonly scratchSillThicknesses: [number, number] = [0, 0];
+  private readonly scratchSillTemps: [number, number] = [0, 0];
+  private readonly lavaStepParams: LavaInjectionParams;
   private lobeSpawnCursor = 0;
   private lobeSpawnCooldown = 0;
   private chipSpawnCursor = 0;
   private chipSpawnAcc = 0;
   private emberSpawnCursor = 0;
   private emberSpawnAcc = 0;
+  private fumeSpawnCursor = 0;
+  private fumeSpawnAcc = 0;
   private isPumpingHold = false;
   private holdPumpRate = 0;
 
@@ -450,7 +610,26 @@ export class TectonicMagmaSolver {
     this.gaugeNeedleAngle = 2.18 - this.chamberPressure * 4.36;
     this.tectonicCompression = clamp(options.initialCompression ?? -0.32, -1, 1);
     this.targetCompression = this.tectonicCompression;
+    this.prevCompression = this.tectonicCompression;
     this.sillFraction = computeSillFraction(this.tectonicCompression);
+    this.lavaFlow = new LavaFlowField();
+    this.lavaStepParams = {
+      chamberPressure: this.chamberPressure,
+      pressureSurge: 0,
+      compressionRate: 0,
+      sillFraction: this.sillFraction,
+      simTimeSec: 0,
+      dikeHeights: this.scratchDikeHeights,
+      dikeApertures: this.scratchDikeApertures,
+      dikeTemps: this.scratchDikeTemps,
+      dikeBreached: this.scratchDikeBreached,
+      sillHalfWidths: this.scratchSillHalfWidths,
+      sillThicknesses: this.scratchSillThicknesses,
+      sillTemps: this.scratchSillTemps,
+      evalColumnSeamX,
+      evalBeddingPlaneY,
+      evalCrestRockY: (x: number, z: number) => this.evalLiveCrestSurfaceY(x, z),
+    };
 
     // 3 vertical dikes: central primary (0), left flank (1), right flank (2)
     this.dikes = DIKE_SEAM_X.map((baseX, index) => ({
@@ -560,7 +739,7 @@ export class TectonicMagmaSolver {
       });
     }
 
-    // Pre-allocated pool of rising incandescent ember motes
+    // Pre-allocated pool of ballistic volcanic spatter droplets & ultra-fine cinder sparks
     this.embers = [];
     for (let i = 0; i < EMBER_COUNT; i++) {
       this.embers.push({
@@ -576,6 +755,29 @@ export class TectonicMagmaSolver {
         heat: 0,
         scale: 0,
         seed: (i + 1) * 2.137,
+        ballistic: i % 5 !== 0,
+      });
+    }
+
+    // Pre-allocated pool of subtle backlit volcanic mineral fume / heat-shimmer wisps
+    this.fumeWisps = [];
+    for (let i = 0; i < FUME_WISP_COUNT; i++) {
+      this.fumeWisps.push({
+        active: false,
+        x: 0,
+        y: OVERBURDEN_TOP_Y,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 1,
+        density: 0,
+        underlitHeat: 0,
+        scaleXZ: 0.06,
+        scaleY: 0.08,
+        yaw: 0,
+        seed: (i + 1) * 3.719,
       });
     }
 
@@ -619,6 +821,32 @@ export class TectonicMagmaSolver {
   }
 
   /**
+   * Direct tactile viscoplastic squish/poke on soft extruded lava pillows.
+   * Cold quenched obsidian refuses deformation cleanly.
+   */
+  applySquishPoke(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    strength: number,
+    radius = 0.17
+  ): void {
+    this.lavaFlow.applySquishPoke(worldX, worldY, worldZ, strength, radius);
+  }
+
+  /**
+   * Evaluates live top basalt crest surface elevation (including slab heave & dome tilt)
+   * so continuous crest lava flows physically downhill off an arching laccolith dome!
+   */
+  evalLiveCrestSurfaceY(x: number, z: number): number {
+    const baseY = evalBeddingPlaneY(STRATA_TIERS, x, z);
+    const col = x < -0.35 ? 0 : x < 0 ? 1 : x < 0.35 ? 2 : 3;
+    const slab = this.slabs[2 * SLAB_COLUMNS + col];
+    const slopeY = Math.sin(slab.rotZ) * (x - (slab.restCenterX + slab.dx));
+    return baseY + slab.dy + slopeY;
+  }
+
+  /**
    * Releases chamber pressure, rapidly quenches active dikes/sills/lobes toward
    * glossy black obsidian veins, and relaxes overburden plates cleanly for a new regime.
    */
@@ -627,6 +855,8 @@ export class TectonicMagmaSolver {
     this.targetPressure = 0;
     this.chamberPressure *= 0.25;
     this.pressureSurge = 0;
+    this.chamberSquishVel *= 0.2;
+    this.lavaFlow.quench(clearLobes);
 
     for (let i = 0; i < this.dikes.length; i++) {
       const d = this.dikes[i];
@@ -663,14 +893,22 @@ export class TectonicMagmaSolver {
       }
     }
 
-    // Cool secondary hairline cracks immediately toward quenched dark mineral scars & snuff embers
+    // Cool secondary hairline cracks immediately toward quenched dark mineral scars & snuff embers/fumes
     this.hairlineCrackHeat *= 0.16;
     this.emberSpawnAcc = 0;
+    this.fumeSpawnAcc = 0;
     for (let i = 0; i < this.embers.length; i++) {
       const e = this.embers[i];
       if (e.active) {
-        e.heat *= 0.25;
-        e.age = Math.max(e.age, e.life * 0.72);
+        e.heat *= 0.22;
+        e.age = Math.max(e.age, e.life * 0.76);
+      }
+    }
+    for (let i = 0; i < this.fumeWisps.length; i++) {
+      const fw = this.fumeWisps[i];
+      if (fw.active) {
+        fw.underlitHeat *= 0.15;
+        fw.age = Math.max(fw.age, fw.life * 0.72);
       }
     }
   }
@@ -700,11 +938,21 @@ export class TectonicMagmaSolver {
     }
 
     const cAlpha = 1 - Math.exp(-dt * 8.5);
+    this.prevCompression = this.tectonicCompression;
     this.tectonicCompression = clamp(
       this.tectonicCompression + (this.targetCompression - this.tectonicCompression) * cAlpha,
       -1,
       1
     );
+    const rawCompRate = (this.tectonicCompression - this.prevCompression) / dt;
+    this.compressionRate += (rawCompRate - this.compressionRate) * (1 - Math.exp(-dt * 9.0));
+
+    // Viscoplastic hydraulic squish oscillator: responds to rapid piston strokes & lateral jaw squeezes
+    // with dense molten-taffy elasticity (zero jitter, decays smoothly at equilibrium)
+    const squishDrive = dPdt * 0.65 + Math.max(0, rawCompRate) * 0.42;
+    const squishAcc = -this.chamberSquish * 28.0 - this.chamberSquishVel * 6.8 + squishDrive * 5.2;
+    this.chamberSquishVel += squishAcc * dt;
+    this.chamberSquish = clamp(this.chamberSquish + this.chamberSquishVel * dt, -1, 1);
 
     // 2. Mechanical press kinematics (piston stroke + lateral screw-clamp travel & thread pitch)
     this.pistonTravel = this.chamberPressure * MAX_PISTON_TRAVEL;
@@ -738,54 +986,64 @@ export class TectonicMagmaSolver {
         : clamp(0.18 + dikeFraction * 0.84, 0.16, 1.02);
       const targetHeight = overP > 0 ? OVERBURDEN_HEIGHT * ceilingFrac * Math.pow(overP, 0.72) : 0;
 
-      // Dikes climb rapidly when pressurized, stall/freeze in place as quenched obsidian veins
-      // when pressure falls (gradually retracting only partially unless reset)
+      // Dikes climb crisply when pressurized; when pressure drops, molten magma FREEZES IN PLACE
+      // inside the fractured rock as a solidifying dark obsidian intrusive vein (only slight thermal
+      // contraction, NEVER draining away like water!). When switching to compressional clamps while
+      // still pressurized, lateral rock jaws squeeze the dike narrower and redirect melt into sills.
       if (targetHeight > d.height) {
-        const climbRate = (1.05 + 1.45 * dikeFraction) * dt;
-        d.height = Math.min(targetHeight, d.height + (targetHeight - d.height) * Math.min(1, climbRate * 3.2) + 0.08 * dt * overP);
-      } else if (P < 0.08) {
-        // Complete depressurization contracts molten column slowly, leaving chilled vein
-        d.height *= Math.exp(-dt * 0.55);
+        const climbRate = (1.15 + 1.55 * dikeFraction) * dt;
+        d.height = Math.min(targetHeight, d.height + (targetHeight - d.height) * Math.min(1, climbRate * 3.4) + 0.085 * dt * overP);
+      } else if (P < 0.22 || this.targetPressure < P - 0.04) {
+        // Real volcanic cooling: depressurizing magma inside cold rock cracks solidifies IN PLACE
+        // with only minimal thermal contraction (~2-3%/s while still liquid, zero once crusted!)
+        const liquidShrink = Math.max(0, 1 - d.quenchedObsidian) * smoothstep(0.18, 0.70, d.temperature);
+        d.height = Math.max(targetHeight, d.height * Math.exp(-dt * 0.045 * liquidShrink));
         if (d.height < 0.005) d.height = 0;
       } else {
-        d.height += (targetHeight - d.height) * (1 - Math.exp(-dt * 1.4));
+        // Under active pressure + compressional switch, narrow & shorten gracefully toward sill ceiling
+        d.height += (targetHeight - d.height) * (1 - Math.exp(-dt * 1.45));
       }
 
       // Aperture widens sharply in extensional tension and gets squeezed tight under compression
       const lateralAllowance = clamp(0.35 + (1 - c) * 0.52, 0.10, 1.15);
       const targetAperture =
-        (isCentral ? 0.086 : 0.056) *
+        (isCentral ? 0.088 : 0.058) *
         Math.pow(overP, 0.85) *
         (0.20 + 0.80 * dikeFraction) *
         lateralAllowance;
-      const apertureRate = targetAperture > d.aperture ? 4.8 : 2.6;
+      const apertureRate = targetAperture > d.aperture ? 5.0 : 2.8;
       d.aperture += (targetAperture - d.aperture) * (1 - Math.exp(-dt * apertureRate));
       d.aperture = clamp(d.aperture, 0, 0.105);
 
-      // Thermal state & live obsidian re-cracking
+      // Two-layer thermal cooling & live obsidian re-cracking:
+      // Outer skin (d.temperature) cools faster (~4-7s) into silvery-obsidian glass, while insulated
+      // core (d.coreTemp) retains cherry-orange heat much longer (~10-18s) inside cooling cracks!
       const activeFlowHeat = clamp(overP * (0.55 + 0.55 * dikeFraction), 0, 1);
       if (activeFlowHeat > d.coreTemp) {
-        // Fresh hot magma surging into a cooled dike cracks its obsidian skin open!
-        const reCrackBoost = d.quenchedObsidian * clamp((activeFlowHeat - d.temperature) * 2.5, 0, 1);
-        d.reCrackPulse = Math.min(1, d.reCrackPulse + reCrackBoost * dt * 7.5 + this.pressureSurge * 0.85 * dt);
+        const reCrackBoost = d.quenchedObsidian * clamp((activeFlowHeat - d.temperature) * 2.6, 0, 1);
+        d.reCrackPulse = Math.min(
+          1,
+          d.reCrackPulse + reCrackBoost * dt * 8.0 + (this.pressureSurge + Math.max(0, this.compressionRate) * 0.45) * 0.90 * dt
+        );
         d.coreTemp += (activeFlowHeat - d.coreTemp) * (1 - Math.exp(-dt * 4.5));
       } else {
-        // Radiative cooling toward dark obsidian
-        const coolK = 0.24 + 0.42 * (1 - P);
-        d.coreTemp = Math.max(0, d.coreTemp - (0.09 + 0.32 * d.coreTemp * d.coreTemp) * coolK * dt);
+        const coolK = 0.16 + 0.34 * (1 - P);
+        d.coreTemp = Math.max(0, d.coreTemp - (0.045 + 0.19 * d.coreTemp * d.coreTemp) * coolK * dt);
       }
 
-      const targetSkin = clamp(d.coreTemp * (0.76 + 0.24 * overP) + d.reCrackPulse * 0.35, 0, 1);
+      const targetSkin = clamp(d.coreTemp * (0.72 + 0.28 * overP) + d.reCrackPulse * 0.38, 0, 1);
       if (targetSkin > d.temperature) {
         d.temperature += (targetSkin - d.temperature) * (1 - Math.exp(-dt * 5.0));
       } else {
-        d.temperature = Math.max(0, d.temperature - (0.14 + 0.50 * d.temperature * d.temperature) * dt);
+        // Radiative T^4-like surface chill forms silvery-obsidian skin well ahead of core solidification
+        const t2 = d.temperature * d.temperature;
+        d.temperature = Math.max(0, d.temperature - (0.095 + 0.44 * t2) * dt);
       }
-      d.reCrackPulse *= Math.exp(-dt * 1.45);
+      d.reCrackPulse *= Math.exp(-dt * 1.35);
 
-      if (d.height > 0.10 && d.temperature < 0.35) {
-        d.quenchedObsidian = Math.min(1, d.quenchedObsidian + dt * 0.35);
-      } else if (d.temperature > 0.72) {
+      if (d.height > 0.08 && d.temperature < 0.42) {
+        d.quenchedObsidian = Math.min(1, d.quenchedObsidian + dt * 0.42);
+      } else if (d.temperature > 0.74) {
         d.quenchedObsidian = Math.max(0, d.quenchedObsidian - dt * 0.45);
       }
 
@@ -812,39 +1070,42 @@ export class TectonicMagmaSolver {
         (isLower ? 0.118 : 0.086) * Math.pow(overP, 0.88) * Math.pow(this.sillFraction, 0.95);
 
       if (targetHalfW > s.halfWidth) {
-        s.halfWidth += (targetHalfW - s.halfWidth) * (1 - Math.exp(-dt * 2.9));
-      } else if (P < 0.08) {
-        s.halfWidth *= Math.exp(-dt * 0.55);
+        s.halfWidth += (targetHalfW - s.halfWidth) * (1 - Math.exp(-dt * 3.1));
+      } else if (P < 0.22 || this.targetPressure < P - 0.04) {
+        // Horizontal sills ALSO freeze in place as solidified basaltic/obsidian sheets on depressurization!
+        const liquidShrink = Math.max(0, 1 - s.quenchedObsidian) * smoothstep(0.18, 0.70, s.temperature);
+        s.halfWidth = Math.max(targetHalfW, s.halfWidth * Math.exp(-dt * 0.045 * liquidShrink));
         if (s.halfWidth < 0.005) s.halfWidth = 0;
       } else {
         s.halfWidth += (targetHalfW - s.halfWidth) * (1 - Math.exp(-dt * 1.3));
       }
 
-      const thickRate = targetThick > s.thickness ? 4.2 : 2.6;
+      const thickRate = targetThick > s.thickness ? 4.4 : 2.6;
       s.thickness += (targetThick - s.thickness) * (1 - Math.exp(-dt * thickRate));
       s.thickness = clamp(s.thickness, 0, isLower ? 0.125 : 0.095);
 
       const activeHeat = clamp(overP * (0.40 + 0.65 * this.sillFraction), 0, 1);
       if (activeHeat > s.coreTemp) {
         const reCrackBoost = s.quenchedObsidian * clamp((activeHeat - s.temperature) * 2.6, 0, 1);
-        s.reCrackPulse = Math.min(1, s.reCrackPulse + reCrackBoost * dt * 7.0 + this.pressureSurge * 0.8 * dt);
+        s.reCrackPulse = Math.min(1, s.reCrackPulse + reCrackBoost * dt * 7.5 + this.pressureSurge * 0.85 * dt);
         s.coreTemp += (activeHeat - s.coreTemp) * (1 - Math.exp(-dt * 4.4));
       } else {
-        const coolK = 0.22 + 0.42 * (1 - P);
-        s.coreTemp = Math.max(0, s.coreTemp - (0.09 + 0.30 * s.coreTemp * s.coreTemp) * coolK * dt);
+        const coolK = 0.16 + 0.34 * (1 - P);
+        s.coreTemp = Math.max(0, s.coreTemp - (0.045 + 0.18 * s.coreTemp * s.coreTemp) * coolK * dt);
       }
 
-      const targetSkin = clamp(s.coreTemp * (0.78 + 0.22 * overP) + s.reCrackPulse * 0.35, 0, 1);
+      const targetSkin = clamp(s.coreTemp * (0.74 + 0.26 * overP) + s.reCrackPulse * 0.38, 0, 1);
       if (targetSkin > s.temperature) {
         s.temperature += (targetSkin - s.temperature) * (1 - Math.exp(-dt * 4.8));
       } else {
-        s.temperature = Math.max(0, s.temperature - (0.14 + 0.48 * s.temperature * s.temperature) * dt);
+        const t2 = s.temperature * s.temperature;
+        s.temperature = Math.max(0, s.temperature - (0.095 + 0.42 * t2) * dt);
       }
-      s.reCrackPulse *= Math.exp(-dt * 1.4);
+      s.reCrackPulse *= Math.exp(-dt * 1.35);
 
-      if (s.halfWidth > 0.20 && s.thickness > 0.018 && s.temperature < 0.35) {
-        s.quenchedObsidian = Math.min(1, s.quenchedObsidian + dt * 0.35);
-      } else if (s.temperature > 0.72 || s.thickness < 0.008) {
+      if (s.halfWidth > 0.16 && (s.thickness > 0.014 || s.quenchedObsidian > 0.05) && s.temperature < 0.42) {
+        s.quenchedObsidian = Math.min(1, s.quenchedObsidian + dt * 0.42);
+      } else if (s.temperature > 0.74) {
         s.quenchedObsidian = Math.max(0, s.quenchedObsidian - dt * 0.55);
       }
     }
@@ -895,9 +1156,9 @@ export class TectonicMagmaSolver {
         (lowerSillT * (tier >= 1 ? 0.92 : 0.18) + upperSillT * (tier >= 2 ? 0.78 : 0.12)) *
         (isOuter ? 0.88 : 0.56);
       const wedgeTiltMag =
-        (centerAp * centerReach * (isOuter ? 0.34 : 0.46) +
-          (col === 0 ? leftAp * leftReach : col === 3 ? rightAp * rightReach : 0) * 0.52) *
-        (0.42 + 0.28 * tier);
+        (centerAp * centerReach * (isOuter ? 0.42 : 0.62) +
+          (col === 0 ? leftAp * leftReach : col === 3 ? rightAp * rightReach : 0) * 0.58) *
+        (0.46 + 0.30 * tier);
       // Outer slabs held by steel platens stay within physically realistic tilt (< 6.5 deg)
       const maxTilt = isOuter ? 0.112 : 0.135;
       const targetRotZ = clamp(sideSign * (domeTiltMag + wedgeTiltMag), -maxTilt, maxTilt);
@@ -1053,15 +1314,53 @@ export class TectonicMagmaSolver {
     this.gaugeNeedleVel += gaugeAcc * dt;
     this.gaugeNeedleAngle = clamp(this.gaugeNeedleAngle + this.gaugeNeedleVel * dt, -2.30, 2.30);
 
-    // 7. Extruding, Cooling & Re-Cracking Viscoplastic Pahoehoe Magma Lobes
+    // 7. Continuous 2D Viscoplastic Bingham-Fluid Lava Mantle & Tracked Breakout Toes
+    this.scratchDikeHeights[0] = this.dikes[0].height;
+    this.scratchDikeHeights[1] = this.dikes[1].height;
+    this.scratchDikeHeights[2] = this.dikes[2].height;
+    this.scratchDikeApertures[0] = this.dikes[0].aperture;
+    this.scratchDikeApertures[1] = this.dikes[1].aperture;
+    this.scratchDikeApertures[2] = this.dikes[2].aperture;
+    this.scratchDikeTemps[0] = this.dikes[0].temperature;
+    this.scratchDikeTemps[1] = this.dikes[1].temperature;
+    this.scratchDikeTemps[2] = this.dikes[2].temperature;
+    this.scratchDikeBreached[0] = this.dikes[0].breachedCrest;
+    this.scratchDikeBreached[1] = this.dikes[1].breachedCrest;
+    this.scratchDikeBreached[2] = this.dikes[2].breachedCrest;
+    this.scratchSillHalfWidths[0] = this.sills[0].halfWidth;
+    this.scratchSillHalfWidths[1] = this.sills[1].halfWidth;
+    this.scratchSillThicknesses[0] = this.sills[0].thickness;
+    this.scratchSillThicknesses[1] = this.sills[1].thickness;
+    this.scratchSillTemps[0] = this.sills[0].temperature;
+    this.scratchSillTemps[1] = this.sills[1].temperature;
+
+    this.lavaStepParams.chamberPressure = this.chamberPressure;
+    this.lavaStepParams.pressureSurge = this.pressureSurge;
+    this.lavaStepParams.compressionRate = this.compressionRate;
+    this.lavaStepParams.sillFraction = this.sillFraction;
+    this.lavaStepParams.simTimeSec = this.simTimeSec;
+
+    // Fresh cauldron pressure surge or inward clamp squeeze violently re-cracks hardened obsidian crust!
+    const reCrackImpulse =
+      Math.max(0, this.pressureSurge - 0.14) * 1.45 + Math.max(0, this.compressionRate - 0.12) * 1.15;
+    if (reCrackImpulse > 0.02 && this.lavaFlow.activeCellCount > 0) {
+      this.lavaFlow.reCrackCooledCrust(reCrackImpulse * dt * 7.5);
+    }
+
+    this.lavaFlow.step(dt, this.lavaStepParams);
+
     this.updatePahoehoeLobes(dt);
 
-    // 8. Dislodged Angular Basalt/Tuff Spall Chips & Drifting Incandescent Embers (Zero Alloc)
+    // 8. Dislodged Angular Basalt/Tuff Spall Chips, Ballistic Spatter & Volcanic Fume Wisps (Zero Alloc)
     this.updateRockChips(dt);
     this.updateEmbers(dt);
+    this.updateFumeWisps(dt);
 
-    // Snapshot apertures/thicknesses for next tick's fault-widening spall detection
-    for (let i = 0; i < 3; i++) this.prevDikeApertures[i] = this.dikes[i].aperture;
+    // Snapshot apertures/heights/thicknesses for next tick's brittle fracture-snap spall detection
+    for (let i = 0; i < 3; i++) {
+      this.prevDikeApertures[i] = this.dikes[i].aperture;
+      this.prevDikeHeights[i] = this.dikes[i].height;
+    }
     for (let i = 0; i < 2; i++) this.prevSillThicknesses[i] = this.sills[i].thickness;
   }
 
@@ -1400,10 +1699,22 @@ export class TectonicMagmaSolver {
   private updateRockChips(dt: number): void {
     let dikeOpenRate = 0;
     let widestDike = 0;
+    let stratumSnapBoost = 0;
     for (let i = 0; i < 3; i++) {
       const dv = Math.max(0, (this.dikes[i].aperture - this.prevDikeApertures[i]) / dt);
       if (dv > dikeOpenRate) {
         dikeOpenRate = dv;
+        widestDike = i;
+      }
+      // Crisp brittle rock-fracture spall burst right as a dike tip snaps across a bedding contact or crest!
+      const hPrev = this.prevDikeHeights[i];
+      const hCur = this.dikes[i].height;
+      if (
+        (hPrev < 0.29 && hCur >= 0.29) ||
+        (hPrev < 0.58 && hCur >= 0.58) ||
+        (hPrev < 0.78 && hCur >= 0.78)
+      ) {
+        stratumSnapBoost += 4.5;
         widestDike = i;
       }
     }
@@ -1417,7 +1728,8 @@ export class TectonicMagmaSolver {
       }
     }
 
-    const spallDrive = dikeOpenRate * 46.0 + sillOpenRate * 38.0 + this.pressureSurge * 12.0;
+    const spallDrive =
+      dikeOpenRate * 46.0 + sillOpenRate * 38.0 + this.pressureSurge * 12.0 + stratumSnapBoost;
     if (spallDrive > 0.35 && this.chamberPressure > 0.22) {
       this.chipSpawnAcc += dt * Math.min(28.0, spallDrive);
       while (this.chipSpawnAcc >= 1.0) {
@@ -1526,8 +1838,9 @@ export class TectonicMagmaSolver {
   }
 
   /**
-   * Zero-allocation drifting incandescent ember update: rises lazily from active breached
-   * crest fissures while pressurized and fades smoothly out when quenched.
+   * Zero-allocation volcanic spatter & micro-cinder update:
+   *  - Ballistic molten basalt spatter droplets follow parabolic gravity arcs & quench rapidly via T^4 cooling
+   *  - Ultra-fine pinpoint micro-cinders swirl in turbulent thermal eddies (zero floating square fireplace confetti!)
    */
   private updateEmbers(dt: number): void {
     const P = this.chamberPressure;
@@ -1538,7 +1851,8 @@ export class TectonicMagmaSolver {
     const activeFrontVent = d0.height > 0.56 && d0.aperture > 0.024 && d0.temperature > 0.46;
 
     if ((crestErupting || activeFrontVent) && P > 0.36) {
-      const rate = (crestErupting ? 8.5 : 4.2) + P * 9.5;
+      const surgeBoost = this.pressureSurge * 18.0 + Math.max(0, this.compressionRate) * 10.0;
+      const rate = (crestErupting ? 7.2 : 3.6) + P * 8.5 + surgeBoost;
       this.emberSpawnAcc += dt * rate;
       while (this.emberSpawnAcc >= 1.0) {
         this.emberSpawnAcc -= 1.0;
@@ -1549,32 +1863,51 @@ export class TectonicMagmaSolver {
         const r1 = hashUnit(seed + 0.7);
         const r2 = hashUnit(seed + 5.3);
         const r3 = hashUnit(seed + 11.9);
+        const r4 = hashUnit(seed + 17.4);
 
         let dikeIdx = 0;
-        if (d1.breachedCrest && r3 < 0.28) dikeIdx = 1;
-        else if (d2.breachedCrest && r3 > 0.72) dikeIdx = 2;
+        if (d1.breachedCrest && r3 < 0.26) dikeIdx = 1;
+        else if (d2.breachedCrest && r3 > 0.74) dikeIdx = 2;
 
+        const isBallistic = r4 > 0.34;
         ep.active = true;
+        ep.ballistic = isBallistic;
         ep.age = 0;
-        ep.life = 1.05 + r1 * 1.15;
+        ep.life = isBallistic ? 0.68 + r1 * 0.52 : 0.78 + r1 * 0.62;
         ep.seed = seed;
-        ep.x = DIKE_SEAM_X[dikeIdx] + (r1 - 0.5) * 0.14;
+
+        const zVent = crestErupting ? 0.14 + (r2 - 0.5) * 0.62 : CORE_HALF_D + 0.018;
+        const seamX = evalColumnSeamX(dikeIdx === 0 ? 2 : dikeIdx === 1 ? 1 : 3, OVERBURDEN_TOP_Y, zVent);
+        ep.x = seamX + (r1 - 0.5) * 0.065;
         if (crestErupting) {
-          ep.y = OVERBURDEN_TOP_Y + this.heaveDisplacement + 0.028;
-          ep.z = (r2 - 0.5) * (CORE_HALF_D * 1.42);
+          ep.y = this.evalLiveCrestSurfaceY(ep.x, zVent) + 0.024;
+          ep.z = zVent;
         } else {
-          ep.y = OVERBURDEN_BOTTOM_Y + d0.height * (0.65 + r2 * 0.32);
-          ep.z = CORE_HALF_D + 0.025;
+          ep.y = OVERBURDEN_BOTTOM_Y + d0.height * (0.68 + r2 * 0.28);
+          ep.z = CORE_HALF_D + 0.022;
         }
-        ep.vx = (r1 - 0.5) * 0.16;
-        ep.vy = 0.22 + r3 * 0.28;
-        ep.vz = (r2 - 0.5) * 0.16;
-        ep.heat = 0.74 + r3 * 0.24;
-        ep.scale = 0.48 + r1 * 0.72;
+
+        if (isBallistic) {
+          // Crisp parabolic molten spatter burst popping out of tearing lava bubbles!
+          const az = r1 * Math.PI * 2;
+          const speedLat = 0.08 + r2 * 0.24;
+          ep.vx = Math.cos(az) * speedLat;
+          ep.vz = Math.sin(az) * speedLat + (crestErupting ? 0 : 0.16);
+          ep.vy = 0.38 + r3 * 0.48 + this.pressureSurge * 0.25;
+          ep.heat = 0.88 + r3 * 0.11;
+          ep.scale = 0.28 + r4 * 0.26;
+        } else {
+          // Ultra-fine buoyant micro-cinder pinpoint carried in helical thermal updraft
+          ep.vx = (r1 - 0.5) * 0.18;
+          ep.vy = 0.24 + r3 * 0.22;
+          ep.vz = (r2 - 0.5) * 0.18;
+          ep.heat = 0.76 + r3 * 0.20;
+          ep.scale = 0.16 + r1 * 0.16;
+        }
       }
     }
 
-    const quenchDecay = P < 0.12 ? 2.6 : 1.0;
+    const quenchDecay = P < 0.12 ? 2.8 : 1.0;
     for (let i = 0; i < EMBER_COUNT; i++) {
       const ep = this.embers[i];
       if (!ep.active) continue;
@@ -1586,14 +1919,121 @@ export class TectonicMagmaSolver {
         continue;
       }
 
-      // Gentle buoyant thermal swirl rising off the hot basalt crest
-      const swirl = this.simTimeSec * 2.8 + ep.seed;
-      ep.vx += Math.cos(swirl) * 0.16 * dt;
-      ep.vz += Math.sin(swirl * 1.13) * 0.14 * dt;
-      ep.vy = Math.max(0.06, ep.vy - 0.08 * dt);
-      ep.x += ep.vx * dt;
-      ep.y += ep.vy * dt;
-      ep.z += ep.vz * dt;
+      if (ep.ballistic) {
+        // True parabolic gravity trajectory + air drag + rapid T^4 radiative quenching
+        ep.vy -= 2.75 * dt;
+        ep.vx *= Math.exp(-dt * 1.4);
+        ep.vz *= Math.exp(-dt * 1.4);
+        ep.x += ep.vx * dt;
+        ep.y += ep.vy * dt;
+        ep.z += ep.vz * dt;
+        const h2 = ep.heat * ep.heat;
+        ep.heat = Math.max(0.04, ep.heat - (0.55 + 1.65 * h2) * dt * quenchDecay);
+
+        // Bounce / stick onto top basalt crest if falling back onto rock
+        if (ep.vy < 0 && Math.abs(ep.x) < CORE_HALF_W && Math.abs(ep.z) < CORE_HALF_D) {
+          const rockY = this.evalLiveCrestSurfaceY(ep.x, ep.z) + 0.018;
+          if (ep.y < rockY) {
+            ep.y = rockY;
+            ep.vy = -ep.vy * 0.18;
+            ep.vx *= 0.35;
+            ep.vz *= 0.35;
+            if (Math.abs(ep.vy) < 0.06) {
+              ep.active = false;
+              ep.heat = 0;
+              continue;
+            }
+          }
+        }
+      } else {
+        // Turbulent multi-frequency thermal eddy swirl + fast cooling to dark ash
+        const swirlA = this.simTimeSec * 4.2 + ep.seed;
+        const swirlB = this.simTimeSec * 6.7 - ep.seed * 1.37;
+        ep.vx += (Math.cos(swirlA) * 0.28 + Math.sin(swirlB) * 0.14) * dt;
+        ep.vz += (Math.sin(swirlA * 1.13) * 0.24 + Math.cos(swirlB) * 0.14) * dt;
+        ep.vy = Math.max(0.08, ep.vy * Math.exp(-dt * 0.85));
+        ep.x += ep.vx * dt;
+        ep.y += ep.vy * dt;
+        ep.z += ep.vz * dt;
+        ep.heat = Math.max(0.02, ep.heat - (0.72 + 1.35 * ep.heat * ep.heat) * dt * quenchDecay);
+      }
+    }
+  }
+
+  /**
+   * Zero-allocation subtle backlit volcanic mineral-vapor / heat-shimmer plume update:
+   * Rises softly off breached hot vents, catching warm amber under-glow right near the molten
+   * fissure mouth before dissipating cleanly below the upper tie-beam.
+   */
+  private updateFumeWisps(dt: number): void {
+    const P = this.chamberPressure;
+    const d0 = this.dikes[0];
+    const d1 = this.dikes[1];
+    const d2 = this.dikes[2];
+    const maxLavaHeat = Math.max(d0.temperature, this.lavaFlow.avgCrustTemp * 1.35);
+    const activeVent = (d0.breachedCrest || d1.breachedCrest || d2.breachedCrest) && P > 0.24 && maxLavaHeat > 0.28;
+
+    if (activeVent) {
+      const rate = 2.8 + P * 3.8 + this.pressureSurge * 4.5;
+      this.fumeSpawnAcc += dt * rate;
+      while (this.fumeSpawnAcc >= 1.0) {
+        this.fumeSpawnAcc -= 1.0;
+        const fw = this.fumeWisps[this.fumeSpawnCursor];
+        this.fumeSpawnCursor = (this.fumeSpawnCursor + 1) % FUME_WISP_COUNT;
+
+        const seed = this.simTimeSec * 29.7 + this.fumeSpawnCursor * 11.3;
+        const r1 = hashUnit(seed + 1.3);
+        const r2 = hashUnit(seed + 6.1);
+        const r3 = hashUnit(seed + 13.7);
+
+        let dikeIdx = 0;
+        if (d1.breachedCrest && r3 < 0.24) dikeIdx = 1;
+        else if (d2.breachedCrest && r3 > 0.76) dikeIdx = 2;
+
+        const zVent = 0.12 + (r2 - 0.5) * 0.56;
+        const seamX = evalColumnSeamX(dikeIdx === 0 ? 2 : dikeIdx === 1 ? 1 : 3, OVERBURDEN_TOP_Y, zVent);
+
+        fw.active = true;
+        fw.age = 0;
+        fw.life = 1.45 + r1 * 0.85;
+        fw.seed = seed;
+        fw.x = seamX + (r1 - 0.5) * 0.09;
+        fw.z = zVent;
+        fw.y = this.evalLiveCrestSurfaceY(fw.x, fw.z) + 0.032;
+        fw.vx = (r1 - 0.5) * 0.055;
+        fw.vy = 0.11 + r3 * 0.075 + P * 0.04;
+        fw.vz = (r2 - 0.5) * 0.055;
+        fw.density = 0.55 + 0.45 * P;
+        fw.underlitHeat = clamp(0.45 + 0.50 * maxLavaHeat, 0.25, 0.95);
+        fw.scaleXZ = 0.052 + r2 * 0.034;
+        fw.scaleY = 0.068 + r3 * 0.042;
+        fw.yaw = r1 * Math.PI * 2;
+      }
+    }
+
+    const quenchFade = P < 0.12 ? 2.4 : 1.0;
+    for (let i = 0; i < FUME_WISP_COUNT; i++) {
+      const fw = this.fumeWisps[i];
+      if (!fw.active) continue;
+
+      fw.age += dt * quenchFade;
+      if (fw.age >= fw.life) {
+        fw.active = false;
+        fw.density = 0;
+        continue;
+      }
+
+      const drift = this.simTimeSec * 1.9 + fw.seed;
+      fw.vx += Math.cos(drift) * 0.045 * dt;
+      fw.vz += Math.sin(drift * 1.17) * 0.045 * dt;
+      fw.x += fw.vx * dt;
+      fw.y += fw.vy * dt;
+      fw.z += fw.vz * dt;
+      // Gently expand & shear upward while cooling away from the glowing vent lip
+      fw.scaleXZ += 0.042 * dt;
+      fw.scaleY += 0.058 * dt;
+      fw.yaw += 0.35 * dt;
+      fw.underlitHeat *= Math.exp(-dt * 2.2 * quenchFade);
     }
   }
 
@@ -1655,6 +2095,12 @@ export class TectonicMagmaSolver {
       activeRockChips: chipCount,
       activeEmbers: emberCount,
       gaugeNeedleAngle: Number(this.gaugeNeedleAngle.toFixed(4)),
+      lavaVolume: Number(this.lavaFlow.totalVolume.toFixed(4)),
+      lavaCrestCoverage: Number(this.lavaFlow.crestCoverage.toFixed(4)),
+      lavaFaceDripCoverage: Number(this.lavaFlow.faceDripCoverage.toFixed(4)),
+      lavaAvgCrustTemp: Number(this.lavaFlow.avgCrustTemp.toFixed(4)),
+      lavaQuenchedFraction: Number(this.lavaFlow.quenchedFraction.toFixed(4)),
+      chamberSquish: Number(this.chamberSquish.toFixed(4)),
       simTimeSec: Number(this.simTimeSec.toFixed(3)),
     };
   }

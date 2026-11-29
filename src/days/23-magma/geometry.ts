@@ -11,9 +11,11 @@ import {
   CORE_WIDTH,
   DIKE_SEAM_X,
   EMBER_COUNT,
-  MAX_LOBES,
+  FUME_WISP_COUNT,
+  MAX_HEAVE_DISPLACEMENT,
   OVERBURDEN_BOTTOM_Y,
   OVERBURDEN_HEIGHT,
+  OVERBURDEN_TOP_Y,
   ROCK_CHIP_COUNT,
   SILL_BED_Y,
   SLAB_COLUMNS,
@@ -23,9 +25,22 @@ import {
   evalColumnSeamX,
   type RockSlabState,
 } from './tectonicSolver';
+import {
+  BACK_END_ROW,
+  FRONT_START_ROW,
+  LAVA_CELL_COUNT,
+  LAVA_HALF_D,
+  LAVA_NS,
+  LAVA_NU,
+  TOP_END_ROW,
+  TOP_START_ROW,
+  evalManifoldRestCoord,
+  type LavaFlowField,
+  type LavaManifoldSample,
+} from './lavaFlowField';
 import { type MagmaMaterials } from './materials';
 
-export { EMBER_COUNT, ROCK_CHIP_COUNT };
+export { EMBER_COUNT, FUME_WISP_COUNT, ROCK_CHIP_COUNT };
 
 export interface PressFrameAssembly {
   group: THREE.Group;
@@ -67,12 +82,13 @@ export interface MagmaSystemAssembly {
   xenolithMeshes: THREE.Mesh[];
   dikeMeshes: THREE.Mesh[];
   sillMeshes: THREE.Mesh[];
-  lobeInstancedMesh: THREE.InstancedMesh;
-  lobeThermalAttr: THREE.InstancedBufferAttribute;
+  lavaMantleMesh: THREE.Mesh;
   rockChipInstancedMesh: THREE.InstancedMesh;
   rockChipToneAttr: THREE.InstancedBufferAttribute;
   emberInstancedMesh: THREE.InstancedMesh;
   emberHeatAttr: THREE.InstancedBufferAttribute;
+  fumeInstancedMesh: THREE.InstancedMesh;
+  fumeMetaAttr: THREE.InstancedBufferAttribute;
   dispose: () => void;
 }
 
@@ -830,15 +846,15 @@ export function buildHydraulicPistonAssembly(materials: MagmaMaterials): Hydraul
   }
 
   // Translating Hydraulic Ram Group (translates vertically by +pistonTravel in [0, 0.155])
-  // 1. Full-depth, full-skirted forged-iron chamber plunger (width 1.44, depth 1.05, height 0.24)
-  //    Top crown at -0.562 rises to -0.407 at max stroke; solid skirt extends down to -0.802 so
-  //    even at 100% stroke (-0.647) it stays seated inside the base bore with ZERO floating underside void!
+  // 1. Full-depth, full-skirted forged-iron chamber plunger (width 1.42, depth 1.03, height 0.24)
+  //    Top crown at -0.626 rises to -0.514 at max stroke, keeping >82% of the quartz cutaway window
+  //    filled with deep convecting magma while its solid skirt stays seated inside the base bore!
   const plungerH = 0.24;
-  const plungerTopY = CHAMBER_BOTTOM_Y + 0.088; // -0.562
+  const plungerTopY = CHAMBER_BOTTOM_Y + 0.024; // -0.626
   const plungerGeo = track(createChamferedBlock(1.42, plungerH, 1.03, 0.012));
   const plungerMesh = new THREE.Mesh(plungerGeo, materials.forgedPressIron);
   plungerMesh.name = 'ChamberInternalPlunger';
-  plungerMesh.position.set(0, plungerTopY - plungerH * 0.5, 0); // -0.682
+  plungerMesh.position.set(0, plungerTopY - plungerH * 0.5, 0); // -0.746
   plungerMesh.receiveShadow = true;
   ramGroup.add(plungerMesh);
 
@@ -1137,13 +1153,27 @@ export function buildLateralClampAssemblies(materials: MagmaMaterials): LateralC
 // ---------------------------------------------------------------------------
 
 /**
+ * Shared smooth macro-scale rock surface relief used identically by both `createFacetedRockSlabGeometry`
+ * and `updateLavaMantleGeometry` so cascading lava tongues track the exact chiseled basalt/tuff wall
+ * with zero rock-triangle punch-through and zero low-poly staircase facets!
+ */
+function evalRockMacroRelief(xWorld: number, yWorld: number, zWorld: number, isTuff: boolean): number {
+  const n1 = rockSmoothNoise(xWorld * 4.4 + 1.3, yWorld * 5.0 + 2.7, zWorld * 4.4 + 0.9) - 0.5;
+  const n2 = rockSmoothNoise(xWorld * 9.6 + 4.1, yWorld * 9.2 + 0.6, zWorld * 9.6 + 3.3) - 0.5;
+  const strataGrain = isTuff
+    ? (rockSmoothNoise(xWorld * 3.2 + 2.1, yWorld * 14.0 + 1.4, zWorld * 3.2 + 4.2) - 0.5) * 0.008
+    : (rockSmoothNoise(xWorld * 7.2 + 3.7, yWorld * 2.8 + 1.1, zWorld * 7.2 + 2.9) - 0.5) * 0.011;
+  return n1 * 0.018 + n2 * 0.007 + strataGrain;
+}
+
+/**
  * Generates a watertight chiseled geological rock slab whose fracture/bedding walls
  * follow exact shared profiles (evalColumnSeamX, evalBeddingPlaneY) with crisp mineral
- * cleavage edges (zero mushy pillow rounding) and 3D object-space petrography attributes.
+ * cleavage edges and 3D object-space petrography attributes.
  */
 function createFacetedRockSlabGeometry(tier: number, col: number, slabIndex: number): THREE.BufferGeometry {
-  // Higher tessellation (18x12x14) yields crisp chiseled fracture lips, bedding ledges & basalt cleavage facets
-  const geo = new THREE.BoxGeometry(1, 1, 1, 18, 12, 14);
+  // Fine tessellation (24x16x18) captures sharp en-echelon fracture jogs & smooth chiseled stone contours
+  const geo = new THREE.BoxGeometry(1, 1, 1, 24, 16, 18);
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
   const count = posAttr.count;
 
@@ -1182,15 +1212,15 @@ function createFacetedRockSlabGeometry(tier: number, col: number, slabIndex: num
     let xWorld = xLeft + tx * (xRight - xLeft);
     let zWorld = zBase;
 
-    // Tight crisp hairline seam inset & subtle mineral edge chamfer (preserves sharp cleaved corners!)
+    // Tight crisp hairline seam inset & subtle mineral edge chamfer
     const gapInsetX = 0.0022;
     const gapInsetY = 0.0020;
-    const edgeProximityX = Math.max(0, Math.abs(ux) * 2 - 0.90) / 0.10;
-    const edgeProximityY = Math.max(0, Math.abs(uy) * 2 - 0.90) / 0.10;
-    const edgeProximityZ = Math.max(0, Math.abs(uz) * 2 - 0.90) / 0.10;
+    const edgeProximityX = Math.max(0, Math.abs(ux) * 2 - 0.91) / 0.09;
+    const edgeProximityY = Math.max(0, Math.abs(uy) * 2 - 0.91) / 0.09;
+    const edgeProximityZ = Math.max(0, Math.abs(uz) * 2 - 0.91) / 0.09;
     const cornerBevel =
       (edgeProximityX * edgeProximityY + edgeProximityY * edgeProximityZ + edgeProximityX * edgeProximityZ) *
-      0.0028;
+      0.0024;
 
     if (hasLeftFracture && tx < 0.015) xWorld += gapInsetX;
     if (hasRightFracture && tx > 0.985) xWorld -= gapInsetX;
@@ -1203,44 +1233,33 @@ function createFacetedRockSlabGeometry(tier: number, col: number, slabIndex: num
     const onChamberFloorEdge = tier === 0 ? Math.max(0, 1 - ty / 0.10) : 0;
     const pressSafeFade = (1 - onLeftPressEdge) * (1 - onRightPressEdge) * (1 - onChamberFloorEdge);
 
-    // Chiseled fracture-lip chip notches right along internal dike & sill mouths (never boxy extruded edges!)
-    const nearLeftFrac = hasLeftFracture ? Math.max(0, 1 - tx / 0.12) : 0;
-    const nearRightFrac = hasRightFracture ? Math.max(0, 1 - (1 - tx) / 0.12) : 0;
+    // Chiseled spall-recesses right along internal fracture & bedding mouths
+    const nearLeftFrac = hasLeftFracture ? Math.max(0, 1 - tx / 0.13) : 0;
+    const nearRightFrac = hasRightFracture ? Math.max(0, 1 - (1 - tx) / 0.13) : 0;
     const nearBotBed = hasBottomBedding ? Math.max(0, 1 - ty / 0.14) : 0;
     const nearTopBed = hasTopBedding ? Math.max(0, 1 - (1 - ty) / 0.14) : 0;
     const nearInternalLip = Math.max(nearLeftFrac, nearRightFrac, nearBotBed, nearTopBed);
 
     const isOuterZ = Math.abs(uz) > 0.49;
     const isTopCrest = tier === STRATA_TIERS - 1 && ty > 0.98;
-    const n1 = rockSmoothNoise(xWorld * 6.4 + 1.3, yWorld * 6.8 + 2.7, zWorld * 6.4 + 0.9) - 0.5;
-    const n2 = rockSmoothNoise(xWorld * 16.5 + 4.1, yWorld * 15.2 + 0.6, zWorld * 16.5 + 3.3) - 0.5;
-    const nChip = rockSmoothNoise(xWorld * 24.0 + 7.2, yWorld * 22.0 + 3.1, zWorld * 24.0 + 5.8);
-
-    // Angular volcanic basalt columnar jointing terraces vs. laminated pyroclastic tuff bedding ledges
-    const colPrism = isTuff
-      ? (rockSmoothNoise(xWorld * 3.8 + 2.1, yWorld * 28.0 + 1.4, zWorld * 3.8 + 4.2) - 0.5) * 0.011
-      : (rockSmoothNoise(xWorld * 11.5 + 3.7, yWorld * 3.6 + 1.1, zWorld * 11.5 + 2.9) - 0.5) * 0.014;
-    const rawCleave = n1 * 0.022 + n2 * 0.010 + colPrism;
-    const cleave = rawCleave * 0.58 + (Math.round(rawCleave * 85) / 85) * 0.42;
-
-    // Micro-chipped irregular recession right on internal fault/bedding lips (crisp spalled edge bevel!)
-    const lipChipRecess = nearInternalLip * Math.max(0, nChip - 0.42) * 0.018;
+    const nChip = rockSmoothNoise(xWorld * 14.0 + 7.2, yWorld * 13.5 + 3.1, zWorld * 14.0 + 5.8);
+    const cleave = evalRockMacroRelief(xWorld, yWorld, zWorld, isTuff);
+    const lipChipRecess = nearInternalLip * Math.max(0, nChip - 0.38) * 0.018;
 
     if (isOuterZ) {
-      // Allow crisp chiseled fracture relief right up to internal seam lips; fade only at outer press platen edges!
       const zShift = (cleave - lipChipRecess) * pressSafeFade;
       zWorld += Math.sign(uz) * zShift;
     }
     if (isTopCrest) {
-      const yShift = (cleave * 0.98 - lipChipRecess * 0.72) * (1 - onLeftPressEdge) * (1 - onRightPressEdge);
+      const yShift = (cleave * 1.05 - lipChipRecess * 0.72) * (1 - onLeftPressEdge) * (1 - onRightPressEdge);
       yWorld += yShift;
     }
-    // Slight inward chip recess along internal vertical dike walls so parted rock silhouettes look ragged & chiseled
+    // Subtle spall notches along internal vertical fracture walls
     if (hasLeftFracture && tx < 0.03) {
-      xWorld += Math.max(0, nChip - 0.46) * 0.009 * (1 - onChamberFloorEdge);
+      xWorld += Math.max(0, nChip - 0.44) * 0.011 * (1 - onChamberFloorEdge);
     }
     if (hasRightFracture && tx > 0.97) {
-      xWorld -= Math.max(0, nChip - 0.46) * 0.009 * (1 - onChamberFloorEdge);
+      xWorld -= Math.max(0, nChip - 0.44) * 0.011 * (1 - onChamberFloorEdge);
     }
 
     const lx = xWorld - restCenterX;
@@ -1407,10 +1426,11 @@ function sampleTierArchY(
  * coordinates in `userData.unitCoords` for zero-allocation per-frame fracture conformation.
  */
 function createDikeWedgeGeometry(seamIdx: number): THREE.BufferGeometry {
-  // Higher tessellation (6x24x14) supports convex viscous magma meniscus pillowing across open cleft mouths!
-  const geo = new THREE.BoxGeometry(1, 1, 1, 6, 24, 14);
+  // Higher tessellation (6x28x14) conforms tightly to sharp en-echelon fracture steps & swollen viscous meniscus!
+  const geo = new THREE.BoxGeometry(1, 1, 1, 6, 28, 14);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const unitCoords = new Float32Array(pos.count * 3);
+  const marginCoord = new Float32Array(pos.count);
   const colBoundaryIdx = seamIdx === 0 ? 2 : seamIdx === 1 ? 1 : 3;
   const depthSpan = CORE_DEPTH - 0.026;
 
@@ -1421,6 +1441,8 @@ function createDikeWedgeGeometry(seamIdx: number): THREE.BufferGeometry {
     unitCoords[i * 3] = ux;
     unitCoords[i * 3 + 1] = uy;
     unitCoords[i * 3 + 2] = uz;
+    // Poiseuille margin coordinate: 0 at hot centerline, 1 at chilled basalt fracture wall!
+    marginCoord[i] = Math.min(1, Math.abs(ux) * 2.0);
 
     // Initial rest pose strictly inside (-CORE_HALF_D, +CORE_HALF_D) following jagged evalColumnSeamX!
     const zWorld = uz * depthSpan;
@@ -1430,6 +1452,7 @@ function createDikeWedgeGeometry(seamIdx: number): THREE.BufferGeometry {
     const halfThick = 0.014 * tipTaper;
     pos.setXYZ(i, xSeam + ux * 2 * halfThick, yWorld, zWorld * (1.0 - 0.01 * uy));
   }
+  geo.setAttribute('aMarginCoord', new THREE.BufferAttribute(marginCoord, 1));
   geo.userData.unitCoords = unitCoords;
   geo.computeVertexNormals();
   return geo;
@@ -1489,15 +1512,15 @@ export function updateDikeGeometry(
     // Convex viscous lava meniscus bulging organically proud of the exposed front/back fissure mouth
     // Strictly tapers to 0 at rock walls (|ux|=0.5) & near chamber floor/tip so zero floating edges!
     const archX = Math.max(0, Math.cos(ux * Math.PI));
-    const endMaskZ = Math.max(0, (Math.abs(uz) - 0.36) / 0.14);
+    const endMaskZ = Math.max(0, (Math.abs(uz) - 0.34) / 0.16);
     const verticalEnv = Math.min(1, uy * 4.5) * tipTaper;
-    const ropySwell = 0.72 + 0.28 * Math.sin(uy * 16.5 - flowTimeSec * 0.85 + seamIdx * 2.1);
+    const ropySwell = 0.76 + 0.24 * Math.sin(uy * 13.5 - flowTimeSec * 0.65 + seamIdx * 2.1);
     const meniscusOut =
       endMaskZ *
       archX *
       verticalEnv *
       ropySwell *
-      Math.min(0.022, actualGap * 0.36 + 0.009 * oozeBulge01);
+      Math.min(0.024, actualGap * 0.38 + 0.010 * oozeBulge01);
     const zFinal = zRecessed + Math.sign(uz) * meniscusOut;
 
     // Slight top crest pillow crown when dike approaches/breaches the upper basalt lip
@@ -1518,10 +1541,11 @@ export function updateDikeGeometry(
  * unit `(uX, uY, uZ)` coordinates for zero-allocation arched bedding conformation.
  */
 function createSillLensGeometry(sillIdx = 0): THREE.BufferGeometry {
-  // Higher vertical & lateral resolution (28x6x14) for plump pillowing sill lips along bedding planes
-  const geo = new THREE.BoxGeometry(2, 1, CORE_DEPTH - 0.026, 28, 6, 14);
+  // Higher vertical & lateral resolution (32x6x14) for plump pillowing sill lips along unconformity beds
+  const geo = new THREE.BoxGeometry(2, 1, CORE_DEPTH - 0.026, 32, 6, 14);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const unitCoords = new Float32Array(pos.count * 3);
+  const marginCoord = new Float32Array(pos.count);
   const depthSpan = CORE_DEPTH - 0.026;
   const halfDepth = depthSpan * 0.5;
 
@@ -1532,6 +1556,8 @@ function createSillLensGeometry(sillIdx = 0): THREE.BufferGeometry {
     unitCoords[i * 3] = ux;
     unitCoords[i * 3 + 1] = uy;
     unitCoords[i * 3 + 2] = uz;
+    // Poiseuille margin coordinate: 0 at molten sill centerline, 1 at chilled upper/lower bedding walls!
+    marginCoord[i] = Math.min(1, Math.abs(uy) * 2.0);
 
     const x = ux * 0.45;
     const z = uz * depthSpan;
@@ -1541,6 +1567,7 @@ function createSillLensGeometry(sillIdx = 0): THREE.BufferGeometry {
     const zEdgeTaper = 0.88 + 0.12 * Math.cos((z / halfDepth) * Math.PI * 0.45);
     pos.setXYZ(i, x, bedY + uy * 0.028 * lensFactor * zEdgeTaper, z);
   }
+  geo.setAttribute('aMarginCoord', new THREE.BufferAttribute(marginCoord, 1));
   geo.userData.unitCoords = unitCoords;
   geo.computeVertexNormals();
   return geo;
@@ -1633,76 +1660,387 @@ export function updateSillGeometry(
 }
 
 /**
- * Welds duplicate vertices on a non-indexed BufferGeometry (e.g., Three.js IcosahedronGeometry)
- * into a watertight indexed mesh so `computeVertexNormals()` produces silky smooth interpolated
- * volcanic-glass normals instead of flat per-triangle facets!
+ * Smoothly interpolates horizontal rock-slab displacement `dx` across columns at world `(x, y)`
+ * so the continuous wrap-around lava mantle tracks separating fracture blocks cleanly.
  */
-function weldIndexedGeometry(rawGeo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const pos = rawGeo.attributes.position as THREE.BufferAttribute;
-  const vertMap = new Map<string, number>();
-  const uniquePositions: number[] = [];
-  const indices: number[] = [];
+function sampleCoreSlabDx(
+  slabs: ReadonlyArray<RockSlabState>,
+  tier: number,
+  xWorld: number
+): number {
+  const s0 = slabs[tier * SLAB_COLUMNS + 0];
+  const s1 = slabs[tier * SLAB_COLUMNS + 1];
+  const s2 = slabs[tier * SLAB_COLUMNS + 2];
+  const s3 = slabs[tier * SLAB_COLUMNS + 3];
 
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const key = `${Math.round(x * 1e5)}_${Math.round(y * 1e5)}_${Math.round(z * 1e5)}`;
-    let idx = vertMap.get(key);
-    if (idx === undefined) {
-      idx = uniquePositions.length / 3;
-      vertMap.set(key, idx);
-      uniquePositions.push(x, y, z);
-    }
-    indices.push(idx);
+  const x0 = s0.restCenterX;
+  const x1 = s1.restCenterX;
+  const x2 = s2.restCenterX;
+  const x3 = s3.restCenterX;
+
+  if (xWorld <= x0) return s0.dx;
+  if (xWorld >= x3) return s3.dx;
+  if (xWorld <= x1) {
+    const t = (xWorld - x0) / Math.max(1e-4, x1 - x0);
+    return s0.dx + (s1.dx - s0.dx) * t * t * (3 - 2 * t);
   }
-
-  const welded = new THREE.BufferGeometry();
-  welded.setAttribute('position', new THREE.Float32BufferAttribute(uniquePositions, 3));
-  welded.setIndex(indices);
-  rawGeo.dispose();
-  return welded;
+  if (xWorld <= x2) {
+    const t = (xWorld - x1) / Math.max(1e-4, x2 - x1);
+    return s1.dx + (s2.dx - s1.dx) * t * t * (3 - 2 * t);
+  }
+  const t = (xWorld - x2) / Math.max(1e-4, x3 - x2);
+  return s2.dx + (s3.dx - s2.dx) * t * t * (3 - 2 * t);
 }
 
 /**
- * Creates a smooth watertight sculpted viscoplastic pahoehoe lava pillow / braided tongue geometry
- * (welded indexed subdivision-4 icosahedron -> silky-smooth glossy obsidian glass normals,
- * slumped rock-hugging contact skirt, bulbous advancing toe & arcuate transverse ropy folds).
+ * Smoothly interpolates `(dx, dy)` across all 3 strata tiers at arbitrary rock-face `(x, y)`
+ * so front/back cascading lava tongues conform tightly across moving bedding shelves.
  */
-function createPahoehoeLobeGeometry(): THREE.BufferGeometry {
-  const geo = weldIndexedGeometry(new THREE.IcosahedronGeometry(1.0, 4));
-  const pos = geo.attributes.position as THREE.BufferAttribute;
+function sampleCoreDisplaceXY(
+  slabs: ReadonlyArray<RockSlabState>,
+  xRest: number,
+  yRest: number
+): { dx: number; dy: number } {
+  const y0 = 0.5 * (TIER_BOUNDARIES_Y[0] + TIER_BOUNDARIES_Y[1]);
+  const y1 = 0.5 * (TIER_BOUNDARIES_Y[1] + TIER_BOUNDARIES_Y[2]);
+  const y2 = 0.5 * (TIER_BOUNDARIES_Y[2] + TIER_BOUNDARIES_Y[3]);
 
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    // Flattened rock-hugging base with subtly flared viscous contact skirt so pillows slump onto rock
-    const baseSkirt = Math.exp(-Math.pow((y + 0.08) / 0.28, 2)) * 0.10;
-    if (y < 0) {
-      y *= 0.30;
-    } else {
-      y = Math.pow(y, 0.86);
-    }
-
-    // Organic viscous billow + deep arcuate braided transverse pahoehoe cord folds (zero polar harmonics!)
-    const n1 = rockSmoothNoise(x * 1.7 + 1.4, y * 2.2 + 2.2, z * 1.7 + 0.7) - 0.5;
-    const upperMask = Math.max(0, Math.min(1, (y + 0.15) * 1.15));
-    const arcCoord = z * 9.4 + x * x * 4.4 + n1 * 2.8;
-    const ropePrimary = Math.sin(arcCoord) * 0.044;
-    const ropeBraided = Math.sin(arcCoord * 1.78 + x * 2.1) * 0.018;
-    // Plump bulbous advancing lava toe swell toward +Z front rim
-    const toeSwell = Math.max(0, z) * 0.14 * (1 - Math.abs(y) * 0.45);
-    const disp = 1.0 + n1 * 0.18 + (ropePrimary + ropeBraided) * upperMask + baseSkirt;
-
-    // Gentle viscous tongue elongation along +Z
-    z = z * (1.26 + toeSwell * 0.45);
-    x = x * (1.0 + toeSwell * 0.32);
-    pos.setXYZ(i, x * disp, y * disp, z * disp);
+  if (yRest <= y0) {
+    return { dx: sampleCoreSlabDx(slabs, 0, xRest), dy: sampleTierArchY(slabs, 0, xRest) };
   }
-  geo.computeVertexNormals();
+  if (yRest >= y2) {
+    return { dx: sampleCoreSlabDx(slabs, 2, xRest), dy: sampleTierArchY(slabs, 2, xRest) };
+  }
+  if (yRest <= y1) {
+    const t = (yRest - y0) / Math.max(1e-4, y1 - y0);
+    const st = t * t * (3 - 2 * t);
+    return {
+      dx: sampleCoreSlabDx(slabs, 0, xRest) * (1 - st) + sampleCoreSlabDx(slabs, 1, xRest) * st,
+      dy: sampleTierArchY(slabs, 0, xRest) * (1 - st) + sampleTierArchY(slabs, 1, xRest) * st,
+    };
+  }
+  const t = (yRest - y1) / Math.max(1e-4, y2 - y1);
+  const st = t * t * (3 - 2 * t);
+  return {
+    dx: sampleCoreSlabDx(slabs, 1, xRest) * (1 - st) + sampleCoreSlabDx(slabs, 2, xRest) * st,
+    dy: sampleTierArchY(slabs, 1, xRest) * (1 - st) + sampleTierArchY(slabs, 2, xRest) * st,
+  };
+}
+
+/**
+ * Creates ONE watertight, indexed, outward-wound continuous wrap-around lava mantle geometry
+ * spanning Back Face (-Z) -> Back Rim -> Top Crest (+Y) -> Front Rim -> Front Face (+Z).
+ *
+ * Uses a dual-shell closed manifold (outer sculpted lava surface + concealed inner backing shell
+ * stitched around all 4 borders) so `signedVolume > 0` and `outwardDot > 0` hold strictly in every
+ * flow state, while empty cells (`h = 0`) tuck cleanly 1.6 cm inside the opaque stone core.
+ */
+function createLavaMantleGeometry(): THREE.BufferGeometry {
+  const N = LAVA_CELL_COUNT;
+  const totalVerts = N * 2;
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const thermal = new Float32Array(totalVerts * 4);
+  const kinematics = new Float32Array(totalVerts * 4);
+  const restCoords = new Float32Array(totalVerts * 3);
+  const restNormals = new Float32Array(N * 3);
+
+  const sample: LavaManifoldSample = {
+    zone: 'top',
+    restX: 0,
+    restY: 0,
+    restZ: 0,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    gravS: 0,
+  };
+
+  for (let s = 0; s < LAVA_NS; s++) {
+    for (let u = 0; u < LAVA_NU; u++) {
+      const i = s * LAVA_NU + u;
+      evalManifoldRestCoord(u, s, sample);
+      const rx = sample.restX;
+      const ry = sample.zone === 'top' ? evalBeddingPlaneY(STRATA_TIERS, rx, sample.restZ) : sample.restY;
+      const rz = sample.restZ;
+
+      restNormals[i * 3] = sample.nx;
+      restNormals[i * 3 + 1] = sample.ny;
+      restNormals[i * 3 + 2] = sample.nz;
+
+      // Initial rest state: outer shell gently recessed inside rock (-0.015m), inner shell (-0.023m)
+      const ox = rx - sample.nx * 0.015;
+      const oy = ry - sample.ny * 0.015;
+      const oz = rz - sample.nz * 0.015;
+      positions[i * 3] = ox;
+      positions[i * 3 + 1] = oy;
+      positions[i * 3 + 2] = oz;
+      normals[i * 3] = sample.nx;
+      normals[i * 3 + 1] = sample.ny;
+      normals[i * 3 + 2] = sample.nz;
+      restCoords[i * 3] = rx;
+      restCoords[i * 3 + 1] = ry;
+      restCoords[i * 3 + 2] = rz;
+
+      const inner = N + i;
+      positions[inner * 3] = rx - sample.nx * 0.023;
+      positions[inner * 3 + 1] = ry - sample.ny * 0.023;
+      positions[inner * 3 + 2] = rz - sample.nz * 0.023;
+      normals[inner * 3] = -sample.nx;
+      normals[inner * 3 + 1] = -sample.ny;
+      normals[inner * 3 + 2] = -sample.nz;
+      restCoords[inner * 3] = rx;
+      restCoords[inner * 3 + 1] = ry;
+      restCoords[inner * 3 + 2] = rz;
+    }
+  }
+
+  // Build watertight outward-wound index buffer:
+  // Outer shell: (a, c, b), (b, c, d) where +s x +u points strictly outward across all 5 zones!
+  // Inner shell: reversed winding. Perimeter: 4 closed seam strips.
+  const indices: number[] = [];
+  for (let s = 0; s < LAVA_NS - 1; s++) {
+    const rowA = s * LAVA_NU;
+    const rowB = (s + 1) * LAVA_NU;
+    for (let u = 0; u < LAVA_NU - 1; u++) {
+      const a = rowA + u;
+      const b = a + 1;
+      const c = rowB + u;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+
+      const ia = N + a;
+      const ib = N + b;
+      const ic = N + c;
+      const id = N + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
+  // Stitch Bottom-Back edge (s = 0, outward -Y)
+  for (let u = 0; u < LAVA_NU - 1; u++) {
+    const a = u;
+    const b = u + 1;
+    indices.push(a, b, N + a, b, N + b, N + a);
+  }
+  // Stitch Bottom-Front edge (s = LAVA_NS - 1, outward -Y)
+  const lastRow = (LAVA_NS - 1) * LAVA_NU;
+  for (let u = 0; u < LAVA_NU - 1; u++) {
+    const a = lastRow + u;
+    const b = a + 1;
+    indices.push(a, N + a, b, b, N + a, N + b);
+  }
+  // Stitch Left edge (u = 0, outward -X)
+  for (let s = 0; s < LAVA_NS - 1; s++) {
+    const a = s * LAVA_NU;
+    const c = (s + 1) * LAVA_NU;
+    indices.push(a, N + a, c, c, N + a, N + c);
+  }
+  // Stitch Right edge (u = LAVA_NU - 1, outward +X)
+  for (let s = 0; s < LAVA_NS - 1; s++) {
+    const a = s * LAVA_NU + (LAVA_NU - 1);
+    const c = (s + 1) * LAVA_NU + (LAVA_NU - 1);
+    indices.push(a, c, N + a, c, N + c, N + a);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('aLavaThermal', new THREE.BufferAttribute(thermal, 4));
+  geo.setAttribute('aLavaKinematics', new THREE.BufferAttribute(kinematics, 4));
+  geo.setAttribute('aLavaRest', new THREE.BufferAttribute(restCoords, 3));
+  geo.setIndex(indices);
+  geo.userData.restNormals = restNormals;
   return geo;
+}
+
+/**
+ * Zero-allocation per-frame update conforming the continuous wrap-around lava mantle
+ * to moving rock slabs, sculpted thick Bingham lava lobes, squishy inflation, and fast
+ * analytical central-difference normals.
+ */
+export function updateLavaMantleGeometry(
+  geo: THREE.BufferGeometry,
+  lavaFlow: LavaFlowField,
+  slabs: ReadonlyArray<RockSlabState>,
+  platenOffset: number
+): void {
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const normAttr = geo.attributes.normal as THREE.BufferAttribute;
+  const thermalAttr = geo.attributes.aLavaThermal as THREE.BufferAttribute;
+  const kinAttr = geo.attributes.aLavaKinematics as THREE.BufferAttribute;
+  const restNormals = geo.userData.restNormals as Float32Array | undefined;
+  if (!restNormals) return;
+
+  const posArr = posAttr.array as Float32Array;
+  const normArr = normAttr.array as Float32Array;
+  const thermalArr = thermalAttr.array as Float32Array;
+  const kinArr = kinAttr.array as Float32Array;
+  const N = LAVA_CELL_COUNT;
+
+  const maxPressX = CORE_HALF_W + platenOffset - 0.012;
+  const maxPressY = OVERBURDEN_TOP_Y + MAX_HEAVE_DISPLACEMENT + 0.052;
+  const maxZ = CORE_HALF_D + 0.068;
+
+  // 1. Update outer & concealed inner shell vertex positions + thermal/kinematic attributes
+  for (let s = 0; s < LAVA_NS; s++) {
+    const isTopZone = s >= TOP_START_ROW - 1 && s <= TOP_END_ROW + 1;
+    const isFaceZone = s <= BACK_END_ROW || s >= FRONT_START_ROW;
+    const rowOff = s * LAVA_NU;
+
+    for (let u = 0; u < LAVA_NU; u++) {
+      const i = rowOff + u;
+      const rx = lavaFlow.restX[i];
+      const rz = lavaFlow.restZ[i];
+      const ryRaw = isTopZone ? evalBeddingPlaneY(STRATA_TIERS, rx, rz) : lavaFlow.restY[i];
+
+      // Match exact chiseled rock outer relief + Z-breathing so thin lava margins never get pierced by rock!
+      const isTuffBand = ryRaw >= TIER_BOUNDARIES_Y[1] && ryRaw <= TIER_BOUNDARIES_Y[2];
+      const rockRelief = evalRockMacroRelief(rx, ryRaw, rz, isTuffBand);
+
+      const nx = restNormals[i * 3];
+      const ny = restNormals[i * 3 + 1];
+      const nz = restNormals[i * 3 + 2];
+
+      let dispDx: number;
+      let dispDy: number;
+      if (isTopZone) {
+        dispDx = sampleCoreSlabDx(slabs, 2, rx);
+        dispDy = sampleTierArchY(slabs, 2, rx) + Math.max(0, rockRelief * 1.05);
+      } else {
+        const dxy = sampleCoreDisplaceXY(slabs, rx, ryRaw);
+        dispDx = dxy.dx;
+        dispDy = dxy.dy;
+      }
+
+      // Account for slab Z-jostle + rock face relief along normal so surf sits flush on the exact stone wall
+      const colApprox = rx < -0.35 ? 0 : rx < 0 ? 1 : rx < 0.35 ? 2 : 3;
+      const tierApprox = ryRaw < TIER_BOUNDARIES_Y[1] ? 0 : ryRaw < TIER_BOUNDARIES_Y[2] ? 1 : 2;
+      const hostSlab = slabs[tierApprox * SLAB_COLUMNS + colApprox];
+      const slabZOut = isFaceZone
+        ? hostSlab.dz * Math.sign(rz) + Math.abs(hostSlab.rotX) * 0.08 + Math.max(0, rockRelief) + 0.0035
+        : 0;
+
+      const surfX = rx + dispDx;
+      const surfY = ryRaw + dispDy;
+      const surfZ = rz + nz * slabZOut;
+
+      // C2-smoothed thickness eliminates grid-cell sawtooth triangles on curved pahoehoe toes!
+      const hSmooth = lavaFlow.smoothThickness[i];
+      const hShaped =
+        hSmooth > 0.0004
+          ? Math.max(0, hSmooth + lavaFlow.microTopo[i] * 0.16 * Math.min(1, hSmooth / 0.009))
+          : 0;
+
+      // Steep bulbous rounded Bingham-fluid contact meniscus + 2mm raised solid crust-plate step!
+      let dispOut = -0.015;
+      if (hShaped > 0.0004) {
+        const tEm = Math.max(0, Math.min(1, (hShaped - 0.0004) / 0.0048));
+        const emerge = tEm * tEm * (3 - 2 * tEm);
+        const crustStep = lavaFlow.crustThickness[i] * (1 - lavaFlow.strainTear[i] * 0.75) * 0.0024;
+        const pillowBase = 0.0095 * Math.pow(hShaped / 0.009, 0.56) + hShaped * 0.88 + crustStep;
+        const faceCap = isFaceZone ? 0.054 : 0.072;
+        const pillowH = Math.max(0.002, Math.min(faceCap, pillowBase + lavaFlow.inflateOffset[i]));
+        dispOut = -0.015 * (1 - emerge) + pillowH * emerge;
+      }
+
+      // Bulbous teardrop gravity sag at the lower snout of hanging face tongues
+      const droopY = isFaceZone && hShaped > 0.003 ? -Math.min(0.024, hShaped * 0.36) : 0;
+
+      let ox = surfX + nx * dispOut;
+      let oy = surfY + ny * dispOut + droopY;
+      let oz = surfZ + nz * dispOut;
+
+      if (ox < -maxPressX) ox = -maxPressX;
+      else if (ox > maxPressX) ox = maxPressX;
+      if (oy < CHAMBER_ROOF_Y + 0.012) oy = CHAMBER_ROOF_Y + 0.012;
+      else if (oy > maxPressY) oy = maxPressY;
+      if (oz < -maxZ) oz = -maxZ;
+      else if (oz > maxZ) oz = maxZ;
+
+      const p3 = i * 3;
+      posArr[p3] = ox;
+      posArr[p3 + 1] = oy;
+      posArr[p3 + 2] = oz;
+
+      // Concealed inner backing shell sits strictly >= 8 mm deeper inside the rock core (watertight signedVol > 0)
+      const innerDepth = Math.min(dispOut - 0.009, -0.025);
+      const ip3 = (N + i) * 3;
+      posArr[ip3] = Math.max(-maxPressX, Math.min(maxPressX, surfX + nx * innerDepth));
+      posArr[ip3 + 1] = Math.max(CHAMBER_ROOF_Y + 0.005, Math.min(maxPressY - 0.008, surfY + ny * innerDepth));
+      posArr[ip3 + 2] = Math.max(-LAVA_HALF_D, Math.min(LAVA_HALF_D, surfZ + nz * innerDepth));
+
+      const t4 = i * 4;
+      thermalArr[t4] = lavaFlow.coreTemp[i];
+      thermalArr[t4 + 1] = lavaFlow.crustTemp[i];
+      thermalArr[t4 + 2] = lavaFlow.strainTear[i];
+      thermalArr[t4 + 3] = lavaFlow.crustThickness[i];
+
+      kinArr[t4] = lavaFlow.velU[i];
+      kinArr[t4 + 1] = lavaFlow.velS[i];
+      kinArr[t4 + 2] = lavaFlow.flowPhase[i];
+      kinArr[t4 + 3] = hShaped;
+    }
+  }
+
+  // 2. Fast analytical central-difference smooth normals on the structured outer grid (O(N), zero alloc!)
+  for (let s = 0; s < LAVA_NS; s++) {
+    const sPrev = s > 0 ? s - 1 : 0;
+    const sNext = s < LAVA_NS - 1 ? s + 1 : LAVA_NS - 1;
+    const rowCur = s * LAVA_NU;
+    const rowPrev = sPrev * LAVA_NU;
+    const rowNext = sNext * LAVA_NU;
+
+    for (let u = 0; u < LAVA_NU; u++) {
+      const uPrev = u > 0 ? u - 1 : 0;
+      const uNext = u < LAVA_NU - 1 ? u + 1 : LAVA_NU - 1;
+
+      const iL = (rowCur + uPrev) * 3;
+      const iR = (rowCur + uNext) * 3;
+      const iA = (rowPrev + u) * 3;
+      const iB = (rowNext + u) * 3;
+
+      const tUx = posArr[iR] - posArr[iL];
+      const tUy = posArr[iR + 1] - posArr[iL + 1];
+      const tUz = posArr[iR + 2] - posArr[iL + 2];
+
+      const tSx = posArr[iB] - posArr[iA];
+      const tSy = posArr[iB + 1] - posArr[iA + 1];
+      const tSz = posArr[iB + 2] - posArr[iA + 2];
+
+      // Outward normal = tS x tU (verified outward across all 5 wrap zones!)
+      let nx = tSy * tUz - tSz * tUy;
+      let ny = tSz * tUx - tSx * tUz;
+      let nz = tSx * tUy - tSy * tUx;
+      const len = Math.hypot(nx, ny, nz);
+      const idx = rowCur + u;
+      const p3 = idx * 3;
+      if (len > 1e-6) {
+        const inv = 1 / len;
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+      } else {
+        nx = restNormals[p3];
+        ny = restNormals[p3 + 1];
+        nz = restNormals[p3 + 2];
+      }
+
+      normArr[p3] = nx;
+      normArr[p3 + 1] = ny;
+      normArr[p3 + 2] = nz;
+
+      const ip3 = (N + idx) * 3;
+      normArr[ip3] = -nx;
+      normArr[ip3 + 1] = -ny;
+      normArr[ip3 + 2] = -nz;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  thermalAttr.needsUpdate = true;
+  kinAttr.needsUpdate = true;
 }
 
 /**
@@ -1754,8 +2092,8 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
     return g;
   };
 
-  // 1. Churning Lower Magma Chamber Volume (recessed at z=±0.485 so drifting basalt xenoliths emerge visibly behind quartz!)
-  const chamberGeo = track(new THREE.BoxGeometry(1.42, CHAMBER_HEIGHT - 0.025, CORE_DEPTH - 0.13, 18, 8, 12));
+  // 1. Churning Lower Magma Chamber Volume (32x14x14 subdivisions support convective Bénard melt rolls!)
+  const chamberGeo = track(new THREE.BoxGeometry(1.42, CHAMBER_HEIGHT - 0.025, CORE_DEPTH - 0.11, 32, 14, 14));
   const chamberMeltMesh = new THREE.Mesh(chamberGeo, materials.chamberMagma);
   chamberMeltMesh.name = 'MagmaChamberMeltVolume';
   chamberMeltMesh.position.set(0, CHAMBER_BOTTOM_Y + CHAMBER_HEIGHT * 0.5, 0);
@@ -1768,15 +2106,15 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
   chamberFeederMesh.position.set(0, CHAMBER_ROOF_Y - 0.025, 0);
   group.add(chamberFeederMesh);
 
-  // 2. 6 Drifting Dark Vesicular Basalt Xenolith Roof-Clasts emerging right behind front & back quartz windows!
+  // 2. 6 Deeply Immersed Angular Dark Basalt Roof-Stoped Xenoliths foundering inside the chamber melt!
   const xenolithMeshes: THREE.Mesh[] = [];
   const xenoOffsets: ReadonlyArray<readonly [number, number, number]> = [
-    [-0.42, CHAMBER_ROOF_Y - 0.13, 0.47],
-    [0.14, CHAMBER_ROOF_Y - 0.15, 0.48],
-    [0.50, CHAMBER_ROOF_Y - 0.12, 0.46],
-    [-0.36, CHAMBER_ROOF_Y - 0.14, -0.47],
-    [0.08, CHAMBER_ROOF_Y - 0.16, -0.48],
-    [0.44, CHAMBER_ROOF_Y - 0.12, -0.46],
+    [-0.48, CHAMBER_ROOF_Y - 0.12, 0.456],
+    [0.19, CHAMBER_ROOF_Y - 0.16, 0.458],
+    [0.52, CHAMBER_ROOF_Y - 0.11, 0.454],
+    [-0.44, CHAMBER_ROOF_Y - 0.13, -0.456],
+    [0.14, CHAMBER_ROOF_Y - 0.16, -0.458],
+    [0.49, CHAMBER_ROOF_Y - 0.11, -0.454],
   ];
   for (let i = 0; i < xenoOffsets.length; i++) {
     const xGeo = track(createXenolithGeometry(i * 4.3 + 1.2));
@@ -1809,24 +2147,16 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
     sillMeshes.push(mesh);
   }
 
-  // 5. MAX_LOBES Instanced Smooth Braided Ropy Viscoplastic Pahoehoe Magma Lobes (1 draw call!)
-  const lobeGeo = track(createPahoehoeLobeGeometry());
-  const lobeThermalData = new Float32Array(MAX_LOBES * 4);
-  const lobeThermalAttr = new THREE.InstancedBufferAttribute(lobeThermalData, 4);
-  lobeGeo.setAttribute('aLobeThermal', lobeThermalAttr);
-
-  const lobeInstancedMesh = new THREE.InstancedMesh(lobeGeo, materials.pahoehoeLobe, MAX_LOBES);
-  lobeInstancedMesh.name = 'PahoehoeMagmaLobes';
-  lobeInstancedMesh.castShadow = true;
-  lobeInstancedMesh.receiveShadow = true;
-  lobeInstancedMesh.frustumCulled = false;
+  // 5. Continuous Watertight Wrap-Around Viscoplastic Pahoehoe Lava Mantle (1 draw call, zero floating blobs!)
+  const mantleGeo = track(createLavaMantleGeometry());
+  const lavaMantleMesh = new THREE.Mesh(mantleGeo, materials.pahoehoeLobe);
+  lavaMantleMesh.name = 'ContinuousPahoehoeLavaMantle';
+  lavaMantleMesh.castShadow = true;
+  lavaMantleMesh.receiveShadow = true;
+  lavaMantleMesh.frustumCulled = false;
+  group.add(lavaMantleMesh);
 
   const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
-  for (let i = 0; i < MAX_LOBES; i++) {
-    lobeInstancedMesh.setMatrixAt(i, hiddenMat);
-  }
-  lobeInstancedMesh.instanceMatrix.needsUpdate = true;
-  group.add(lobeInstancedMesh);
 
   // 5b. ROCK_CHIP_COUNT Pre-Allocated Dislodged Angular Basalt & Yellow-Ochre Tuff Fault-Lip Chips (1 draw call!)
   const rockChipGeo = track(createRockChipGeometry());
@@ -1849,8 +2179,8 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
   rockChipInstancedMesh.instanceMatrix.needsUpdate = true;
   group.add(rockChipInstancedMesh);
 
-  // 6. EMBER_COUNT Restrained Rising Eruptive Volcanic Ash / Ember Sparks (1 draw call!)
-  const emberGeo = track(new THREE.OctahedronGeometry(0.010, 0));
+  // 6. EMBER_COUNT Ballistic Molten Spatter Droplets & Micro-Cinders (smooth outward-wound droplet, 1 draw call!)
+  const emberGeo = track(new THREE.IcosahedronGeometry(0.0085, 1));
   const emberHeatData = new Float32Array(EMBER_COUNT);
   const emberHeatAttr = new THREE.InstancedBufferAttribute(emberHeatData, 1);
   emberGeo.setAttribute('aEmberHeat', emberHeatAttr);
@@ -1864,6 +2194,28 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
   emberInstancedMesh.instanceMatrix.needsUpdate = true;
   group.add(emberInstancedMesh);
 
+  // 7. FUME_WISP_COUNT Subtle Backlit Volcanic Mineral-Vapor / Heat-Shimmer Plumes (1 draw call!)
+  const fumeGeo = track(new THREE.IcosahedronGeometry(1.0, 2));
+  const fumeMetaData = new Float32Array(FUME_WISP_COUNT * 2);
+  const fumeMetaAttr = new THREE.InstancedBufferAttribute(fumeMetaData, 2);
+  fumeGeo.setAttribute('aFumeMeta', fumeMetaAttr);
+
+  const fumeInstancedMesh = new THREE.InstancedMesh(
+    fumeGeo,
+    materials.volcanicFume ?? materials.emberSpark,
+    FUME_WISP_COUNT
+  );
+  fumeInstancedMesh.name = 'VolcanicThermalFumeWisps';
+  fumeInstancedMesh.castShadow = false;
+  fumeInstancedMesh.receiveShadow = false;
+  fumeInstancedMesh.frustumCulled = false;
+  fumeInstancedMesh.renderOrder = 3;
+  for (let i = 0; i < FUME_WISP_COUNT; i++) {
+    fumeInstancedMesh.setMatrixAt(i, hiddenMat);
+  }
+  fumeInstancedMesh.instanceMatrix.needsUpdate = true;
+  group.add(fumeInstancedMesh);
+
   return {
     group,
     chamberMeltMesh,
@@ -1871,12 +2223,13 @@ export function buildMagmaSystemAssembly(materials: MagmaMaterials): MagmaSystem
     xenolithMeshes,
     dikeMeshes,
     sillMeshes,
-    lobeInstancedMesh,
-    lobeThermalAttr,
+    lavaMantleMesh,
     rockChipInstancedMesh,
     rockChipToneAttr,
     emberInstancedMesh,
     emberHeatAttr,
+    fumeInstancedMesh,
+    fumeMetaAttr,
     dispose: () => {
       for (const g of disposables) g.dispose();
     },

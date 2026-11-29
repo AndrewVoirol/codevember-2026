@@ -31,6 +31,7 @@ import {
   buildRockCoreAssembly,
   evalAcmeThreadRadius,
   updateDikeGeometry,
+  updateLavaMantleGeometry,
   updateSillGeometry,
 } from '../src/days/23-magma/geometry';
 
@@ -743,8 +744,12 @@ describe('Day 23 - Pressurized Tectonic Magma-Intrusion Block', () => {
     expect(frontXeno.max.z).toBeGreaterThan(meltBox.max.z + 0.01);
     expect(frontXeno.max.z).toBeLessThan(frontGlass.min.z);
 
-    // 6. Pahoehoe lobe geometry is indexed (welded vertices -> silky smooth obsidian normals, zero flat facets)
-    expect(magma.lobeInstancedMesh.geometry.index).not.toBeNull();
+    // 6. Continuous wrap-around pahoehoe lava mantle geometry is indexed (welded dual-shell -> silky smooth normals!)
+    expect(magma.lavaMantleMesh.geometry.index).not.toBeNull();
+    expect(magma.lavaMantleMesh.geometry.attributes.aLavaThermal).toBeDefined();
+    expect(magma.lavaMantleMesh.geometry.attributes.aLavaKinematics).toBeDefined();
+    expect(magma.dikeMeshes[0].geometry.attributes.aMarginCoord).toBeDefined();
+    expect(magma.sillMeshes[0].geometry.attributes.aMarginCoord).toBeDefined();
 
     frame.dispose();
     piston.dispose();
@@ -888,5 +893,184 @@ describe('Day 23 - Pressurized Tectonic Magma-Intrusion Block', () => {
     rock.dispose();
     magma.dispose();
     dummyMat.dispose();
+  });
+
+  it('verifies continuous viscoplastic Bingham lava flow, persistent cooling veins, clamp squeeze-out, and soft-vs-cold squish compliance', () => {
+    const solver = new TectonicMagmaSolver({
+      initialPressure: 0.90,
+      initialCompression: -0.70,
+      preWarmSec: 3.5,
+    });
+
+    // 1. Continuous lava mantle accumulates real cohesive volume across both crest & front/back rock faces!
+    const eruptState = solver.getState();
+    expect(eruptState.lavaVolume).toBeGreaterThan(0.5);
+    expect(eruptState.lavaCrestCoverage).toBeGreaterThan(0.03);
+    expect(eruptState.lavaFaceDripCoverage).toBeGreaterThan(0.01);
+
+    // 2. Active updateLavaMantleGeometry preserves strictly positive outward signed volume & press bounds!
+    const dummyMat = new THREE.MeshBasicMaterial();
+    const mats: any = {
+      forgedPressIron: dummyMat,
+      machinedThreadSteel: dummyMat,
+      satinBrass: dummyMat,
+      gaugeDial: dummyMat,
+      quartzGlass: dummyMat,
+      stratifiedRockCore: dummyMat,
+      xenolithBasalt: dummyMat,
+      chamberMagma: dummyMat,
+      dikeMagma: dummyMat,
+      sillMagma: dummyMat,
+      pahoehoeLobe: dummyMat,
+      rockChip: dummyMat,
+      emberSpark: dummyMat,
+    };
+    const magma = buildMagmaSystemAssembly(mats);
+    updateLavaMantleGeometry(
+      magma.lavaMantleMesh.geometry,
+      solver.lavaFlow,
+      solver.slabs,
+      solver.platenOffset
+    );
+    const mPos = magma.lavaMantleMesh.geometry.attributes.position as THREE.BufferAttribute;
+    const mIdx = magma.lavaMantleMesh.geometry.index!;
+    let signedVol = 0;
+    const va = new THREE.Vector3();
+    const vb = new THREE.Vector3();
+    const vc = new THREE.Vector3();
+    const bxc = new THREE.Vector3();
+    for (let t = 0; t < mIdx.count / 3; t++) {
+      va.fromBufferAttribute(mPos, mIdx.getX(t * 3));
+      vb.fromBufferAttribute(mPos, mIdx.getX(t * 3 + 1));
+      vc.fromBufferAttribute(mPos, mIdx.getX(t * 3 + 2));
+      bxc.crossVectors(vb, vc);
+      signedVol += va.dot(bxc) / 6;
+    }
+    expect(signedVol).toBeGreaterThan(0);
+
+    // 3. Direct squishy poke deforms soft hot lava (inflateVel != 0) & tears cooling skin!
+    let hotIdx = -1;
+    for (let i = 0; i < solver.lavaFlow.count; i++) {
+      if (solver.lavaFlow.thickness[i] > 0.012 && solver.lavaFlow.coreTemp[i] > 0.55) {
+        hotIdx = i;
+        break;
+      }
+    }
+    expect(hotIdx).toBeGreaterThanOrEqual(0);
+    const velBefore = solver.lavaFlow.inflateVel[hotIdx];
+    solver.applySquishPoke(
+      solver.lavaFlow.restX[hotIdx],
+      solver.lavaFlow.restY[hotIdx],
+      solver.lavaFlow.restZ[hotIdx],
+      0.32,
+      0.18
+    );
+    expect(Math.abs(solver.lavaFlow.inflateVel[hotIdx] - velBefore)).toBeGreaterThan(0.02);
+
+    // 4. Lateral clamp squeeze-out forces fresh magma volume onto rock faces & excites chamberSquish!
+    const volBeforeSqueeze = solver.lavaFlow.totalVolume;
+    solver.setTargetCompression(0.90);
+    let peakSquish = 0;
+    for (let i = 0; i < 90; i++) {
+      solver.step(1 / 60);
+      peakSquish = Math.max(peakSquish, Math.abs(solver.chamberSquish));
+    }
+    expect(peakSquish).toBeGreaterThan(0.05);
+    expect(solver.lavaFlow.totalVolume).toBeGreaterThan(volBeforeSqueeze * 0.95);
+
+    // 5. Real volcanic cooling: depressurizing freezes dikes & lava mantle IN PLACE as dark obsidian
+    // (veins & draped tongues do NOT vanish like water down a drain!), and cold obsidian resists poke!
+    const dikeHeightBeforeCool = solver.dikes[0].height;
+    const lavaVolBeforeCool = solver.lavaFlow.totalVolume;
+    solver.setTargetPressure(0.0);
+    for (let i = 0; i < 420; i++) {
+      solver.step(1 / 60);
+    }
+    expect(solver.dikes[0].height).toBeGreaterThan(dikeHeightBeforeCool * 0.72);
+    expect(solver.dikes[0].quenchedObsidian).toBeGreaterThan(0.6);
+    expect(solver.lavaFlow.totalVolume).toBeGreaterThan(lavaVolBeforeCool * 0.82);
+    expect(solver.lavaFlow.avgCrustTemp).toBeLessThan(0.24);
+    expect(solver.lavaFlow.avgCoreTemp).toBeGreaterThanOrEqual(solver.lavaFlow.avgCrustTemp);
+
+    // Fully quenched cold obsidian resists squishy poke cleanly!
+    solver.quenchAndReset(false);
+    for (let i = 0; i < 30; i++) solver.step(1 / 60);
+    // Cool core fully to verify rigid obsidian threshold
+    solver.lavaFlow.coreTemp.fill(0.05);
+    solver.lavaFlow.crustThickness.fill(1.0);
+    solver.lavaFlow.inflateVel.fill(0);
+    solver.applySquishPoke(
+      solver.lavaFlow.restX[hotIdx],
+      solver.lavaFlow.restY[hotIdx],
+      solver.lavaFlow.restZ[hotIdx],
+      0.32,
+      0.18
+    );
+    expect(Math.abs(solver.lavaFlow.inflateVel[hotIdx])).toBeLessThan(1e-5);
+
+    // 6. Re-pressurizing from the cauldron below fractures solidified obsidian crust open with glowing re-cracks!
+    const tearBeforeRecrack = solver.lavaFlow.strainTear[hotIdx];
+    const coreBeforeRecrack = solver.lavaFlow.coreTemp[hotIdx];
+    solver.setTargetPressure(0.95);
+    let peakTearAfterRecrack = tearBeforeRecrack;
+    for (let i = 0; i < 60; i++) {
+      solver.step(1 / 60);
+      peakTearAfterRecrack = Math.max(peakTearAfterRecrack, solver.lavaFlow.strainTear[hotIdx]);
+    }
+    expect(peakTearAfterRecrack).toBeGreaterThan(tearBeforeRecrack + 0.12);
+    expect(solver.lavaFlow.coreTemp[hotIdx]).toBeGreaterThan(coreBeforeRecrack + 0.15);
+
+    magma.dispose();
+    dummyMat.dispose();
+  });
+
+  it('verifies symmetric wrap-around manifold row indexing, coherent rope flowPhase, ballistic spatter gravity, and fume quench', () => {
+    const solver = new TectonicMagmaSolver({
+      initialPressure: 0.88,
+      initialCompression: -0.68,
+      preWarmSec: 3.2,
+    });
+
+    // 1. All flowPhase values stay bounded & smoothThickness matches non-negative physical bounds
+    let maxPhase = 0;
+    let maxSmoothH = 0;
+    for (let i = 0; i < solver.lavaFlow.count; i++) {
+      const ph = solver.lavaFlow.flowPhase[i];
+      const sh = solver.lavaFlow.smoothThickness[i];
+      expect(Number.isFinite(ph)).toBe(true);
+      expect(Number.isFinite(sh)).toBe(true);
+      expect(sh).toBeGreaterThanOrEqual(0);
+      if (ph > maxPhase) maxPhase = ph;
+      if (sh > maxSmoothH) maxSmoothH = sh;
+    }
+    expect(maxPhase).toBeGreaterThan(0.05);
+    expect(maxPhase).toBeLessThanOrEqual(3.2 + 1e-5);
+    expect(maxSmoothH).toBeGreaterThan(0.01);
+
+    // 2. Ballistic spatter droplets experience real downward gravitational acceleration & T^4 cooling
+    let ballisticSample = solver.embers.find((e) => e.active && e.ballistic);
+    for (let i = 0; i < 60 && !ballisticSample; i++) {
+      solver.step(1 / 60);
+      ballisticSample = solver.embers.find((e) => e.active && e.ballistic);
+    }
+    expect(ballisticSample).toBeDefined();
+    const vy0 = ballisticSample!.vy;
+    const heat0 = ballisticSample!.heat;
+    solver.step(1 / 60);
+    if (ballisticSample!.active) {
+      expect(ballisticSample!.vy).toBeLessThan(vy0);
+      expect(ballisticSample!.heat).toBeLessThan(heat0);
+    }
+
+    // 3. Volcanic fume wisps spawn over hot breached fissures and dissipate cleanly on quench
+    const activeFumesBefore = solver.fumeWisps.filter((f) => f.active).length;
+    expect(activeFumesBefore).toBeGreaterThan(0);
+
+    solver.quenchAndReset(false);
+    for (let i = 0; i < 180; i++) {
+      solver.step(1 / 60);
+    }
+    const activeFumesAfter = solver.fumeWisps.filter((f) => f.active).length;
+    expect(activeFumesAfter).toBe(0);
   });
 });
