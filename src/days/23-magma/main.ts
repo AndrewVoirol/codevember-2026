@@ -29,6 +29,17 @@ declare global {
   interface Window {
     __DAY23__?: {
       getState: () => Day23Telemetry;
+      setCameraPose?: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number]
+      ) => void;
+      driveShowcase?: {
+        setTargetPressure: (p: number) => void;
+        nudgePressure: (dp: number) => void;
+        setTargetCompression: (c: number) => void;
+        quench: () => void;
+        squish: (x: number, y: number, z: number, strength?: number, radius?: number) => void;
+      };
     };
   }
 }
@@ -68,7 +79,7 @@ async function mountDay23Magma(): Promise<void> {
   });
 
   stage.controls.target.set(0, -0.14, 0);
-  stage.controls.minDistance = 2.15;
+  stage.controls.minDistance = 1.65;
   stage.controls.maxDistance = 9.0;
   stage.controls.minPolarAngle = 0.20;
   stage.controls.maxPolarAngle = Math.PI * 0.86;
@@ -230,6 +241,7 @@ async function mountDay23Magma(): Promise<void> {
     const isDoubleClick = lastClickWasClean && nowMs - lastClickUpMs < 340 && clickDist < 24;
 
     if (isDoubleClick) {
+      ev.stopImmediatePropagation();
       lastClickWasClean = false;
       clearHoldTimer();
       sim.quenchAndReset(false);
@@ -245,6 +257,7 @@ async function mountDay23Magma(): Promise<void> {
     hasDraggedBeyondDeadzone = false;
 
     if (hit !== 'none') {
+      ev.stopImmediatePropagation();
       stage.controls.enabled = false;
       canvas.setPointerCapture(ev.pointerId);
 
@@ -352,21 +365,35 @@ async function mountDay23Magma(): Promise<void> {
     }
   };
 
-  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerdown', onPointerDown, { capture: true });
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', finishDrag);
   canvas.addEventListener('pointercancel', finishDrag);
   window.addEventListener('keydown', onKeyDown);
 
-  // Read-only QA & verification telemetry hook
+  // Read-only QA & verification telemetry hook + deterministic showcase camera/solver driver
   window.__DAY23__ = {
     getState: () => sim.getState(),
+    setCameraPose: (pos, target) => {
+      stage.controls.enableDamping = false;
+      stage.controls.target.set(target[0], target[1], target[2]);
+      stage.camera.position.set(pos[0], pos[1], pos[2]);
+      stage.controls.update();
+    },
+    driveShowcase: {
+      setTargetPressure: (p: number) => sim.setTargetPressure(p),
+      nudgePressure: (dp: number) => sim.nudgePressure(dp),
+      setTargetCompression: (c: number) => sim.setTargetCompression(c),
+      quench: () => sim.quenchAndReset(false),
+      squish: (x: number, y: number, z: number, strength = 0.25, radius = 0.18) =>
+        sim.applySquishPoke(x, y, z, strength, radius),
+    },
   };
 
   // Dispose everything cleanly on route navigation / pagehide
   stage.shell.registerDispose(() => {
     clearHoldTimer();
-    canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('pointerdown', onPointerDown, { capture: true });
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerup', finishDrag);
     canvas.removeEventListener('pointercancel', finishDrag);

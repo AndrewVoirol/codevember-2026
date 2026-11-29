@@ -568,11 +568,11 @@ export class LavaFlowField {
       if (hw > 0.20 && thick > 0.016 && temp > 0.28 && P > 0.24 && sillDominance > 0.08) {
         const overP = clamp((P - 0.24) / 0.76, 0, 1);
         const sillRate =
-          (sIdx === 0 ? 0.082 : 0.066) *
+          (sIdx === 0 ? 0.024 : 0.018) *
           sillDominance *
           overP *
-          clamp(thick / 0.062, 0.32, 1.50) *
-          (0.68 + sillFraction * 0.80 + clampSqueezeDrive * 1.15 + pressureSurge * 1.15);
+          clamp(thick / 0.062, 0.32, 1.35) *
+          (0.60 + sillFraction * 0.65 + clampSqueezeDrive * 0.85 + pressureSurge * 0.85);
 
         for (let faceSide = 0; faceSide < 2; faceSide++) {
           const isFront = faceSide === 0;
@@ -584,25 +584,24 @@ export class LavaFlowField {
           for (let u = 3; u < LAVA_NU - 3; u++) {
             const x = this.restX[u];
             const absX = Math.abs(x);
-            if (absX > hw * 0.90) continue;
+            if (absX > hw * 0.86) continue;
 
             const bedY = evalBeddingPlaneY(sIdx + 1, x, zSign * LAVA_HALF_D);
             const lateralFade = Math.cos((absX / Math.max(0.1, hw)) * Math.PI * 0.48);
-            const pocket =
-              0.28 +
-              0.72 *
-                Math.pow(
-                  0.5 + 0.5 * Math.sin(x * 8.6 + sIdx * 2.9 + faceSide * 1.9 + Math.sin(x * 3.4) * 1.3),
-                  1.7
-                );
+            const rawWave =
+              0.5 + 0.5 * Math.sin(x * 7.8 + sIdx * 2.7 + faceSide * 1.9 + Math.sin(x * 3.1) * 1.1);
+            // Localize sill surface breakout into 2-3 discrete weeping pahoehoe pockets
+            // so the horizontal laccolith sill lenses & banded ochre-tuff strata stay clearly readable
+            const pocket = smoothstep(0.62, 0.94, rawWave);
+            if (pocket < 0.02) continue;
 
             for (let s = sStart; s <= sEnd; s++) {
               const idx = s * LAVA_NU + u;
               const dy = Math.abs(this.restY[idx] - bedY);
-              if (dy > 0.058) continue;
-              const backpressure = 1 - smoothstep(0.016, 0.052, this.thickness[idx]);
+              if (dy > 0.044) continue;
+              const backpressure = 1 - smoothstep(0.010, 0.028, this.thickness[idx]);
               if (backpressure < 0.02) continue;
-              const wY = Math.exp(-(dy * dy) / 0.00095);
+              const wY = Math.exp(-(dy * dy) / 0.00065);
               const addH = sillRate * sideGain * lateralFade * pocket * wY * backpressure * dt;
               if (addH < 1e-6) continue;
               this.injectCell(
