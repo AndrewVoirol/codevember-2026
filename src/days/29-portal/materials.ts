@@ -921,43 +921,36 @@ const westCanyonSdf = Fn(([p_in]: [TslNode]) => {
   const sweepWave = depthRamp.mul(
     cos(p.z.mul(0.26))
       .mul(0.28)
-      .add(sin(p.y.mul(0.68).add(p.z.mul(0.20))).mul(0.27))
-      .add(cos(p.y.mul(1.12).sub(p.z.mul(0.22))).mul(0.12))
+      .add(sin(p.y.mul(0.68).add(p.z.mul(0.20))).mul(0.26))
+      .add(cos(p.y.mul(1.12).sub(p.z.mul(0.22))).mul(0.11))
   );
+  // Seamless C-infinity sculpted canyon-wall fin narrowing (zero pasted ellipsoid protrusions!)
+  const sideR = smoothstep(float(-0.2), float(0.6), relX);
+  const sideL = smoothstep(float(-0.2), float(0.6), relX.negate());
+  const zR = p.z.sub(3.22).div(1.15);
+  const zL = p.z.sub(2.86).div(1.10);
+  const finPinch = sideR
+    .mul(0.42)
+    .mul(exp(zR.mul(zR).negate()))
+    .mul(float(0.78).add(sin(p.y.mul(1.25).add(0.4)).mul(0.22)))
+    .add(
+      sideL
+        .mul(0.40)
+        .mul(exp(zL.mul(zL).negate()))
+        .mul(float(0.78).add(cos(p.y.mul(1.35).sub(0.3)).mul(0.22)))
+    );
   const mouthOpen = exp(max(float(0.0), p.z).mul(-0.50)).mul(0.72);
   const rimT = max(float(0.0), p.y.sub(1.25));
   const skyFlare = rimT.mul(0.50).add(rimT.mul(rimT).mul(0.28));
   const basinOpen = smoothstep(float(7.8), float(14.5), p.z).mul(2.75);
-  const canyonHalfW = float(1.70)
+  const canyonHalfW = float(1.72)
     .add(mouthOpen)
     .add(sweepWave)
     .add(strataLedge)
     .add(skyFlare)
-    .add(basinOpen);
+    .add(basinOpen)
+    .sub(finPinch);
   const dWalls = canyonHalfW.sub(abs(relX)).mul(0.80);
-
-  // Asymmetric foreground/midground water-carved sandstone ribs & ledges (z ~ 2.6..3.8, clearing z = 0 cleanly)
-  const ribRWave = sin(p.y.mul(2.0).add(0.5)).mul(0.09);
-  const dRibRight = length(
-    vec3(
-      p.x.sub(float(2.16).add(ribRWave)).div(1.05),
-      p.y.sub(0.12).div(0.68),
-      p.z.sub(3.22).div(0.88)
-    )
-  )
-    .sub(1.0)
-    .mul(0.74);
-  const ribLWave = cos(p.y.mul(2.1).sub(0.4)).mul(0.08);
-  const dRibLeft = length(
-    vec3(
-      p.x.add(float(2.14).add(ribLWave)).div(1.02),
-      p.y.add(0.34).div(0.72),
-      p.z.sub(2.82).div(0.84)
-    )
-  )
-    .sub(1.0)
-    .mul(0.74);
-  const dRibs = min(dRibRight, dRibLeft);
 
   // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 5.85
   // Sculpted crown around +1.04 with rounded water-eroded soffit cleanly framed from both 4° zoom & 17° elevated views
@@ -986,7 +979,7 @@ const westCanyonSdf = Fn(([p_in]: [TslNode]) => {
   ).sub(0.35);
   const dMesas = min(dMesaBack, min(butteLeft, butteRight));
 
-  const dRock = sminTsl(sminTsl(dWalls, dRibs, float(0.26)), dArch, float(0.32));
+  const dRock = sminTsl(dWalls, dArch, float(0.34));
   return min(dFloor, min(dRock, dMesas));
 });
 

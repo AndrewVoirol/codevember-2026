@@ -727,25 +727,22 @@ export function evalWestCanyonSdfCpu(
   const sweepWave =
     depthRamp *
     (0.28 * Math.cos(pz * 0.26) +
-      0.27 * Math.sin(py * 0.68 + pz * 0.20) +
-      0.12 * Math.cos(py * 1.12 - pz * 0.22));
+      0.26 * Math.sin(py * 0.68 + pz * 0.20) +
+      0.11 * Math.cos(py * 1.12 - pz * 0.22));
+  // Seamless C-infinity sculpted canyon-wall fin narrowing (zero pasted ellipsoid protrusions!)
+  const sideR = smoothstepCpu(-0.2, 0.6, relX);
+  const sideL = smoothstepCpu(-0.2, 0.6, -relX);
+  const zR = (pz - 3.22) / 1.15;
+  const zL = (pz - 2.86) / 1.10;
+  const finPinch =
+    sideR * 0.42 * Math.exp(-zR * zR) * (0.78 + 0.22 * Math.sin(py * 1.25 + 0.4)) +
+    sideL * 0.40 * Math.exp(-zL * zL) * (0.78 + 0.22 * Math.cos(py * 1.35 - 0.3));
   const mouthOpen = 0.72 * Math.exp(-Math.max(0, pz) * 0.50);
   const rimT = Math.max(0, py - 1.25);
   const skyFlare = rimT * 0.50 + rimT * rimT * 0.28;
   const basinOpen = smoothstepCpu(7.8, 14.5, pz) * 2.75;
-  const canyonHalfW = 1.70 + mouthOpen + sweepWave + strataLedge + skyFlare + basinOpen;
+  const canyonHalfW = 1.72 + mouthOpen + sweepWave + strataLedge + skyFlare + basinOpen - finPinch;
   const dWalls = (canyonHalfW - Math.abs(relX)) * 0.80;
-
-  // Asymmetric foreground/midground water-carved sandstone ribs & ledges (z ~ 2.6..3.8, clearing z = 0 cleanly)
-  const ribRWave = 0.09 * Math.sin(py * 2.0 + 0.5);
-  const dRibRight =
-    (Math.hypot((px - (2.16 + ribRWave)) / 1.05, (py - 0.12) / 0.68, (pz - 3.22) / 0.88) - 1.0) *
-    0.74;
-  const ribLWave = 0.08 * Math.cos(py * 2.1 - 0.4);
-  const dRibLeft =
-    (Math.hypot((px + (2.14 + ribLWave)) / 1.02, (py + 0.34) / 0.72, (pz - 2.82) / 0.84) - 1.0) *
-    0.74;
-  const dRibs = Math.min(dRibRight, dRibLeft);
 
   // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 5.85
   // Sculpted crown around +1.04 with rounded water-eroded soffit (~+0.39..+0.44) framed from both 4° zoom and 17° elevated views
@@ -764,7 +761,7 @@ export function evalWestCanyonSdfCpu(
   const dMesaBack = sdBox3(px, py - (mesaRidgeY * 0.5 - 0.9), pz - 21.5, 12.0, mesaRidgeY * 0.5 + 1.1, 1.8) - 0.35;
   const dMesas = Math.min(dMesaBack, Math.min(butteLeft, butteRight));
 
-  const dRock = smin(smin(dWalls, dRibs, 0.26), dArch, 0.32);
+  const dRock = smin(dWalls, dArch, 0.34);
   return Math.min(dFloor, Math.min(dRock, dMesas));
 }
 

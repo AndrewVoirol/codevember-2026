@@ -8,32 +8,32 @@
     "drawerCount": 30
   },
   "telemetry": {
-    "frameCount": 354,
-    "avgFrameMs": 8.29,
-    "p95FrameMs": 9,
+    "frameCount": 355,
+    "avgFrameMs": 8.28,
+    "p95FrameMs": 9.2,
     "sceneState": {
       "day": 29,
       "slug": "29-portal",
       "headerLabel": "Day 29 - Portal",
-      "frameCount": 354,
+      "frameCount": 355,
       "cameraPos": [
-        -1.1074750641890152,
-        4.729407544016531,
-        0.7826897628045756
+        -1.042584328854077,
+        4.186439312838835,
+        2.364982832315159
       ],
       "pointerWorld": [
-        -0.015692666472499894,
-        -0.08017274481334002,
-        0.46223978455960485
+        0.23728566820270847,
+        -0.15279737658468484,
+        0.37508401804938307
       ],
       "pointerSpeed": 0,
-      "pointerDwellSec": 2.2309,
+      "pointerDwellSec": 1.898,
       "pointerImpulse": 0.0008
     }
   },
   "metrics": {
-    "specimenCoverageRatio": 0.2405,
-    "interactionMad": 10.9
+    "specimenCoverageRatio": 0.2411,
+    "interactionMad": 11.653
   },
   "gpuErrors": [],
   "gateFailures": [],
