@@ -823,9 +823,10 @@ export function buildSubdividedUnitCubeGeometry(segs = 22): THREE.BufferGeometry
   const indices: number[] = [];
 
   // Gentle edge clustering concentrates subdivisions around corners & bevel fillets
+  // while preserving dense face interiors for 3D karst dissolution pits (odd, strictly monotonic on [-1, 1])
   const cluster = (t01: number): number => {
     const s = t01 * 2.0 - 1.0;
-    return s * (0.76 + 0.24 * s * s);
+    return s * (1.14 - 0.14 * s * s);
   };
 
   const getOrAddVertex = (x: number, y: number, z: number): number => {

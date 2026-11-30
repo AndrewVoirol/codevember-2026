@@ -7,12 +7,15 @@ import {
   CUBE_UNIT_MASS,
   DISSOLVE_PIGMENT_CYCLE,
   MAX_ACTIVE_CUBES,
+  MAX_CRUMB_EMITTERS,
   MAX_SWIRL_OMEGA,
   WATER_RADIUS,
   BeakerDissolveSim,
   evalCrystalErosionMetrics,
+  evalCrystalPitActivity,
   evalCrystalSurfacePoint,
 } from '../src/days/30-dissolve/dissolveSim';
+import { createDissolveMaterials } from '../src/days/30-dissolve/dissolveMaterials';
 import {
   DeformableWaterCylinder,
   buildBaseCausticDiscGeometry,
@@ -445,6 +448,201 @@ describe('Day 30 - Dissolve: Effervescent Mineral Cubes in a Borosilicate Glass 
     // Flush clears crumbs & re-seeds starter crumbs cleanly
     sim.flushBeaker(false);
     expect(sim.activeCrumbCount).toBe(0);
+    sim.dispose();
+  });
+
+  it('6. Single Watertight Crystal Material: zero fragment pixel-clipping (crustMaterial.maskNode is null/undefined, FrontSide solid)', () => {
+    const sim = new BeakerDissolveSim(true);
+    const markTex = createGraduatedMarkingsTexture();
+    const mats = createDissolveMaterials(sim, markTex);
+
+    expect(mats.cubeHandles.length).toBe(MAX_ACTIVE_CUBES);
+    for (const handle of mats.cubeHandles) {
+      expect(handle.crustMaterial.maskNode == null).toBe(true);
+      expect(handle.crustMaterial.side).toBe(THREE.FrontSide);
+      expect(handle.crustMaterial.positionNode).toBeTruthy();
+      expect(handle.crustMaterial.normalNode).toBeTruthy();
+      expect('coreMaterial' in handle).toBe(false);
+    }
+
+    mats.dispose();
+    markTex.dispose();
+    sim.dispose();
+  });
+
+  it('7. High-Res 3D Eroding Crystal Manifold: watertight outward-wound solid at mass = 1.0, 0.65, 0.35, 0.12 with measurable 3D pit radial variance', () => {
+    // High-resolution production unit cube (segs = 56 -> 18,818 welded vertices, 0 open edges, V === 8.0)
+    const highResCube = buildSubdividedUnitCubeGeometry(56);
+    expect(highResCube.attributes.position.count).toBe(18818);
+    expect(countOpenBoundaryEdges(highResCube)).toBe(0);
+    expect(computeSignedVolume(highResCube)).toBeCloseTo(8.0, 4);
+
+    const basePos = highResCube.attributes.position as THREE.BufferAttribute;
+    const masses = [1.0, 0.65, 0.35, 0.12];
+    const seed = 2.417;
+    const p = new THREE.Vector3();
+    const n = new THREE.Vector3();
+
+    for (const mass of masses) {
+      const deformed = highResCube.clone();
+      const dPos = deformed.attributes.position as THREE.BufferAttribute;
+      const metrics = evalCrystalErosionMetrics(mass);
+
+      let minR = Infinity;
+      const faceRadii: number[] = [];
+
+      for (let i = 0; i < basePos.count; i++) {
+        const ux = basePos.getX(i);
+        const uy = basePos.getY(i);
+        const uz = basePos.getZ(i);
+        evalCrystalSurfacePoint(ux, uy, uz, mass, seed, p, i % 64 === 0 ? n : undefined);
+
+        expect(Number.isFinite(p.x)).toBe(true);
+        expect(Number.isFinite(p.y)).toBe(true);
+        expect(Number.isFinite(p.z)).toBe(true);
+        if (i % 64 === 0) {
+          expect(Number.isFinite(n.x)).toBe(true);
+          expect(n.length()).toBeCloseTo(1.0, 3);
+        }
+
+        const r = p.length();
+        if (r < minR) minR = r;
+
+        // Collect interior points on the +X face to measure genuine 3D pit relief variance
+        if (ux > 0.999 && Math.abs(uy) < 0.70 && Math.abs(uz) < 0.70) {
+          faceRadii.push(Math.abs(p.x));
+        }
+
+        dPos.setXYZ(i, p.x, p.y, p.z);
+      }
+      dPos.needsUpdate = true;
+
+      // Watertight outward-wound solid with bounded minimum radius > 0.18 * halfExtent (zero self-intersection)
+      expect(computeSignedVolume(deformed)).toBeGreaterThan(0);
+      expect(countOpenBoundaryEdges(deformed)).toBe(0);
+      expect(minR).toBeGreaterThan(0.18 * metrics.halfExtent);
+
+      // Compute 3D pit radial variance across face interior
+      expect(faceRadii.length).toBeGreaterThan(200);
+      let sum = 0;
+      let minFaceX = Infinity;
+      let maxFaceX = -Infinity;
+      for (const rx of faceRadii) {
+        sum += rx;
+        if (rx < minFaceX) minFaceX = rx;
+        if (rx > maxFaceX) maxFaceX = rx;
+      }
+      const mean = sum / faceRadii.length;
+      let varSum = 0;
+      for (const rx of faceRadii) {
+        const diff = rx - mean;
+        varSum += diff * diff;
+      }
+      const stdDev = Math.sqrt(varSum / faceRadii.length);
+
+      if (mass === 1.0) {
+        // Fresh crisp cube starts unpitted with clean flat faces
+        expect(stdDev).toBeLessThan(1e-5);
+      } else {
+        // Genuine 3D karst dissolution craters & cleavage steps create measurable radial relief
+        expect(stdDev).toBeGreaterThan(0.012 * metrics.halfExtent);
+        expect(maxFaceX - minFaceX).toBeGreaterThan(0.055 * metrics.halfExtent);
+      }
+
+      deformed.dispose();
+    }
+
+    highResCube.dispose();
+  });
+
+  it('8. Coupled Crumb Spalling -> High-Activity Corners/Pits -> Bubble Nucleation -> Active Schlieren Emitters & Exact Mass Conservation', () => {
+    const seed = 3.14159;
+    const progress = 0.35;
+
+    // A. evalCrystalPitActivity peaks strongly on corners/edges relative to flat face interiors
+    const cornerSites: ReadonlyArray<[number, number, number]> = [
+      [1, 1, 1],
+      [-1, 1, 1],
+      [1, -1, 1],
+      [1, 1, -1],
+      [-1, -1, 1],
+      [-1, 1, -1],
+      [1, -1, -1],
+      [-1, -1, -1],
+    ];
+    const faceCenters: ReadonlyArray<[number, number, number]> = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    const meanCornerAct =
+      cornerSites.reduce((acc, [x, y, z]) => acc + evalCrystalPitActivity(x, y, z, progress, seed), 0) /
+      cornerSites.length;
+    const meanFaceAct =
+      faceCenters.reduce((acc, [x, y, z]) => acc + evalCrystalPitActivity(x, y, z, progress, seed), 0) /
+      faceCenters.length;
+    expect(meanCornerAct).toBeGreaterThan(meanFaceAct + 0.25);
+
+    // B. Step active dissolution and verify site-locked spalling, bubble nucleation, crumb schlieren emitters & conservation
+    const sim = new BeakerDissolveSim(true);
+    const emitterPos = Array.from({ length: MAX_CRUMB_EMITTERS }, () => new THREE.Vector4());
+    const emitterCol = Array.from({ length: MAX_CRUMB_EMITTERS }, () => new THREE.Vector3());
+
+    let maxEmitters = 0;
+    for (let s = 0; s < 300; s++) {
+      sim.step(1 / 60);
+      expect(sim.getTotalSolidMass() + sim.getBathConcentration()).toBeCloseTo(
+        sim.totalInjectedMass,
+        9
+      );
+      if (s % 25 === 0) {
+        const count = sim.collectActiveCrumbEmitters(emitterPos, emitterCol, MAX_CRUMB_EMITTERS);
+        if (count > maxEmitters) maxEmitters = count;
+        for (let j = 0; j < count; j++) {
+          expect(emitterPos[j].w).toBeGreaterThan(0.0048);
+          expect(Math.hypot(emitterPos[j].x, emitterPos[j].z)).toBeLessThan(WATER_RADIUS);
+          expect(emitterPos[j].y).toBeGreaterThanOrEqual(BEAKER_INNER_FLOOR_Y);
+          expect(emitterCol[j].x + emitterCol[j].y + emitterCol[j].z).toBeGreaterThan(0.05);
+        }
+      }
+    }
+
+    // Spalling locked onto high-activity corners/pits, nucleated fracture bubbles, and filled crumb schlieren emitters
+    expect(sim.lastSpallActivityMean).toBeGreaterThan(0.45);
+    expect(sim.crumbNucleatedBubbleCount).toBeGreaterThan(50);
+    expect(sim.floorCrumbBubbleCount).toBeGreaterThan(5);
+    expect(maxEmitters).toBe(MAX_CRUMB_EMITTERS);
+
+    // C. Verify isolated floor-resting crumbs (crumbScale > 0.0055) shed pinpoint micro-bubbles (r in [0.0028, 0.0055])
+    sim.flushBeaker(false);
+    sim.crumbAlive[0] = 1;
+    sim.crumbPosX[0] = 0.08;
+    sim.crumbPosY[0] = BEAKER_INNER_FLOOR_Y + 0.012;
+    sim.crumbPosZ[0] = -0.05;
+    sim.crumbInitScale[0] = 0.016;
+    sim.crumbScale[0] = 0.015;
+    sim.crumbLife[0] = 0.95;
+    sim.crumbMaxLife[0] = 4.0;
+    sim.crumbPigmentIndex[0] = 0;
+
+    let observedPinpointRadius = false;
+    for (let s = 0; s < 150; s++) {
+      sim.step(1 / 60);
+      for (let b = 0; b < sim.bubbleAlive.length; b++) {
+        if (sim.bubbleAlive[b] === 1) {
+          const r = sim.bubbleRadius[b];
+          expect(r).toBeGreaterThanOrEqual(0.0027);
+          expect(r).toBeLessThanOrEqual(0.0056);
+          observedPinpointRadius = true;
+        }
+      }
+    }
+    expect(sim.floorCrumbBubbleCount).toBeGreaterThan(0);
+    expect(observedPinpointRadius).toBe(true);
+
     sim.dispose();
   });
 });

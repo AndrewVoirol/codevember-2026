@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { getDayByNumber } from '../../core/manifest';
-import { MINERAL_PALETTE } from '../../core/palette';
+import { MINERAL_PALETTE, type PigmentKey } from '../../core/palette';
 import { SpecimenStage } from '../../core/stage/SpecimenStage';
 import {
   DeformableWaterCylinder,
@@ -37,6 +37,17 @@ declare global {
   interface Window {
     __DAY30__?: {
       getState: () => Day30TelemetryState;
+      setCameraPose?: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number],
+        fov?: number
+      ) => void;
+      driveDemo?: {
+        flush: (dropStarter?: boolean) => void;
+        dropCube: (worldX?: number, worldZ?: number, pigment?: PigmentKey) => void;
+        setStirRod: (active: boolean, x?: number, z?: number, dtSec?: number) => void;
+        prewarmSteps: (steps: number, dtSec?: number) => void;
+      };
     };
   }
 }
@@ -57,6 +68,47 @@ const _instEuler = new THREE.Euler();
 // Pre-baked linear RGB table for fast zero-allocation crumb color sync
 const PIGMENT_LINEAR_RGB: ReadonlyArray<readonly [number, number, number]> =
   DISSOLVE_PIGMENT_CYCLE.map((key) => MINERAL_PALETTE[key].rInfLinear);
+
+// Deterministic per-instance anisotropic cleavage aspect ratios (tabular, rhombohedral & splintery chips; zero GC)
+const CRUMB_ASPECT_X = new Float32Array(CRUMB_COUNT);
+const CRUMB_ASPECT_Y = new Float32Array(CRUMB_COUNT);
+const CRUMB_ASPECT_Z = new Float32Array(CRUMB_COUNT);
+{
+  const detHash = (n: number): number => {
+    let x = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b);
+    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < CRUMB_COUNT; i++) {
+    const hHabit = detHash(i * 3 + 11);
+    const hA = detHash(i * 7 + 29);
+    const hB = detHash(i * 13 + 47);
+    const hC = detHash(i * 19 + 73);
+    let ax: number;
+    let ay: number;
+    let az: number;
+    if (hHabit < 0.42) {
+      // Tabular cleaved mineral plate
+      ax = 1.32 + hA * 0.36;
+      ay = 0.40 + hB * 0.22;
+      az = 1.04 + hC * 0.28;
+    } else if (hHabit < 0.76) {
+      // Rhombohedral crystalline chunk
+      ax = 1.04 + hA * 0.28;
+      ay = 0.78 + hB * 0.24;
+      az = 0.84 + hC * 0.26;
+    } else {
+      // Prismatic / splintery cleavage chip
+      ax = 1.48 + hA * 0.40;
+      ay = 0.54 + hB * 0.22;
+      az = 0.64 + hC * 0.24;
+    }
+    const norm = Math.cbrt(ax * ay * az);
+    CRUMB_ASPECT_X[i] = ax / norm;
+    CRUMB_ASPECT_Y[i] = ay / norm;
+    CRUMB_ASPECT_Z[i] = az / norm;
+  }
+}
 
 /**
  * Day 30 — Dissolve:
@@ -137,25 +189,14 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
   beakerGroup.name = 'BorosilicateDissolveApparatus';
   stage.specimenGroup.add(beakerGroup);
 
-  // 1. Four Pre-Allocated Dual-Layer Dissolving Mineral Cube Slots (Eroding Crust + Wet Inner Core, `renderOrder = 1`)
-  const unitCubeGeom = buildSubdividedUnitCubeGeometry(22);
+  // 1. Four Pre-Allocated Single Watertight High-Res 3D Eroding Mineral Cube Slots (`segs = 56`, 18,818 welded verts, `renderOrder = 1`)
+  const unitCubeGeom = buildSubdividedUnitCubeGeometry(56);
   const crustMeshes: THREE.Mesh[] = [];
-  const coreMeshes: THREE.Mesh[] = [];
   const lastSlotPigment: Array<string> = new Array(MAX_ACTIVE_CUBES).fill('');
 
   for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
-    const coreMesh = new THREE.Mesh(unitCubeGeom, mats.cubeHandles[i].coreMaterial);
-    coreMesh.name = `DissolvingMineralCore_${i}`;
-    coreMesh.castShadow = true;
-    coreMesh.receiveShadow = true;
-    coreMesh.renderOrder = 1;
-    coreMesh.frustumCulled = false;
-    coreMesh.visible = false;
-    beakerGroup.add(coreMesh);
-    coreMeshes.push(coreMesh);
-
     const crustMesh = new THREE.Mesh(unitCubeGeom, mats.cubeHandles[i].crustMaterial);
-    crustMesh.name = `DissolvingMineralCrust_${i}`;
+    crustMesh.name = `DissolvingMineralCrystal_${i}`;
     crustMesh.castShadow = true;
     crustMesh.receiveShadow = true;
     crustMesh.renderOrder = 1;
@@ -427,9 +468,44 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
   canvas.addEventListener('dblclick', onDoubleClick);
   window.addEventListener('keydown', onKeyDown);
 
-  // Expose read-only verification telemetry (`window.__DAY30__.getState()`)
-  window.__DAY30__ = {
-    getState: () => sim.getTelemetry(),
+  // Sync single watertight 3D dissolving mineral cubes (zero allocations)
+  const syncCubeMeshes = () => {
+    for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
+      const c = sim.cubes[i];
+      const crustMesh = crustMeshes[i];
+      const handle = mats.cubeHandles[i];
+
+      if (!c.active || c.mass <= 1e-5) {
+        crustMesh.visible = false;
+        continue;
+      }
+
+      crustMesh.visible = true;
+      crustMesh.position.copy(c.pos);
+      crustMesh.quaternion.copy(c.quat);
+
+      if (lastSlotPigment[i] !== c.pigmentKey) {
+        lastSlotPigment[i] = c.pigmentKey;
+        handle.setPigment(c.pigmentKey);
+      }
+
+      const m = evalCrystalErosionMetrics(c.mass);
+      handle.uShapeParams.value.set(m.halfExtent, m.coreHalf, m.filletRadius, m.pitAmp);
+      handle.uAspectSeed.value.set(m.scaleXZ, m.scaleY, c.seed, m.progress);
+    }
+  };
+
+  // Sync tactile borosilicate glass stirring rod immersion & tilt
+  const syncRodMesh = () => {
+    if (sim.rod.dip > 0.015) {
+      rodMesh.visible = true;
+      const rodBottomY =
+        BEAKER_TOP_Y + 0.35 - sim.rod.dip * (BEAKER_TOP_Y - BEAKER_INNER_FLOOR_Y + 0.24);
+      rodMesh.position.set(sim.rod.x, rodBottomY, sim.rod.z);
+      rodMesh.rotation.set(sim.rod.tiltX, 0, sim.rod.tiltZ);
+    } else {
+      rodMesh.visible = false;
+    }
   };
 
   // Sync all 2,000 rising bubble instances without heap allocations
@@ -451,7 +527,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     bubbleInstancedMesh.instanceMatrix.needsUpdate = true;
   };
 
-  // Sync all 512 solid faceted detaching mineral crumbs without heap allocations
+  // Sync all 512 solid faceted detaching mineral crumbs with deterministic anisotropic cleavage aspect ratios
   const syncCrumbInstances = () => {
     for (let i = 0; i < CRUMB_COUNT; i++) {
       if (sim.crumbAlive[i] === 0 || sim.crumbScale[i] <= 1e-5) {
@@ -463,7 +539,11 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
         _instPos.set(sim.crumbPosX[i], sim.crumbPosY[i], sim.crumbPosZ[i]);
         _instEuler.set(sim.crumbRotX[i], sim.crumbRotY[i], sim.crumbRotZ[i]);
         _instQuat.setFromEuler(_instEuler);
-        _instScale.set(sc, sc, sc);
+        _instScale.set(
+          sc * CRUMB_ASPECT_X[i],
+          sc * CRUMB_ASPECT_Y[i],
+          sc * CRUMB_ASPECT_Z[i]
+        );
 
         const rgb = PIGMENT_LINEAR_RGB[sim.crumbPigmentIndex[i]] ?? PIGMENT_LINEAR_RGB[0];
         const base = i * 3;
@@ -476,6 +556,63 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     }
     crumbInstancedMesh.instanceMatrix.needsUpdate = true;
     crumbColorAttr.needsUpdate = true;
+  };
+
+  const syncAllVisuals = () => {
+    syncCubeMeshes();
+    syncRodMesh();
+    waterCylinder.updateFromSim(sim);
+    syncBubbleInstances();
+    syncCrumbInstances();
+    mats.syncFromSim(sim);
+  };
+
+  // Expose read-only verification telemetry + optional showcase camera & demo driver (`window.__DAY30__`)
+  window.__DAY30__ = {
+    getState: () => sim.getTelemetry(),
+    setCameraPose: (pos, target, fov) => {
+      stage.controls.enableDamping = false;
+      stage.controls.target.set(target[0], target[1], target[2]);
+      stage.camera.position.set(pos[0], pos[1], pos[2]);
+      if (fov !== undefined && Number.isFinite(fov)) {
+        stage.camera.fov = fov;
+        stage.camera.updateProjectionMatrix();
+      }
+      stage.controls.update();
+      stage.camera.lookAt(target[0], target[1], target[2]);
+    },
+    driveDemo: {
+      flush: (dropStarter = true) => {
+        sim.flushBeaker(dropStarter);
+        if (dropStarter) {
+          const starter = sim.cubes[0];
+          const starterRgb = MINERAL_PALETTE[starter.pigmentKey].rInfLinear;
+          plumes.reset(stage.renderer, starterRgb);
+        }
+        syncAllVisuals();
+      },
+      dropCube: (worldX, worldZ, pigment) => {
+        sim.dropCube(worldX, worldZ, pigment);
+        syncAllVisuals();
+      },
+      setStirRod: (active, x = stirTargetX, z = stirTargetZ, dtSec = 1 / 60) => {
+        isStirring = active;
+        stirTargetX = x;
+        stirTargetZ = z;
+        sim.setStirringRodTarget(active, x, z, dtSec);
+        syncRodMesh();
+      },
+      prewarmSteps: (steps, dtSec = 1 / 60) => {
+        const count = Math.max(0, Math.min(2400, Math.round(steps)));
+        const dt = Math.min(0.04, Math.max(0.001, dtSec));
+        for (let s = 0; s < count; s++) {
+          sim.setStirringRodTarget(isStirring, stirTargetX, stirTargetZ, dt);
+          sim.step(dt);
+          plumes.update(stage.renderer, sim, dt);
+        }
+        syncAllVisuals();
+      },
+    },
   };
 
   // -------------------------------------------------------------------------
@@ -491,56 +628,10 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     sim.setStirringRodTarget(isStirring, stirTargetX, stirTargetZ, dt);
     sim.step(dt);
 
-    // 2. Sync dual-layer dissolving mineral cubes (clipped outer crust + wet receding inner core)
-    for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
-      const c = sim.cubes[i];
-      const crustMesh = crustMeshes[i];
-      const coreMesh = coreMeshes[i];
-      const handle = mats.cubeHandles[i];
+    // 2. Sync single watertight 3D dissolving cubes, stirring rod, water volume, bubbles, crumbs & shared optics
+    syncAllVisuals();
 
-      if (!c.active || c.mass <= 1e-5) {
-        crustMesh.visible = false;
-        coreMesh.visible = false;
-        continue;
-      }
-
-      crustMesh.visible = true;
-      coreMesh.visible = true;
-      crustMesh.position.copy(c.pos);
-      crustMesh.quaternion.copy(c.quat);
-      coreMesh.position.copy(c.pos);
-      coreMesh.quaternion.copy(c.quat);
-
-      if (lastSlotPigment[i] !== c.pigmentKey) {
-        lastSlotPigment[i] = c.pigmentKey;
-        handle.setPigment(c.pigmentKey);
-      }
-
-      const m = evalCrystalErosionMetrics(c.mass);
-      handle.uShapeParams.value.set(m.halfExtent, m.coreHalf, m.filletRadius, m.pitAmp);
-      handle.uAspectSeed.value.set(m.scaleXZ, m.scaleY, c.seed, m.progress);
-    }
-
-    // 3. Sync tactile borosilicate glass stirring rod immersion & tilt
-    if (sim.rod.dip > 0.015) {
-      rodMesh.visible = true;
-      const rodBottomY =
-        BEAKER_TOP_Y + 0.35 - sim.rod.dip * (BEAKER_TOP_Y - BEAKER_INNER_FLOOR_Y + 0.24);
-      rodMesh.position.set(sim.rod.x, rodBottomY, sim.rod.z);
-      rodMesh.rotation.set(sim.rod.tiltX, 0, sim.rod.tiltZ);
-    } else {
-      rodMesh.visible = false;
-    }
-
-    // 4. Update watertight deformable water column mesh from 2D wave PDE + vortex funnel
-    waterCylinder.updateFromSim(sim);
-
-    // 5. Sync rising effervescent silver micro-bubbles, detaching solid crumbs & shared optics
-    syncBubbleInstances();
-    syncCrumbInstances();
-    mats.syncFromSim(sim);
-
-    // 6. Dispatch 16,384-particle WebGPU TSL-Compute descending schlieren & swirling pigment plumes
+    // 3. Dispatch 16,384-particle WebGPU TSL-Compute descending schlieren & swirling pigment plumes
     plumes.update(renderer, sim, dt);
   });
 
