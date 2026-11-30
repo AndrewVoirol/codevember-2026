@@ -25,6 +25,26 @@ declare global {
           carryingPigment: number;
         }>;
       };
+      setCamera?: (
+        pos: [number, number, number],
+        target: [number, number, number],
+        fov?: number
+      ) => void;
+      driveDemo?: {
+        reset: (seed?: number, withStarter?: boolean) => void;
+        excavateCapsule: (
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+          radius?: number,
+          scatterRim?: boolean
+        ) => void;
+        excavateBox: (xMin: number, yMin: number, xMax: number, yMax: number) => void;
+        pourRainbowAt: (gx: number, gy: number, budget?: number, pigmentId?: number) => void;
+        setHoverReticle: (u: number, v: number, isPour: boolean, active: boolean) => void;
+        prewarmSteps: (steps: number) => void;
+      };
     };
   }
 }
@@ -376,7 +396,7 @@ async function mountDay27Burrow(): Promise<void> {
     sandFieldTex.dispose();
   });
 
-  // Read-only live verification hook
+  // Read-only live verification + deterministic 60fps demo choreography hook
   window.__DAY27__ = {
     getState: () => ({
       ...sim.getMetrics(),
@@ -389,6 +409,87 @@ async function mountDay27Burrow(): Promise<void> {
         carryingPigment: a.carryingPigment,
       })),
     }),
+    setCamera: (pos, target, fov) => {
+      stage.controls.enableDamping = false;
+      stage.controls.minDistance = 0.35;
+      if (fov !== undefined && Math.abs(stage.camera.fov - fov) > 1e-4) {
+        stage.camera.fov = fov;
+        stage.camera.updateProjectionMatrix();
+      }
+      stage.controls.target.set(target[0], target[1], target[2]);
+      stage.camera.position.set(pos[0], pos[1], pos[2]);
+      stage.controls.update();
+      stage.camera.lookAt(target[0], target[1], target[2]);
+    },
+    driveDemo: {
+      reset: (seed = 1, withStarter = true) => {
+        sim.reset(seed, withStarter);
+        materials.syncPebbles(sim.pebbles);
+        sandColorTex.needsUpdate = true;
+        sandFieldTex.needsUpdate = true;
+        assembly.updateSandCrest(sim.surfaceY, sim.surfaceRgb);
+        assembly.updateWorkerAnts(sim.diggers, 0);
+        assembly.updateParticles3D(sim.grains3D, sim.dust3D, sim.pigmentRgbLinear);
+      },
+      excavateCapsule: (x0, y0, x1, y1, radius = EXCAVATE_RADIUS_CELLS, scatterRim = true) => {
+        sim.excavateCapsule(x0, y0, x1, y1, radius, scatterRim);
+        sim.texturesDirty = true;
+      },
+      excavateBox: (xMin, yMin, xMax, yMax) => {
+        sim.excavateBox(xMin, yMin, xMax, yMax);
+        sim.texturesDirty = true;
+      },
+      pourRainbowAt: (gx, gy, budget = 14, pigmentId) => {
+        if (pigmentId !== undefined) {
+          const cx = Math.max(4, Math.min(GRID_W - 5, Math.round(gx)));
+          const cy = Math.max(8, Math.min(GRID_H - 3, Math.round(gy)));
+          for (let k = 0; k < budget; k++) {
+            const ox = Math.round((sim.nextRandom() + sim.nextRandom() - 1.0) * 2.5);
+            const oy = Math.round((sim.nextRandom() - 0.5) * 3.0);
+            const x = Math.max(3, Math.min(GRID_W - 4, cx + ox));
+            const y = Math.max(4, Math.min(GRID_H - 2, cy + oy));
+            const idx = y * GRID_W + x;
+            if (sim.cellType[idx] === 0) {
+              const shd = Math.max(32, Math.min(236, Math.round(128 + (sim.nextRandom() - 0.5) * 82)));
+              sim.cellType[idx] = 2; // CELL_LOOSE_SAND
+              sim.pigmentId[idx] = pigmentId;
+              sim.grainShade[idx] = shd;
+              sim.bondHealth[idx] = 0;
+              sim.faultDelay[idx] = 0;
+              const vx = ox * 0.055 + (sim.nextRandom() - 0.5) * 0.24;
+              const vy = 0.78 + sim.nextRandom() * 0.65;
+              sim.velX[idx] = vx;
+              sim.velY[idx] = vy;
+              sim.fracX[idx] = (sim.nextRandom() - 0.5) * 0.8;
+              sim.fracY[idx] = sim.nextRandom() * 0.92;
+              sim.restTicks[idx] = 0;
+              if (sim.nextRandom() < 0.85) {
+                sim.spawnExcavatedGrain3D(x, y, vx, -vy, pigmentId, shd);
+              }
+            }
+          }
+          sim.texturesDirty = true;
+          sim.colony.markTopologyDirty();
+        } else {
+          sim.pourSandAt(gx, gy, budget);
+        }
+      },
+      setHoverReticle: (u, v, isPour, active) => {
+        hoverU = u;
+        hoverV = v;
+        hoverIsPour = isPour;
+        hoverActive = active;
+      },
+      prewarmSteps: (steps) => {
+        for (let s = 0; s < steps; s++) sim.step();
+        sim.syncOpticalTextures();
+        sandColorTex.needsUpdate = true;
+        sandFieldTex.needsUpdate = true;
+        assembly.updateSandCrest(sim.surfaceY, sim.surfaceRgb);
+        assembly.updateWorkerAnts(sim.diggers, steps * FIXED_SIM_DT);
+        assembly.updateParticles3D(sim.grains3D, sim.dust3D, sim.pigmentRgbLinear);
+      },
+    },
   };
 
   // Fixed-timestep physics accumulator & instanced worker-ant/granule sync (strictly zero allocations!)
@@ -398,12 +499,12 @@ async function mountDay27Burrow(): Promise<void> {
   stage.onTick(({ dtSec, elapsedSec, camera }) => {
     simAccum = Math.min(FIXED_SIM_DT * 3.5, simAccum + dtSec);
 
-    while (simAccum >= FIXED_SIM_DT) {
+    while (simAccum >= FIXED_SIM_DT - 1e-6) {
       if (activeMode === 'pour') {
         sim.pourSandAt(activeGridX, activeGridY, 10);
       }
       sim.step();
-      simAccum -= FIXED_SIM_DT;
+      simAccum = Math.max(0, simAccum - FIXED_SIM_DT);
     }
 
     if (sim.texturesDirty) {
