@@ -1,4 +1,7 @@
 import * as THREE from 'three/webgpu';
+import { evalEastStairwellSdfCpu } from './eastStairwell';
+
+export { evalEastStairwellSdfCpu };
 
 /**
  * Day 29 - Portal — Non-Euclidean Four-World Architectural Math & Reference SDFs
@@ -519,105 +522,7 @@ export function evalNorthColonnadeSdfCpu(
   );
 }
 
-/**
- * World 1 — East (`+X`): Polished Lapis Lazuli Stonework, Immaculate Gold Spiral Staircase & Carved Ivory Steps.
- * Cylindrical polished lapis shaft with fluted pilasters & gilded cornice rings, cantilevered carved ivory treads,
- * helical golden structural carriage stringer, collared ornate golden balusters, double helical gold handrails,
- * and threshold balcony landing.
- */
-export function evalEastStairwellSdfCpu(
-  px: number,
-  py: number,
-  pz: number
-): number {
-  const shaftCz = 2.4;
-  const shaftR = 2.34;
-  const qx = px;
-  const qz = pz - shaftCz;
-  const r = Math.hypot(qx, qz);
-  const theta = Math.atan2(qz, qx === 0 && qz === 0 ? 1e-5 : qx);
-
-  // Outer cylindrical polished lapis shaft wall with 8 vertical architectural pilasters
-  const pilasterSector = (Math.PI * 2) / 8;
-  const pilAng = theta - Math.round(theta / pilasterSector) * pilasterSector;
-  const pilArc = Math.abs(pilAng) * r;
-  const dPilaster = Math.max(r - (shaftR + 0.06), Math.max((shaftR - 0.095) - r, pilArc - 0.12));
-
-  // Horizontal carved Ivory & Gilded cornice ring ledges every full 4.8 m spiral revolution
-  const hTurn = 4.8;
-  const ringY = ((py + 0.72) % hTurn + hTurn * 1.5) % hTurn - hTurn * 0.5;
-  const dCorniceRing = Math.max((shaftR - 0.095) - r, Math.abs(ringY) - 0.078);
-
-  const dCylWall = Math.min(shaftR - r, Math.min(dPilaster, dCorniceRing));
-  const dAlcoveCut = sdBox3(px, py - 0.02, pz - 0.28, 1.58, 1.88, 0.76);
-  const dWall = Math.max(dCylWall, -dAlcoveCut);
-
-  // Carved ivory threshold balcony landing at the portal threshold (clears z=0 & sill cleanly)
-  const dLanding = sdBox3(px, py + 1.97, pz - 0.34, 1.56, 0.21, 0.27) - 0.012;
-
-  // Cantilevered carved ivory spiral treads + collared ornate golden balusters
-  const nSteps = 16;
-  const dTheta = (Math.PI * 2) / nSteps;
-  const thetaPhase = theta + Math.PI * 0.5;
-  const yPhase = py + 1.72 + (thetaPhase / (Math.PI * 2)) * hTurn;
-  const kWrap = Math.round(yPhase / hTurn);
-  const baseIdx = Math.floor(thetaPhase / dTheta);
-  const rClamped = Math.max(1.12, r);
-
-  let dStairs = 1e4;
-  let dBalusters = 1e4;
-  for (let offset = -1; offset <= 1; offset++) {
-    const idx = baseIdx + offset;
-    const stepThetaPhase = (idx + 0.5) * dTheta;
-    let dAng = thetaPhase - stepThetaPhase;
-    dAng = dAng - Math.round(dAng / (Math.PI * 2)) * (Math.PI * 2);
-    const stepY = -1.72 - ((idx + 0.5) / nSteps) * hTurn + kWrap * hTurn;
-    const yDiff = py - stepY;
-    const yDiffWrapped = yDiff - Math.round(yDiff / hTurn) * hTurn;
-
-    const dRad = Math.abs(r - 1.73) - 0.59;
-    const dVert = Math.abs(yDiffWrapped) - 0.082;
-    const dArc = Math.abs(dAng * rClamped) - 0.385 * dTheta * rClamped;
-    const dStep =
-      Math.hypot(Math.max(dRad, 0), Math.max(dVert, 0), Math.max(dArc, 0)) +
-      Math.min(Math.max(dRad, Math.max(dVert, dArc)), 0) -
-      0.012;
-    if (dStep < dStairs) dStairs = dStep;
-
-    // Ornate golden baluster: vertical rod + central turned bulb collar + tread-nose base plinth
-    const balArc = dAng * 1.16;
-    const balRad = r - 1.16;
-    const balR2 = Math.hypot(balRad, balArc);
-    const dBalShaft = Math.max(balR2 - 0.019, Math.abs(yDiffWrapped - 0.44) - 0.36);
-    const dBalCollar = Math.hypot(balRad, balArc, yDiffWrapped - 0.44) - 0.036;
-    const dBalPlinth = Math.max(balR2 - 0.034, Math.abs(yDiffWrapped - 0.11) - 0.030);
-    const dBal = Math.min(dBalShaft, Math.min(dBalCollar, dBalPlinth));
-    if (dBal < dBalusters) dBalusters = dBal;
-  }
-
-  // Exact helix cosine Lipschitz factor shared across top handrail, mid guard-rail & structural gold carriage stringer
-  const railPitch = hTurn / (Math.PI * 2 * Math.max(r, 0.75));
-  const helixCos = 1 / Math.sqrt(1 + railPitch * railPitch);
-
-  const yRailRel = yPhase - kWrap * hTurn - 0.78;
-  const yRailWrapped = yRailRel - Math.round(yRailRel / hTurn) * hTurn;
-  const dTopRail = Math.hypot(r - 1.16, yRailWrapped * helixCos) - 0.036;
-
-  const yMidRel = yPhase - kWrap * hTurn - 0.44;
-  const yMidWrapped = yMidRel - Math.round(yMidRel / hTurn) * hTurn;
-  const dMidRail = Math.hypot(r - 1.16, yMidWrapped * helixCos) - 0.016;
-
-  // Sculpted helical golden structural carriage stringer cradling the inner underside of every ivory tread
-  const yStrRel = yPhase - kWrap * hTurn + 0.135;
-  const yStrWrapped = yStrRel - Math.round(yStrRel / hTurn) * hTurn;
-  const dGoldStringer =
-    Math.max(Math.abs(r - 1.24) - 0.052, Math.abs(yStrWrapped * helixCos) - 0.068) - 0.014;
-
-  const dBrass = Math.min(dTopRail, Math.min(dMidRail, Math.min(dGoldStringer, dBalusters)));
-  const dAbyssFloor = py + 22.0;
-
-  return Math.min(dWall, Math.min(dLanding, Math.min(dStairs, Math.min(dBrass, dAbyssFloor))));
-}
+// World 1 — East (`+X`): `evalEastStairwellSdfCpu` is imported & re-exported from `./eastStairwell`.
 
 /**
  * World 2 — South (`-Z`): Intricately Carved Polished Imperial Jade Sanctuary, True-Pendulum Filigree Lamps & Mirror Water.
