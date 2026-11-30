@@ -239,10 +239,10 @@ export class MagneticDipoleLattice {
   // Physical tuning constants
   /** Normalized dipole-dipole coupling constant (scaled by pitch^3 so nearest-neighbor coupling ~ K_DIPOLE) */
   readonly dipoleCoupling = 26.0;
-  /** Viscous jewel-pivot + eddy-current brass-wall damping (rad/s^-1; zeta ~ 0.14 for crisp spin waves) */
-  readonly baseDamping = 3.15;
-  /** Coulomb jewel-pivot static friction torque threshold (~0.42° deadband at B ~ 130, zero idle chatter) */
-  readonly staticFrictionTorque = 0.95;
+  /** Viscous jewel-pivot + eddy-current brass-wall damping (rad/s^-1; tuned for crisp murmuration spin waves) */
+  readonly baseDamping = 2.45;
+  /** Coulomb jewel-pivot static friction torque threshold (~0.30° deadband at B ~ 130, zero idle chatter) */
+  readonly staticFrictionTorque = 0.68;
   readonly staticSpeedThreshold = 0.045;
   /** Subtle hexagonal crystal-field anisotropy from the 6 brass chamber walls (very weak) */
   readonly hexWallAnisotropy = 0.16;
@@ -660,21 +660,52 @@ export class MagneticDipoleLattice {
 
       this.computeFieldsAndTorques();
 
+      const stylusSpeed = this.stylus.active ? Math.hypot(this.stylus.vx, this.stylus.vz) : 0;
+      const hasSweepWake = this.stylus.active && stylusSpeed > 0.06;
+      const sx = this.stylus.x;
+      const sz = this.stylus.z;
+      const stylusPol = this.stylus.polarity;
+      const wakeSpeedNorm = hasSweepWake
+        ? Math.min(1.8, (stylusSpeed - 0.06) * 0.65) * this.stylus.strength
+        : 0;
+
       for (let i = 0; i < n; i++) {
         const tau = this.torques[i];
-        let w = this.omegas[i];
+        const w = this.omegas[i];
+        let effTauStatic = tauStatic;
+
+        if (hasSweepWake) {
+          const c = this.layout.cells[i];
+          const dx = c.x - sx;
+          const dz = c.z - sz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < 0.78) {
+            const wakeEnv = Math.exp(-d2 / 0.28);
+            const wakeFactor = Math.min(1.0, wakeEnv * wakeSpeedNorm);
+            // Velocity-coupled sweep wake unlatches jewel-bearing stiction along the passing wave
+            if (wakeFactor > 0.08) {
+              this.locked[i] = 0;
+              effTauStatic = tauStatic * (1.0 - 0.75 * wakeFactor);
+            }
+            // Subtle vertical field-gradient nutation excitation as the hovering stylus glides overhead
+            const invD = 1 / Math.sqrt(d2 + 0.045);
+            const nutationAccel = 5.5 * wakeEnv * Math.min(1.5, wakeSpeedNorm) * stylusPol;
+            this.wobblePitchVel[i] += dz * invD * nutationAccel * h;
+            this.wobbleRollVel[i] -= dx * invD * nutationAccel * h;
+          }
+        }
 
         // Coulomb jewel-bearing static friction threshold with exact zero-crossing capture
-        if (Math.abs(tau) < tauStatic && Math.abs(w) < wEps) {
+        if (Math.abs(tau) < effTauStatic && Math.abs(w) < wEps) {
           this.omegas[i] = 0;
           this.locked[i] = 1;
         } else {
           this.locked[i] = 0;
           const kineticSign = w > 1e-4 ? 1 : w < -1e-4 ? -1 : 0;
-          const netTau = tau - kineticSign * (tauStatic * 0.55) - baseDamp * this.dampingScale[i] * w;
+          const netTau = tau - kineticSign * (effTauStatic * 0.55) - baseDamp * this.dampingScale[i] * w;
           let wNext = w + netTau * h;
           // Prevent kinetic friction from overshooting zero and chattering across sign flip
-          if (kineticSign !== 0 && wNext * w <= 0 && Math.abs(tau) < tauStatic) {
+          if (kineticSign !== 0 && wNext * w <= 0 && Math.abs(tau) < effTauStatic) {
             wNext = 0;
             this.locked[i] = 1;
           }

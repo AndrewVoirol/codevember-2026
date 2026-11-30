@@ -28,6 +28,12 @@ export const NEEDLE_HALF_WIDTH = 0.029;
 export const NEEDLE_RIDGE_TOP_Y = 0.0165;
 export const NEEDLE_BOTTOM_Y = -0.009;
 
+export const PIVOT_PIN_TOP_Y = 0.053;
+export const NEEDLE_HUB_BOTTOM_Y = -0.0105;
+export const NEEDLE_HUB_TOP_Y = 0.0185;
+export const PIVOT_JEWEL_BOTTOM_Y = 0.0175;
+export const PIVOT_JEWEL_TOP_Y = 0.023;
+
 /**
  * Computes the signed volume of a closed triangle mesh (positive => outward CCW winding).
  */
@@ -499,26 +505,85 @@ export function buildHoneycombMatrixGeometry(layout: HexLatticeLayout): THREE.Bu
 }
 
 /**
- * 6. Turned Satin-Brass Center Pivot Pin & Crowning Jewel Cap (Instanced 91x).
+ * 6. Stationary Turned Satin-Brass Chamber-Floor Pivot Boss & Conical Spindle (Instanced 91x).
+ * Sits on DECK_FLOOR_Y = 0 (`y = -0.005..+0.053`): stepped floor boss (`r = 0.025 -> 0.019`)
+ * tapering to a slender hardened conical pivot spindle (`y = 0.046..0.053`, `r = 0.0075 -> 0.0`)
+ * that seats cleanly into the underside of the tilting needle hub with zero upper-cap clipping.
  * Profile strictly ordered bottom-to-top so LatheGeometry yields outward CCW winding.
  */
 export function buildPivotPinGeometry(): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [
     new THREE.Vector2(0.0, -0.005),
-    new THREE.Vector2(0.022, -0.005),
-    new THREE.Vector2(0.022, 0.006),
-    new THREE.Vector2(0.017, 0.012),
-    new THREE.Vector2(0.011, 0.017),
-    new THREE.Vector2(0.0095, 0.044),
-    new THREE.Vector2(0.014, 0.050),
-    new THREE.Vector2(0.014, 0.064),
-    new THREE.Vector2(0.0175, 0.068),
-    new THREE.Vector2(0.0170, 0.074),
-    new THREE.Vector2(0.0120, 0.079),
-    new THREE.Vector2(0.0055, 0.0815),
-    new THREE.Vector2(0.0, 0.0825),
+    new THREE.Vector2(0.025, -0.005),
+    new THREE.Vector2(0.025, 0.0055),
+    new THREE.Vector2(0.0225, 0.0088),
+    new THREE.Vector2(0.019, 0.0095),
+    new THREE.Vector2(0.019, 0.0155),
+    new THREE.Vector2(0.0155, 0.0195),
+    new THREE.Vector2(0.0105, 0.0225),
+    new THREE.Vector2(0.0085, 0.0435),
+    new THREE.Vector2(0.0075, 0.046),
+    new THREE.Vector2(0.004, 0.05),
+    new THREE.Vector2(0.0, PIVOT_PIN_TOP_Y),
   ];
-  const geo = new THREE.LatheGeometry(pts, 20);
+  const geo = new THREE.LatheGeometry(pts, 24);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 6b. Tilting Satin-Brass Needle Bearing Collet Hub (Instanced 91x, synced with needle nutation).
+ * Clasps the north/south compass needle mating seam (`x = 0`) with chamfered upper/lower shoulders,
+ * an underside conical bearing pocket (`yLocal = -0.0105..-0.0062`) receiving the stationary spindle,
+ * and a recessed top jewel bezel cup (`yLocal = +0.0168..+0.0185`) seating the ruby endstone.
+ * Watertight bottom-to-top LatheGeometry with verified outward CCW winding.
+ */
+export function buildNeedleHubGeometry(): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [
+    // Underside conical bearing pocket receiving the stationary brass spindle apex
+    new THREE.Vector2(0.0, -0.0062),
+    new THREE.Vector2(0.0108, NEEDLE_HUB_BOTTOM_Y),
+    // Flat lower collet collar & chamfered bottom shoulder
+    new THREE.Vector2(0.0198, NEEDLE_HUB_BOTTOM_Y),
+    new THREE.Vector2(0.0235, -0.0072),
+    // Cylindrical bearing barrel clasping the needle spine
+    new THREE.Vector2(0.0235, 0.0138),
+    // Stepped chamfered upper bezel shoulder
+    new THREE.Vector2(0.0202, 0.0172),
+    new THREE.Vector2(0.0166, NEEDLE_HUB_TOP_Y),
+    // Top jewel bezel rim lip & recessed circular cup seat
+    new THREE.Vector2(0.0124, NEEDLE_HUB_TOP_Y),
+    new THREE.Vector2(0.0114, 0.0168),
+    new THREE.Vector2(0.0, 0.0168),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 24);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 6c. Domed Synthetic Ruby/Garnet Pivot Endstone Jewel Cap (Instanced 91x, synced with needle nutation).
+ * Cabochon mineral corundum dome (`r = 0.0115`, `yLocal = +0.0175..+0.0230`) seated cleanly
+ * inside the brass collet's top bezel cup, staying strictly below `HONEYCOMB_WALL_TOP_Y = 0.094`.
+ */
+export function buildPivotJewelGeometry(): THREE.BufferGeometry {
+  const r = 0.0115;
+  const yBase = PIVOT_JEWEL_BOTTOM_Y;
+  const yGirdle = yBase + 0.0009;
+  const domeH = PIVOT_JEWEL_TOP_Y - yGirdle;
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, yBase),
+    new THREE.Vector2(r, yBase),
+    new THREE.Vector2(r, yGirdle),
+  ];
+  const domeSteps = 7;
+  for (let s = 1; s <= domeSteps; s++) {
+    const t = (s / domeSteps) * (Math.PI * 0.5);
+    const rs = s === domeSteps ? 0.0 : r * Math.cos(t);
+    const ys = s === domeSteps ? PIVOT_JEWEL_TOP_Y : yGirdle + domeH * Math.sin(t);
+    pts.push(new THREE.Vector2(rs, ys));
+  }
+  const geo = new THREE.LatheGeometry(pts, 24);
   geo.computeVertexNormals();
   return geo;
 }

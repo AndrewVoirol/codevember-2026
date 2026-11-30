@@ -17,6 +17,8 @@ import {
   buildLimestoneSlabGeometry,
   buildLodestoneStylusGeometries,
   buildNeedleHalfGeometry,
+  buildNeedleHubGeometry,
+  buildPivotJewelGeometry,
   buildPivotPinGeometry,
   buildUndersideMedallionGeometry,
 } from './hiveGeometry';
@@ -35,6 +37,17 @@ declare global {
       seedTwinVortex: () => void;
       seedMacroVortex: (handedness?: 1 | -1) => void;
       setCameraPreset: (preset: 'hero' | 'top' | 'macro' | 'underside' | 'rear') => void;
+      setCameraPose: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number],
+        fov?: number
+      ) => void;
+      driveDemo: {
+        hoverSweepTo: (x: number, z: number, steps?: number) => void;
+        dragStylusTo: (x: number, z: number, steps?: number) => void;
+        releaseStylus: () => void;
+        prewarmSteps: (steps: number, dtSec?: number) => void;
+      };
     };
   }
 }
@@ -53,6 +66,8 @@ const _dummyScale = new THREE.Vector3(1, 1, 1);
 const IDLE_STYLUS_X = 0.78;
 const IDLE_STYLUS_Z = -0.68;
 const IDLE_STYLUS_Y = 0.21;
+const HOVER_STYLUS_Y = 0.185;
+const DRAG_STYLUS_Y = 0.13;
 
 async function mountDay28Hive(): Promise<void> {
   const stage = await SpecimenStage.create({
@@ -64,7 +79,7 @@ async function mountDay28Hive(): Promise<void> {
   });
 
   stage.controls.target.set(0, -0.04, 0.02);
-  stage.controls.minDistance = 1.65;
+  stage.controls.minDistance = 0.58;
   stage.controls.maxDistance = 8.4;
   stage.controls.minPolarAngle = 0.08;
   stage.controls.maxPolarAngle = Math.PI - 0.12;
@@ -164,7 +179,7 @@ async function mountDay28Hive(): Promise<void> {
   honeycombMesh.receiveShadow = true;
   instrumentGroup.add(honeycombMesh);
 
-  // 6. 91 Turned Brass Pivot Pins & Crowning Jewel Caps (Static Instanced)
+  // 6. 91 Stationary Turned Brass Floor Bosses & Conical Pivot Spindles (Static Instanced)
   const pivotGeo = buildPivotPinGeometry();
   const pivotsMesh = new THREE.InstancedMesh(pivotGeo, materials.satinBrass, layout.cellCount);
   pivotsMesh.castShadow = true;
@@ -180,9 +195,11 @@ async function mountDay28Hive(): Promise<void> {
   pivotsMesh.instanceMatrix.needsUpdate = true;
   instrumentGroup.add(pivotsMesh);
 
-  // 7. 91 Faceted Magnetic Compass Needles (Synchronized North Cinnabar + South Prussian InstancedMeshes)
+  // 7. 91 Faceted Magnetic Compass Needles + Synchronized Satin-Brass Collets & Ruby Pivot Jewels
   const northGeo = buildNeedleHalfGeometry(1);
   const southGeo = buildNeedleHalfGeometry(-1);
+  const hubGeo = buildNeedleHubGeometry();
+  const jewelGeo = buildPivotJewelGeometry();
   const northMesh = new THREE.InstancedMesh(
     northGeo,
     materials.needleNorthCinnabar,
@@ -193,12 +210,28 @@ async function mountDay28Hive(): Promise<void> {
     materials.needleSouthPrussian,
     layout.cellCount
   );
+  const hubMesh = new THREE.InstancedMesh(
+    hubGeo,
+    materials.satinBrass,
+    layout.cellCount
+  );
+  const jewelMesh = new THREE.InstancedMesh(
+    jewelGeo,
+    materials.pivotJewel,
+    layout.cellCount
+  );
   northMesh.castShadow = true;
   northMesh.receiveShadow = true;
   southMesh.castShadow = true;
   southMesh.receiveShadow = true;
+  hubMesh.castShadow = true;
+  hubMesh.receiveShadow = true;
+  jewelMesh.castShadow = true;
+  jewelMesh.receiveShadow = true;
   instrumentGroup.add(northMesh);
   instrumentGroup.add(southMesh);
+  instrumentGroup.add(hubMesh);
+  instrumentGroup.add(jewelMesh);
 
   // 8. Underside Machined Dark-Bronze Medallion & Brass Compass Ring
   const undersideGeos = buildUndersideMedallionGeometry();
@@ -228,7 +261,7 @@ async function mountDay28Hive(): Promise<void> {
   stylusGroup.rotation.set(-0.34, 0.25, -0.68);
   instrumentGroup.add(stylusGroup);
 
-  // Helper: sync all 91 compass needle instance matrices from lattice state (zero allocations)
+  // Helper: sync all 91 compass needle, collet hub & pivot jewel instance matrices (zero allocations)
   const syncNeedles = () => {
     const cells = layout.cells;
     const angles = lattice.angles;
@@ -244,9 +277,13 @@ async function mountDay28Hive(): Promise<void> {
       _dummyMat.compose(_dummyPos, _dummyQuat, _dummyScale);
       northMesh.setMatrixAt(i, _dummyMat);
       southMesh.setMatrixAt(i, _dummyMat);
+      hubMesh.setMatrixAt(i, _dummyMat);
+      jewelMesh.setMatrixAt(i, _dummyMat);
     }
     northMesh.instanceMatrix.needsUpdate = true;
     southMesh.instanceMatrix.needsUpdate = true;
+    hubMesh.instanceMatrix.needsUpdate = true;
+    jewelMesh.instanceMatrix.needsUpdate = true;
   };
   syncNeedles();
 
@@ -337,13 +374,13 @@ async function mountDay28Hive(): Promise<void> {
       const clampScale = r > maxR ? maxR / r : 1.0;
       stylusTargetX = _hitPoint.x * clampScale;
       stylusTargetZ = _hitPoint.z * clampScale;
-      stylusTargetY = 0.135;
+      stylusTargetY = DRAG_STYLUS_Y;
       pointerInsideHoneycomb = true;
       canvas.style.cursor = 'crosshair';
     } else if (inComb) {
       stylusTargetX = _hitPoint.x;
       stylusTargetZ = _hitPoint.z;
-      stylusTargetY = 0.22;
+      stylusTargetY = HOVER_STYLUS_Y;
       pointerInsideHoneycomb = true;
       canvas.style.cursor = 'crosshair';
     } else {
@@ -363,21 +400,33 @@ async function mountDay28Hive(): Promise<void> {
     pointerDownTimeMs = performance.now();
     pointerDownOnRim = false;
 
-    if (!raycastDeckPlane(e.clientX, e.clientY)) return;
+    const isDoubleClickPress =
+      e.detail >= 2 || (lastClickTimeMs > 0 && pointerDownTimeMs - lastClickTimeMs < 330);
+    if (!raycastDeckPlane(e.clientX, e.clientY)) {
+      if (isDoubleClickPress) {
+        e.stopImmediatePropagation();
+      }
+      return;
+    }
 
     const inComb = isInsideFlatTopHex(_hitPoint.x, _hitPoint.z, BEZEL_INNER_CIRCUM_R - 0.02);
     const inSlab = isInsideFlatTopHex(_hitPoint.x, _hitPoint.z, SLAB_OUTER_CIRCUM_R);
 
     if (inComb) {
+      e.stopImmediatePropagation();
       pointerDraggingLattice = true;
       pointerInsideHoneycomb = true;
       stage.controls.enabled = false;
       stylusTargetX = _hitPoint.x;
       stylusTargetZ = _hitPoint.z;
-      stylusTargetY = 0.132;
+      stylusTargetY = DRAG_STYLUS_Y;
       canvas.style.cursor = 'crosshair';
     } else if (inSlab) {
+      // Prevent OrbitControls from nudging camera during rim polarity-flip click / double-click
+      e.stopImmediatePropagation();
       pointerDownOnRim = true;
+    } else if (isDoubleClickPress) {
+      e.stopImmediatePropagation();
     }
   };
 
@@ -389,7 +438,7 @@ async function mountDay28Hive(): Promise<void> {
     if (pointerDraggingLattice) {
       pointerDraggingLattice = false;
       stage.controls.enabled = true;
-      stylusTargetY = pointerInsideHoneycomb ? 0.22 : IDLE_STYLUS_Y;
+      stylusTargetY = pointerInsideHoneycomb ? HOVER_STYLUS_Y : IDLE_STYLUS_Y;
 
       if (isQuickClick) {
         const now = performance.now();
@@ -448,66 +497,17 @@ async function mountDay28Hive(): Promise<void> {
   };
 
   canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerdown', onPointerDown, { capture: true });
   window.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointerleave', onPointerLeave);
   window.addEventListener('keydown', onKeyDown);
 
-  // Expose non-invasive live diagnostic & camera preset hook
-  window.__HIVE__ = {
-    getState: () => ({
-      ...lattice.getTelemetry(),
-      stylusPos: [
-        Number(stylusCurX.toFixed(3)),
-        Number(stylusCurY.toFixed(3)),
-        Number(stylusCurZ.toFixed(3)),
-      ],
-      stylusActive: lattice.stylus.active,
-      draggingLattice: pointerDraggingLattice,
-    }),
-    triggerPulse: (x = 0, z = 0) => {
-      lattice.triggerPulse(x, z, lattice.stylus.polarity, 1.1, 0.65);
-      pulseDip = 0.9;
-    },
-    triggerThermalScatter: (intensity = 1.0) => {
-      lattice.triggerThermalScatter(intensity);
-    },
-    flipPolarity: () => {
-      polarityFlipSpin = Math.PI * 2;
-      return lattice.flipStylusPolarity();
-    },
-    seedTwinVortex: () => {
-      lattice.seedTwinVortexEquilibrium();
-    },
-    seedMacroVortex: (handedness = 1) => {
-      lattice.seedMacroVortex(handedness);
-    },
-    setCameraPreset: (preset) => {
-      if (preset === 'hero') {
-        stage.camera.position.set(0.0, 3.68, 3.92);
-        stage.controls.target.set(0, -0.04, 0.02);
-      } else if (preset === 'top') {
-        stage.camera.position.set(0.0, 4.45, 0.35);
-        stage.controls.target.set(0, 0, 0);
-      } else if (preset === 'macro') {
-        stage.camera.position.set(0.55, 1.12, 1.18);
-        stage.controls.target.set(0.12, 0.04, -0.04);
-      } else if (preset === 'underside') {
-        stage.camera.position.set(0.85, -2.55, 2.35);
-        stage.controls.target.set(0, -0.15, 0);
-      } else if (preset === 'rear') {
-        stage.camera.position.set(-0.35, 2.75, -3.55);
-        stage.controls.target.set(0, -0.04, 0);
-      }
-      stage.controls.update();
-    },
-  };
+  let lastElapsedSec = 0;
 
-  // ---------------------------------------------------------------------------
-  // Main Animation Loop (Strictly Zero Per-Frame Allocations)
-  // ---------------------------------------------------------------------------
-  const unsubTick = stage.onTick(({ elapsedSec, dtSec }) => {
-    const smoothK = 1 - Math.exp(-15.0 * dtSec);
+  // Shared zero-GC simulation frame step (used by live rAF onTick and deterministic driveDemo)
+  const stepSimulationFrame = (elapsedSec: number, dtSec: number) => {
+    lastElapsedSec = elapsedSec;
+    const smoothK = 1 - Math.exp(-18.0 * dtSec);
     const prevX = stylusCurX;
     const prevZ = stylusCurZ;
 
@@ -529,7 +529,7 @@ async function mountDay28Hive(): Promise<void> {
     polarityBlendCur += (targetPolarityBlend - polarityBlendCur) * (1 - Math.exp(-10.0 * dtSec));
     materials.uPolarityBlend.value = polarityBlendCur;
 
-    const targetEngaged = pointerDraggingLattice ? 1.0 : pointerInsideHoneycomb ? 0.48 : 0.08;
+    const targetEngaged = pointerDraggingLattice ? 1.0 : pointerInsideHoneycomb ? 0.62 : 0.08;
     engagedCur += (targetEngaged - engagedCur) * (1 - Math.exp(-10.0 * dtSec));
     materials.uStylusEngaged.value = engagedCur;
 
@@ -560,24 +560,148 @@ async function mountDay28Hive(): Promise<void> {
     lattice.stylus.strength = pointerDraggingLattice
       ? 2.85
       : pointerInsideHoneycomb
-        ? 1.15
+        ? 1.55
         : 0.34;
-    lattice.stylus.vx = pointerDraggingLattice ? stylusVelX * 1.45 : pointerInsideHoneycomb ? stylusVelX * 0.55 : 0;
-    lattice.stylus.vz = pointerDraggingLattice ? stylusVelZ * 1.45 : pointerInsideHoneycomb ? stylusVelZ * 0.55 : 0;
+    lattice.stylus.vx = pointerDraggingLattice ? stylusVelX * 1.45 : pointerInsideHoneycomb ? stylusVelX * 1.05 : 0;
+    lattice.stylus.vz = pointerDraggingLattice ? stylusVelZ * 1.45 : pointerInsideHoneycomb ? stylusVelZ * 1.05 : 0;
 
-    // Step coupled 91-dipole physics & sync instanced needle matrices
+    // Step coupled 91-dipole physics & sync instanced needle, hub & jewel matrices
     lattice.step(dtSec);
     syncNeedles();
+  };
+
+  // Expose non-invasive live diagnostic, camera pose & deterministic showcase driver hook
+  window.__HIVE__ = {
+    getState: () => ({
+      ...lattice.getTelemetry(),
+      stylusPos: [
+        Number(stylusCurX.toFixed(3)),
+        Number(stylusCurY.toFixed(3)),
+        Number(stylusCurZ.toFixed(3)),
+      ],
+      stylusActive: lattice.stylus.active,
+      draggingLattice: pointerDraggingLattice,
+    }),
+    triggerPulse: (x = 0, z = 0) => {
+      lattice.triggerPulse(x, z, lattice.stylus.polarity, 1.1, 0.65);
+      pulseDip = 0.9;
+    },
+    triggerThermalScatter: (intensity = 1.0) => {
+      lattice.triggerThermalScatter(intensity);
+    },
+    flipPolarity: () => {
+      polarityFlipSpin = Math.PI * 2;
+      return lattice.flipStylusPolarity();
+    },
+    seedTwinVortex: () => {
+      lattice.seedTwinVortexEquilibrium();
+      syncNeedles();
+    },
+    seedMacroVortex: (handedness = 1) => {
+      lattice.seedMacroVortex(handedness);
+      syncNeedles();
+    },
+    setCameraPreset: (preset) => {
+      if (preset === 'hero') {
+        stage.camera.position.set(0.0, 3.68, 3.92);
+        stage.controls.target.set(0, -0.04, 0.02);
+      } else if (preset === 'top') {
+        stage.camera.position.set(0.0, 4.45, 0.35);
+        stage.controls.target.set(0, 0, 0);
+      } else if (preset === 'macro') {
+        stage.camera.position.set(0.38, 0.68, 0.72);
+        stage.controls.target.set(0.04, 0.055, -0.02);
+      } else if (preset === 'underside') {
+        stage.camera.position.set(0.85, -2.55, 2.35);
+        stage.controls.target.set(0, -0.15, 0);
+      } else if (preset === 'rear') {
+        stage.camera.position.set(-0.35, 2.75, -3.55);
+        stage.controls.target.set(0, -0.04, 0);
+      }
+      stage.controls.update();
+    },
+    setCameraPose: (pos, target, fov) => {
+      stage.controls.enableDamping = false;
+      if (fov !== undefined && Number.isFinite(fov) && Math.abs(stage.camera.fov - fov) > 1e-4) {
+        stage.camera.fov = fov;
+        stage.camera.updateProjectionMatrix();
+      }
+      stage.controls.target.set(target[0], target[1], target[2]);
+      stage.camera.position.set(pos[0], pos[1], pos[2]);
+      stage.controls.update();
+      stage.camera.lookAt(target[0], target[1], target[2]);
+    },
+    driveDemo: {
+      hoverSweepTo: (x, z, steps = 0) => {
+        const r = Math.hypot(x, z);
+        const maxR = BEZEL_INNER_CIRCUM_R * 0.84;
+        const clampScale = r > maxR ? maxR / r : 1.0;
+        hoverArmed = true;
+        pointerDraggingLattice = false;
+        pointerInsideHoneycomb = true;
+        stylusTargetX = x * clampScale;
+        stylusTargetZ = z * clampScale;
+        stylusTargetY = HOVER_STYLUS_Y;
+        const count = Math.max(0, Math.min(2400, Math.round(steps)));
+        for (let k = 0; k < count; k++) {
+          stepSimulationFrame(lastElapsedSec + 1 / 60, 1 / 60);
+        }
+      },
+      dragStylusTo: (x, z, steps = 0) => {
+        const r = Math.hypot(x, z);
+        const maxR = BEZEL_INNER_CIRCUM_R * 0.84;
+        const clampScale = r > maxR ? maxR / r : 1.0;
+        hoverArmed = true;
+        pointerDraggingLattice = true;
+        pointerInsideHoneycomb = true;
+        stylusTargetX = x * clampScale;
+        stylusTargetZ = z * clampScale;
+        stylusTargetY = DRAG_STYLUS_Y;
+        const count = Math.max(0, Math.min(2400, Math.round(steps)));
+        for (let k = 0; k < count; k++) {
+          stepSimulationFrame(lastElapsedSec + 1 / 60, 1 / 60);
+        }
+      },
+      releaseStylus: () => {
+        pointerDraggingLattice = false;
+        pointerInsideHoneycomb = false;
+        stage.controls.enabled = true;
+        stylusTargetX = IDLE_STYLUS_X;
+        stylusTargetZ = IDLE_STYLUS_Z;
+        stylusTargetY = IDLE_STYLUS_Y;
+      },
+      prewarmSteps: (steps, dtSec = 1 / 60) => {
+        const count = Math.max(0, Math.min(2400, Math.round(steps)));
+        const stepDt = Math.max(1 / 240, Math.min(0.05, dtSec));
+        for (let k = 0; k < count; k++) {
+          stepSimulationFrame(lastElapsedSec + stepDt, stepDt);
+        }
+      },
+    },
+  };
+
+  // ---------------------------------------------------------------------------
+  // Main Animation Loop (Strictly Zero Per-Frame Allocations)
+  // ---------------------------------------------------------------------------
+  const unsubTick = stage.onTick(({ elapsedSec, dtSec }) => {
+    stepSimulationFrame(elapsedSec, dtSec);
   });
 
   // Clean disposal on page unload
   stage.shell.registerDispose(() => {
     unsubTick();
     canvas.removeEventListener('pointermove', onPointerMove);
-    canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('pointerdown', onPointerDown, { capture: true });
     window.removeEventListener('pointerup', onPointerUp);
     canvas.removeEventListener('pointerleave', onPointerLeave);
     window.removeEventListener('keydown', onKeyDown);
+
+    boltsMesh.dispose();
+    pivotsMesh.dispose();
+    northMesh.dispose();
+    southMesh.dispose();
+    hubMesh.dispose();
+    jewelMesh.dispose();
 
     limestoneGeo.dispose();
     bezelGeo.dispose();
@@ -587,10 +711,13 @@ async function mountDay28Hive(): Promise<void> {
     pivotGeo.dispose();
     northGeo.dispose();
     southGeo.dispose();
+    hubGeo.dispose();
+    jewelGeo.dispose();
     undersideGeos.bronzePlate.dispose();
     undersideGeos.brassRing.dispose();
     stylusGeos.dispose();
     materials.dispose();
+    stage.scene.environment = null;
     studioEnv.dispose();
   });
 }

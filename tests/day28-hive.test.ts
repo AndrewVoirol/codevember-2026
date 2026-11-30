@@ -3,12 +3,16 @@ import {
   CELL_INRADIUS,
   HEX_RADIUS,
   MagneticDipoleLattice,
+  NEEDLE_PIVOT_Y,
   WALL_HALF_THICKNESS,
   buildHexLatticeLayout,
+  wrapAngle,
 } from '../src/days/28-hive/magneticLattice';
 import {
   BEZEL_INNER_CIRCUM_R,
+  HONEYCOMB_WALL_TOP_Y,
   NEEDLE_HALF_LENGTH,
+  PIVOT_PIN_TOP_Y,
   buildBezelBoltGeometry,
   buildBrassInnerTrimGeometry,
   buildBronzeBezelGeometry,
@@ -16,6 +20,8 @@ import {
   buildLimestoneSlabGeometry,
   buildLodestoneStylusGeometries,
   buildNeedleHalfGeometry,
+  buildNeedleHubGeometry,
+  buildPivotJewelGeometry,
   buildPivotPinGeometry,
   buildUndersideMedallionGeometry,
   computeSignedVolume,
@@ -64,6 +70,8 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     const boltGeo = buildBezelBoltGeometry();
     const honeycombGeo = buildHoneycombMatrixGeometry(layout);
     const pivotGeo = buildPivotPinGeometry();
+    const hubGeo = buildNeedleHubGeometry();
+    const jewelGeo = buildPivotJewelGeometry();
     const northGeo = buildNeedleHalfGeometry(1);
     const southGeo = buildNeedleHalfGeometry(-1);
     const underside = buildUndersideMedallionGeometry();
@@ -75,6 +83,8 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     expect(computeSignedVolume(boltGeo)).toBeGreaterThan(0.00005);
     expect(computeSignedVolume(honeycombGeo)).toBeGreaterThan(0.05);
     expect(computeSignedVolume(pivotGeo)).toBeGreaterThan(0.00001);
+    expect(computeSignedVolume(hubGeo)).toBeGreaterThan(0.00001);
+    expect(computeSignedVolume(jewelGeo)).toBeGreaterThan(0.000001);
     expect(computeSignedVolume(northGeo)).toBeGreaterThan(0.00001);
     expect(computeSignedVolume(southGeo)).toBeGreaterThan(0.00001);
     expect(computeSignedVolume(underside.bronzePlate)).toBeGreaterThan(0.005);
@@ -88,12 +98,36 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     // North & South needle halves must have identical mirrored volume
     expect(computeSignedVolume(northGeo)).toBeCloseTo(computeSignedVolume(southGeo), 8);
 
+    // Verify vertical pivot seating & wall-top clearance (including worst-case +-0.11 rad nutation)
+    pivotGeo.computeBoundingBox();
+    hubGeo.computeBoundingBox();
+    jewelGeo.computeBoundingBox();
+    northGeo.computeBoundingBox();
+    const pivotBox = pivotGeo.boundingBox!;
+    const hubBox = hubGeo.boundingBox!;
+    const jewelBox = jewelGeo.boundingBox!;
+    const northBox = northGeo.boundingBox!;
+
+    // Stationary spindle terminates cleanly inside the underside of the needle hub (zero upper-cap clip)
+    expect(pivotBox.max.y).toBeLessThanOrEqual(PIVOT_PIN_TOP_Y + 1e-5);
+    expect(pivotBox.max.y).toBeLessThan(NEEDLE_PIVOT_Y);
+    expect(pivotBox.max.y).toBeGreaterThan(NEEDLE_PIVOT_Y + hubBox.min.y);
+    expect(pivotBox.max.y).toBeLessThan(NEEDLE_PIVOT_Y + hubBox.min.y + 0.005);
+
+    // Needle, collet hub, and ruby jewel stay strictly below HONEYCOMB_WALL_TOP_Y even at max nutation
+    const maxWobbleTilt = Math.sin(0.11 * Math.SQRT2);
+    expect(NEEDLE_PIVOT_Y + hubBox.max.y + hubBox.max.x * maxWobbleTilt).toBeLessThan(HONEYCOMB_WALL_TOP_Y);
+    expect(NEEDLE_PIVOT_Y + jewelBox.max.y + jewelBox.max.x * maxWobbleTilt).toBeLessThan(HONEYCOMB_WALL_TOP_Y);
+    expect(NEEDLE_PIVOT_Y + northBox.max.y + NEEDLE_HALF_LENGTH * Math.sin(0.11)).toBeLessThan(HONEYCOMB_WALL_TOP_Y);
+
     limestoneGeo.dispose();
     bezelGeo.dispose();
     trimGeo.dispose();
     boltGeo.dispose();
     honeycombGeo.dispose();
     pivotGeo.dispose();
+    hubGeo.dispose();
+    jewelGeo.dispose();
     northGeo.dispose();
     southGeo.dispose();
     underside.bronzePlate.dispose();
@@ -106,6 +140,8 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     expect(mats.limestone.normalNode).toBeDefined();
     expect(mats.darkBronze.colorNode).toBeDefined();
     expect(mats.satinBrass.colorNode).toBeDefined();
+    expect(mats.pivotJewel.colorNode).toBeDefined();
+    expect(mats.pivotJewel.roughnessNode).toBeDefined();
     expect(mats.needleNorthCinnabar.colorNode).toBeDefined();
     expect(mats.needleSouthPrussian.colorNode).toBeDefined();
     expect(mats.lodestone.colorNode).toBeDefined();
@@ -199,5 +235,78 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     expect(sim.flipStylusPolarity()).toBe(-1);
     for (let f = 0; f < 120; f++) sim.step(1 / 60);
     expect(Math.cos(sim.angles[probeCell])).toBeLessThan(-0.65);
+  });
+
+  it('4. Hover-Only Stylus Sweep launches multi-ring spin waves (|z| > 0.38) and settles cleanly', () => {
+    const sim = new MagneticDipoleLattice(layout, 202628);
+    sim.stylus.active = false;
+
+    // Settle completely into static twin-vortex equilibrium within 180 steps
+    for (let f = 0; f < 180; f++) {
+      sim.step(1 / 60);
+    }
+    expect(sim.getTelemetry().settledCount).toBeGreaterThan(75);
+
+    const beforeAngles = new Float32Array(sim.angles);
+
+    // Sweep hovering stylus (no click/drag) across z = 0 using tuned hover elevation, strength & velocity feed
+    const dt = 1 / 60;
+    const sweepFrames = 36;
+    const xStart = -0.75;
+    const xEnd = 0.75;
+    const sweepSpeedX = (xEnd - xStart) / (sweepFrames * dt);
+
+    sim.stylus.active = true;
+    sim.stylus.polarity = 1;
+    sim.stylus.height = 0.185 - NEEDLE_PIVOT_Y;
+    sim.stylus.strength = 1.55;
+    sim.stylus.z = 0;
+    sim.stylus.vx = sweepSpeedX * 1.05;
+    sim.stylus.vz = 0;
+
+    let maxDistantRingDeflection = 0;
+    let peakNutation = 0;
+
+    for (let f = 0; f < sweepFrames; f++) {
+      const t = f / Math.max(1, sweepFrames - 1);
+      sim.stylus.x = xStart + (xEnd - xStart) * t;
+      sim.step(dt);
+
+      for (let i = 0; i < sim.count; i++) {
+        const wob = Math.max(Math.abs(sim.wobblePitch[i]), Math.abs(sim.wobbleRoll[i]));
+        if (wob > peakNutation) peakNutation = wob;
+        if (Math.abs(layout.cells[i].z) > 0.38) {
+          const delta = Math.abs(wrapAngle(sim.angles[i] - beforeAngles[i]));
+          if (delta > maxDistantRingDeflection) maxDistantRingDeflection = delta;
+        }
+      }
+    }
+
+    // Return stylus to idle park (matching main.ts) and let multi-ring spin waves relax to static equilibrium
+    sim.stylus.x = 0.78;
+    sim.stylus.z = -0.68;
+    sim.stylus.height = 0.21 - NEEDLE_PIVOT_Y;
+    sim.stylus.strength = 0.34;
+    sim.stylus.vx = 0;
+    sim.stylus.vz = 0;
+
+    for (let f = 0; f < 300; f++) {
+      sim.step(dt);
+      if (f < 25) {
+        for (let i = 0; i < sim.count; i++) {
+          if (Math.abs(layout.cells[i].z) > 0.38) {
+            const delta = Math.abs(wrapAngle(sim.angles[i] - beforeAngles[i]));
+            if (delta > maxDistantRingDeflection) maxDistantRingDeflection = delta;
+          }
+        }
+      }
+    }
+
+    const postTelem = sim.getTelemetry();
+    expect(maxDistantRingDeflection).toBeGreaterThan(0.22);
+    expect(peakNutation).toBeGreaterThan(0.004);
+    expect(peakNutation).toBeLessThanOrEqual(0.11 + 1e-6);
+    expect(postTelem.settledCount).toBeGreaterThan(75);
+    expect(postTelem.meanSpeed).toBeLessThan(0.05);
   });
 });
