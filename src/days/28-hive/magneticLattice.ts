@@ -235,12 +235,16 @@ export class MagneticDipoleLattice {
   // Precomputed mild per-cell magnetic moment & pivot-bearing dispersion (physical craft realism)
   private readonly momentScale: Float32Array;
   private readonly dampingScale: Float32Array;
+  /** Pre-allocated scratch buffer for neighbor dPhi/dt angular activity (zero GC) */
+  private readonly neighborActivity: Float32Array;
+  /** Pre-allocated vertical 3D magnetic inclination dip target per cell (rad) */
+  private readonly inclinationDip: Float32Array;
 
   // Physical tuning constants
   /** Normalized dipole-dipole coupling constant (scaled by pitch^3 so nearest-neighbor coupling ~ K_DIPOLE) */
   readonly dipoleCoupling = 26.0;
-  /** Viscous jewel-pivot + eddy-current brass-wall damping (rad/s^-1; tuned for crisp murmuration spin waves) */
-  readonly baseDamping = 2.45;
+  /** Viscous jewel-pivot + eddy-current brass-wall damping (rad/s^-1; tuned for multi-ring murmuration waves) */
+  readonly baseDamping = 2.52;
   /** Coulomb jewel-pivot static friction torque threshold (~0.30° deadband at B ~ 130, zero idle chatter) */
   readonly staticFrictionTorque = 0.68;
   readonly staticSpeedThreshold = 0.045;
@@ -290,6 +294,8 @@ export class MagneticDipoleLattice {
     this.locked = new Uint8Array(this.count);
     this.momentScale = new Float32Array(this.count);
     this.dampingScale = new Float32Array(this.count);
+    this.neighborActivity = new Float32Array(this.count);
+    this.inclinationDip = new Float32Array(this.count);
 
     for (let i = 0; i < this.count; i++) {
       this.momentScale[i] = 0.94 + this.rng() * 0.12;
@@ -554,36 +560,51 @@ export class MagneticDipoleLattice {
       bz[i] *= kDip;
     }
 
-    // 2. External hovering 3D lodestone stylus field (magnetic pole + drag-velocity swirl induction)
+    // 2. External hovering 3D lodestone stylus field (near pole + soft long-range return-flux skirt + velocity swirl)
+    this.inclinationDip.fill(0);
     if (this.stylus.active) {
       const sx = this.stylus.x;
       const sz = this.stylus.z;
       const sh = Math.max(0.14, this.stylus.height);
       const sh2 = sh * sh;
+      const softH2 = (sh * 2.55) * (sh * 2.55);
       const pol = this.stylus.polarity;
       const amp = 44.0 * this.stylus.strength;
       const vx = this.stylus.vx;
       const vz = this.stylus.vz;
       const speed = Math.hypot(vx, vz);
 
+      const softEngage = Math.max(0, Math.min(1, (this.stylus.strength - 0.5) / 0.8));
+
       for (let i = 0; i < n; i++) {
         const c = this.layout.cells[i];
         // Vector from needle to stylus pole (so polarity = +1 attracts North/Cinnabar tip toward wand)
         const rx = sx - c.x;
         const rz = sz - c.z;
-        const r2 = rx * rx + rz * rz + sh2;
+        const dHoriz2 = rx * rx + rz * rz;
+        const r2 = dHoriz2 + sh2;
         const invR = 1 / Math.sqrt(r2);
         const invR3 = invR * invR * invR;
 
+        // Secondary broader flux skirt during active hover/drag bends return-flux loops 2-4 rings outward
+        const softR2 = dHoriz2 + softH2;
+        const invSoftR = 1 / Math.sqrt(softR2);
+        const softGain = amp * pol * softEngage * invSoftR * invSoftR * invSoftR * 0.045;
+
         // Radial monopole-like horizontal component of vertical lodestone tip
-        const radGain = amp * pol * invR3 * 0.24;
+        const radGain = amp * pol * invR3 * 0.24 + softGain;
         bx[i] += rx * radGain;
         bz[i] += rz * radGain;
+
+        // Physical 3D vertical magnetic inclination pull (By) tilting attracted pole tip upward toward overhead wand
+        // (In needle-local 'YXZ' frame, +wp pitches local +X North tip upward toward +Y!)
+        const byVertical = pol * sh * invR3 * 0.0082 * Math.min(2.2, this.stylus.strength);
+        this.inclinationDip[i] = Math.max(-0.072, Math.min(0.072, byVertical));
 
         // Velocity-coupled inductive drag field: sweeping the wand combs needles smoothly
         // in the direction of motion, while circular dragging winds macroscopic vortices!
         if (speed > 0.02) {
-          const velGain = Math.min(28.0, speed * 9.5) * this.stylus.strength * Math.exp(-(rx * rx + rz * rz) / 0.42);
+          const velGain = Math.min(28.0, speed * 9.5) * this.stylus.strength * Math.exp(-dHoriz2 / 0.44);
           bx[i] += (vx / speed) * velGain;
           bz[i] += (vz / speed) * velGain;
         }
@@ -660,6 +681,23 @@ export class MagneticDipoleLattice {
 
       this.computeFieldsAndTorques();
 
+      // Compute per-cell neighbor angular activity (dPhi/dt consensus relay across adjacent hex cells)
+      const nbActArr = this.neighborActivity;
+      const omegas = this.omegas;
+      for (let i = 0; i < n; i++) {
+        const nb = this.layout.cells[i].neighborByDir;
+        let sumAct = 0;
+        let deg = 0;
+        for (let d = 0; d < 6; d++) {
+          const j = nb[d];
+          if (j >= 0) {
+            sumAct += Math.abs(omegas[j]);
+            deg++;
+          }
+        }
+        nbActArr[i] = deg > 0 ? sumAct / deg : 0;
+      }
+
       const stylusSpeed = this.stylus.active ? Math.hypot(this.stylus.vx, this.stylus.vz) : 0;
       const hasSweepWake = this.stylus.active && stylusSpeed > 0.06;
       const sx = this.stylus.x;
@@ -671,8 +709,19 @@ export class MagneticDipoleLattice {
 
       for (let i = 0; i < n; i++) {
         const tau = this.torques[i];
-        const w = this.omegas[i];
+        const w = omegas[i];
+        const nbAct = nbActArr[i];
         let effTauStatic = tauStatic;
+
+        // Dynamic neighbor dPhi/dt stiction softening: actively rotating neighbors cascade
+        // multi-hop murmuration waves across domain walls, then restore full Coulomb rest below 0.85 rad/s
+        if (nbAct > 0.85) {
+          const relaySoften = Math.exp(-1.55 * (nbAct - 0.85));
+          effTauStatic = tauStatic * (0.34 + 0.66 * relaySoften);
+          if (nbAct > 1.15 && Math.abs(tau) > effTauStatic * 0.90) {
+            this.locked[i] = 0;
+          }
+        }
 
         if (hasSweepWake) {
           const c = this.layout.cells[i];
@@ -685,11 +734,11 @@ export class MagneticDipoleLattice {
             // Velocity-coupled sweep wake unlatches jewel-bearing stiction along the passing wave
             if (wakeFactor > 0.08) {
               this.locked[i] = 0;
-              effTauStatic = tauStatic * (1.0 - 0.75 * wakeFactor);
+              effTauStatic = Math.min(effTauStatic, tauStatic * (1.0 - 0.75 * wakeFactor));
             }
             // Subtle vertical field-gradient nutation excitation as the hovering stylus glides overhead
             const invD = 1 / Math.sqrt(d2 + 0.045);
-            const nutationAccel = 5.5 * wakeEnv * Math.min(1.5, wakeSpeedNorm) * stylusPol;
+            const nutationAccel = 6.2 * wakeEnv * Math.min(1.5, wakeSpeedNorm) * stylusPol;
             this.wobblePitchVel[i] += dz * invD * nutationAccel * h;
             this.wobbleRollVel[i] -= dx * invD * nutationAccel * h;
           }
@@ -697,7 +746,7 @@ export class MagneticDipoleLattice {
 
         // Coulomb jewel-bearing static friction threshold with exact zero-crossing capture
         if (Math.abs(tau) < effTauStatic && Math.abs(w) < wEps) {
-          this.omegas[i] = 0;
+          omegas[i] = 0;
           this.locked[i] = 1;
         } else {
           this.locked[i] = 0;
@@ -711,19 +760,23 @@ export class MagneticDipoleLattice {
           }
           if (wNext > 42.0) wNext = 42.0;
           else if (wNext < -42.0) wNext = -42.0;
-          this.omegas[i] = wNext;
+          omegas[i] = wNext;
           this.angles[i] = wrapAngle(this.angles[i] + wNext * h);
         }
 
-        // Coupled 3D jewel-pivot micro-nutation wobble (spring-damped harmonic tilt driven by torque)
-        const drivePitch = Math.max(-0.18, Math.min(0.18, tau * 0.0022));
-        const driveRoll = Math.max(-0.18, Math.min(0.18, w * 0.0045));
-        const wpAcc = 120.0 * (drivePitch - this.wobblePitch[i]) - 11.5 * this.wobblePitchVel[i];
-        const wrAcc = 120.0 * (driveRoll - this.wobbleRoll[i]) - 11.5 * this.wobbleRollVel[i];
+        // Coupled 3D jewel-pivot nutation & magnetic inclination dip (sympathetic bearing consensus)
+        const sympShimmer = nbAct > 0.22 ? Math.min(0.032, (nbAct - 0.22) * 0.0065) * Math.sin(this.simTime * 15.0 + i * 1.37) : 0;
+        const drivePitch = Math.max(
+          -0.105,
+          Math.min(0.105, this.inclinationDip[i] + tau * 0.0028 + sympShimmer)
+        );
+        const driveRoll = Math.max(-0.105, Math.min(0.105, w * 0.0062 - sympShimmer * 0.65));
+        const wpAcc = 165.0 * (drivePitch - this.wobblePitch[i]) - 7.4 * this.wobblePitchVel[i];
+        const wrAcc = 165.0 * (driveRoll - this.wobbleRoll[i]) - 7.4 * this.wobbleRollVel[i];
         this.wobblePitchVel[i] += wpAcc * h;
         this.wobbleRollVel[i] += wrAcc * h;
-        this.wobblePitch[i] = Math.max(-0.11, Math.min(0.11, this.wobblePitch[i] + this.wobblePitchVel[i] * h));
-        this.wobbleRoll[i] = Math.max(-0.11, Math.min(0.11, this.wobbleRoll[i] + this.wobbleRollVel[i] * h));
+        this.wobblePitch[i] = Math.max(-0.105, Math.min(0.105, this.wobblePitch[i] + this.wobblePitchVel[i] * h));
+        this.wobbleRoll[i] = Math.max(-0.105, Math.min(0.105, this.wobbleRoll[i] + this.wobbleRollVel[i] * h));
       }
     }
 

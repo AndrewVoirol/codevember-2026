@@ -35,7 +35,7 @@ export const WATER_REST_Y =
   BEAKER_INNER_FLOOR_Y + (BEAKER_TOP_Y - BEAKER_INNER_FLOOR_Y) * WATER_FILL_FRACTION; // +0.5425
 export const WATER_RADIUS = BEAKER_INNER_RADIUS - 0.004; // 0.734
 
-export const CUBE_INITIAL_HALF = 0.178;
+export const CUBE_INITIAL_HALF = 0.138;
 export const CUBE_UNIT_MASS = 1.0;
 export const MAX_ACTIVE_CUBES = 4;
 export const MAX_SWIRL_OMEGA = 10.5;
@@ -306,41 +306,43 @@ export function evalCrystalPitActivity(
   const s3Floor = Math.floor(s3);
   const steppedBite = (s3Floor + smoothstepCpu(0.16, 0.84, s3 - s3Floor)) / 3.0;
 
-  // (b) Deep concave karst dissolution pits / hopper crater rims (progress 0.08..0.92)
+  // (b) Discrete sharp-rimmed crystalline etch pits (keeps ~70% of each face smooth water-glossed planes)
   const pitEnv =
     smoothstepCpu(0.05, 0.18, progress) * (1.0 - 0.50 * smoothstepCpu(0.82, 0.98, progress));
   const fMacro = mineralPittingFbmCpu(
-    ux * 3.55 + shiftBx,
-    uy * 3.55 + shiftBy,
-    uz * 3.55 + shiftBz
+    ux * 3.15 + shiftBx,
+    uy * 3.15 + shiftBy,
+    uz * 3.15 + shiftBz
   );
-  const pitThresh = 0.525 - 0.095 * smoothstepCpu(0.08, 0.72, progress);
-  const eMacro = clamp((fMacro - pitThresh) / 0.24, 0.0, 1.0);
+  const pitThresh = 0.585 - 0.085 * smoothstepCpu(0.08, 0.72, progress);
+  const eMacro = clamp((fMacro - pitThresh) / 0.20, 0.0, 1.0);
   const sMacro = smoothstepCpu(0.0, 1.0, eMacro);
   const omMacro = 1.0 - sMacro;
   const craterMacro = 1.0 - omMacro * omMacro * Math.sqrt(Math.max(1e-5, omMacro));
   const rimLip =
-    smoothstepCpu(pitThresh - 0.085, pitThresh - 0.015, fMacro) *
-    (1.0 - smoothstepCpu(pitThresh - 0.015, pitThresh + 0.045, fMacro));
+    smoothstepCpu(pitThresh - 0.065, pitThresh - 0.012, fMacro) *
+    (1.0 - smoothstepCpu(pitThresh - 0.012, pitThresh + 0.036, fMacro));
 
-  const fMid = valueNoise3DCpu(ux * 6.8 + shiftCx, uy * 6.8 + shiftCy, uz * 6.8 + shiftCz);
-  const eMid = clamp((fMid - 0.56) / 0.28, 0.0, 1.0);
+  const fMid = valueNoise3DCpu(ux * 6.4 + shiftCx, uy * 6.4 + shiftCy, uz * 6.4 + shiftCz);
+  const eMid = clamp((fMid - 0.63) / 0.24, 0.0, 1.0);
   const sMid = smoothstepCpu(0.0, 1.0, eMid);
   const omMid = 1.0 - sMid;
   const craterMid = 1.0 - omMid * omMid;
 
   // (c) Underside convective scrub bias (always edge0 < edge1 for WGSL parity)
-  const underAct = (1.0 - smoothstepCpu(-0.85, 0.15, uy)) * 0.16;
+  const underAct = (1.0 - smoothstepCpu(-0.85, 0.15, uy)) * 0.14;
 
-  const cornerSpallAct = edgeCornerMask * (0.48 + 0.52 * steppedBite) * (0.45 + 0.55 * spallEnv);
-  const pitRimAct = (0.74 * rimLip + 0.66 * craterMacro + 0.36 * craterMid) * (0.28 + 0.72 * pitEnv);
+  const cornerSpallAct = edgeCornerMask * (0.50 + 0.50 * steppedBite) * (0.48 + 0.52 * spallEnv);
+  const pitRimAct = (0.72 * rimLip + 0.64 * craterMacro + 0.34 * craterMid) * (0.26 + 0.74 * pitEnv);
 
-  return clamp(cornerSpallAct * 0.64 + pitRimAct * 0.52 + underAct + curvExp * 0.18, 0.0, 1.0);
+  return clamp(cornerSpallAct * 0.68 + pitRimAct * 0.48 + underAct + curvExp * 0.18, 0.0, 1.0);
 }
 
 /**
  * Evaluates the exact 3-scale watertight 3D crystal local position (in exact analytical
- * lockstep with `evalCrystalMorphLocal` in `dissolveMaterials.ts`).
+ * lockstep with `evalCrystalMorphPack` in `dissolveMaterials.ts`).
+ * Models crystallographic hopper face bowls, discrete sharp-rimmed etch pits, and stepped cleavage
+ * corner/edge spall bites while preserving ~70% smooth water-glossed crystal planes.
  */
 function evalCrystalMorphPointCpu(
   ux: number,
@@ -398,9 +400,9 @@ function evalCrystalMorphPointCpu(
   const shiftCy = seed * 6.7 + 9.4;
   const shiftCz = seed * 8.1 - 3.6;
 
-  // (a) Progressive asymmetric corner & edge stepped spall bites (progress 0.04..0.55)
+  // (a) Progressive asymmetric corner & edge stepped cleavage spall bites (progress 0.04..0.58)
   const spallEnv =
-    smoothstepCpu(0.03, 0.14, progress) * (1.0 - 0.58 * smoothstepCpu(0.46, 0.88, progress));
+    smoothstepCpu(0.03, 0.14, progress) * (1.0 - 0.56 * smoothstepCpu(0.46, 0.88, progress));
   const spallFbm = mineralPittingFbmCpu(
     ux * 2.15 + shiftAx,
     uy * 2.15 + shiftAy,
@@ -410,65 +412,64 @@ function evalCrystalMorphPointCpu(
   const s3 = rawBite * 3.0;
   const s3Floor = Math.floor(s3);
   const steppedBite = (s3Floor + smoothstepCpu(0.16, 0.84, s3 - s3Floor)) / 3.0;
-  const spallDepth = halfExtent * 0.25 * spallEnv * edgeCornerMask * (0.30 + 0.70 * steppedBite);
+  const spallDepth = halfExtent * 0.24 * spallEnv * edgeCornerMask * (0.30 + 0.70 * steppedBite);
 
-  // (b) Deep 3D concave karst dissolution pits / hopper craters (progress 0.08..0.92)
+  // (b) Smooth crystallographic hopper face concavity + discrete sharp-rimmed etch pits
   const pitEnv =
     smoothstepCpu(0.05, 0.18, progress) * (1.0 - 0.50 * smoothstepCpu(0.82, 0.98, progress));
   const facePitGate =
     smoothstepCpu(0.08, 0.30, progress) +
     (1.0 - smoothstepCpu(0.08, 0.30, progress)) * smoothstepCpu(0.15, 0.65, curvExp);
   const fMacro = mineralPittingFbmCpu(
-    ux * 3.55 + shiftBx,
-    uy * 3.55 + shiftBy,
-    uz * 3.55 + shiftBz
+    ux * 3.15 + shiftBx,
+    uy * 3.15 + shiftBy,
+    uz * 3.15 + shiftBz
   );
-  const pitThresh = 0.525 - 0.095 * smoothstepCpu(0.08, 0.72, progress);
-  const eMacro = clamp((fMacro - pitThresh) / 0.24, 0.0, 1.0);
+  const pitThresh = 0.585 - 0.085 * smoothstepCpu(0.08, 0.72, progress);
+  const eMacro = clamp((fMacro - pitThresh) / 0.20, 0.0, 1.0);
   const sMacro = smoothstepCpu(0.0, 1.0, eMacro);
   const omMacro = 1.0 - sMacro;
   const craterMacro = 1.0 - omMacro * omMacro * Math.sqrt(Math.max(1e-5, omMacro));
   const rimLip =
-    smoothstepCpu(pitThresh - 0.085, pitThresh - 0.015, fMacro) *
-    (1.0 - smoothstepCpu(pitThresh - 0.015, pitThresh + 0.045, fMacro));
+    smoothstepCpu(pitThresh - 0.065, pitThresh - 0.012, fMacro) *
+    (1.0 - smoothstepCpu(pitThresh - 0.012, pitThresh + 0.036, fMacro));
 
-  const fMid = valueNoise3DCpu(ux * 6.8 + shiftCx, uy * 6.8 + shiftCy, uz * 6.8 + shiftCz);
-  const eMid = clamp((fMid - 0.56) / 0.28, 0.0, 1.0);
+  const fMid = valueNoise3DCpu(ux * 6.4 + shiftCx, uy * 6.4 + shiftCy, uz * 6.4 + shiftCz);
+  const eMid = clamp((fMid - 0.63) / 0.24, 0.0, 1.0);
   const sMid = smoothstepCpu(0.0, 1.0, eMid);
   const omMid = 1.0 - sMid;
   const craterMid = 1.0 - omMid * omMid;
 
-  const pitCurvWeight = 0.68 + 0.32 * curvExp;
+  // Shallow smooth hopper depression centered on each crystal face (never outpaces corner rounding)
+  const faceCenterMask = 1.0 - smoothstepCpu(0.08, 0.58, curvExp);
+  const hopperBowl = faceCenterMask * pitEnv * 0.036 * (0.72 + 0.28 * spallFbm);
+
+  const pitCurvWeight = 0.72 + 0.28 * curvExp;
   const pitCarve =
     halfExtent *
-    pitEnv *
-    facePitGate *
-    pitCurvWeight *
-    (0.215 * craterMacro + 0.095 * craterMid - 0.014 * rimLip);
+    (hopperBowl +
+      pitEnv *
+        facePitGate *
+        pitCurvWeight *
+        (0.195 * craterMacro + 0.075 * craterMid - 0.010 * rimLip));
 
-  // (c) Cubic/rhombohedral mineral cleavage terraces, porous grain relief & underside convective bias
+  // (c) Clean stepped cubic cleavage terraces & gentle underside convective scrub (zero cauliflower micro-lumps)
   const terraceEnv =
-    smoothstepCpu(0.09, 0.24, progress) * (1.0 - 0.35 * smoothstepCpu(0.88, 0.99, progress));
+    smoothstepCpu(0.08, 0.22, progress) * (1.0 - 0.35 * smoothstepCpu(0.88, 0.99, progress));
   const cleaveCoord =
-    (Math.abs(ux) + Math.abs(uy) + Math.abs(uz)) * 3.1 +
-    (ux * 0.78 - uy * 1.08 + uz * 0.62) * 2.05 +
-    spallFbm * 1.35;
+    (Math.abs(ux) + Math.abs(uy) + Math.abs(uz)) * 2.85 +
+    (ux * 0.72 - uy * 1.04 + uz * 0.58) * 1.85 +
+    spallFbm * 0.75;
   const cf = cleaveCoord - Math.floor(cleaveCoord);
-  const stairWave = smoothstepCpu(0.12, 0.88, cf) - cf;
-  const terraceCarve = 0.052 * (0.22 - stairWave);
+  const stairWave = smoothstepCpu(0.14, 0.86, cf) - cf;
+  const terraceCarve = 0.044 * (0.20 - stairWave);
 
-  const grainN = valueNoise3DCpu(
-    ux * 10.5 + shiftAx * 0.7,
-    uy * 10.5 + shiftAy * 0.7,
-    uz * 10.5 + shiftAz * 0.7
-  );
-  const grainCarve = smoothstepCpu(0.42, 0.86, grainN) * 0.030;
   const underBias =
     (1.0 - smoothstepCpu(-0.85, 0.15, uy)) *
     smoothstepCpu(0.10, 0.36, progress) *
-    0.048 *
-    (0.55 + 0.45 * fMacro);
-  const cleavageDepth = halfExtent * (terraceEnv * (terraceCarve + grainCarve) + underBias);
+    0.036 *
+    (0.60 + 0.40 * fMacro);
+  const cleavageDepth = halfExtent * (terraceEnv * terraceCarve + underBias);
 
   // Strict radial star-shaped floor guarantees zero self-intersection and minRadius > 0.18 * halfExtent
   const totalCarve = spallDepth + pitCarve + cleavageDepth;
@@ -602,6 +603,7 @@ export interface Day30TelemetryState {
   totalDissolvedCount: number;
   meanCubeMass: number;
   activeBubbles: number;
+  surfaceBubbles: number;
   activeCrumbs: number;
   swirlAngularVel: number;
   bathConcentration: number;
@@ -654,8 +656,11 @@ export class BeakerDissolveSim {
   readonly waveTexData = new Uint16Array(WAVE_CELLS * 4);
   readonly waveTexture: THREE.DataTexture;
 
-  // Rising Effervescent Silver Micro-Bubble Pool (SoA, zero GC)
+  // Rising & Meniscus-Riding Effervescent Silver Micro-Bubble Pool (SoA, zero GC)
+  // bubbleState: 0 = dead, 1 = rising column, 2 = meniscus-riding surface bubble
   readonly bubbleAlive = new Uint8Array(BUBBLE_COUNT);
+  readonly bubbleState = new Uint8Array(BUBBLE_COUNT);
+  readonly bubbleSurfTimer = new Float32Array(BUBBLE_COUNT);
   readonly bubblePosX = new Float32Array(BUBBLE_COUNT);
   readonly bubblePosY = new Float32Array(BUBBLE_COUNT);
   readonly bubblePosZ = new Float32Array(BUBBLE_COUNT);
@@ -666,6 +671,7 @@ export class BeakerDissolveSim {
   readonly bubblePhase = new Float32Array(BUBBLE_COUNT);
   readonly bubbleCubeSlot = new Int8Array(BUBBLE_COUNT);
   activeBubbleCount = 0;
+  surfaceBubbleCount = 0;
 
   // Detaching Solid Mineral Crumb / Granule Pool (SoA, zero GC)
   readonly crumbAlive = new Uint8Array(CRUMB_COUNT);
@@ -781,7 +787,10 @@ export class BeakerDissolveSim {
     this.wavePrev.fill(0);
     this.waveNext.fill(0);
     this.bubbleAlive.fill(0);
+    this.bubbleState.fill(0);
+    this.bubbleSurfTimer.fill(0);
     this.activeBubbleCount = 0;
+    this.surfaceBubbleCount = 0;
     this.bubbleEmitAccum = 0;
     this.crumbAlive.fill(0);
     this.activeCrumbCount = 0;
@@ -1112,6 +1121,18 @@ export class BeakerDissolveSim {
     // 5. Step 2D circular gravity-capillary meniscus wave PDE & pack HalfFloat DataTexture
     this.stepWavePde(dt);
 
+    // 5b. Lock meniscus-riding surface bubbles bit-flush onto the post-PDE live water surface
+    if (this.surfaceBubbleCount > 0) {
+      for (let i = 0; i < BUBBLE_COUNT; i++) {
+        if (this.bubbleAlive[i] === 1 && this.bubbleState[i] === 2) {
+          this.bubblePosY[i] =
+            WATER_REST_Y +
+            this.sampleMeniscusOffsetY(this.bubblePosX[i], this.bubblePosZ[i]) -
+            this.bubbleRadius[i] * 0.32;
+        }
+      }
+    }
+
     // 6. Update accumulated multi-pigment Beer-Lambert bath optics
     this.updateBathOptics();
   }
@@ -1186,36 +1207,39 @@ export class BeakerDissolveSim {
         }
       }
 
-      // Uneven effervescent bubble-jet lift & buoyant wafer levitation as crystal shrinks
-      const sliverLift = smoothstepCpu(0.40, 0.05, c.mass);
-      const pulseA = Math.sin(this.simTime * 4.4 + c.seed * 6.3);
-      const pulseB = Math.cos(this.simTime * 6.1 + c.seed * 3.7);
-      const netGravityY = -(1.55 + 2.35 * c.mass);
+      // Physical dissolution-rate-coupled buoyant wafer lift (weighty on floor while heavy, levitating softly as sliver)
+      const sliverLift = smoothstepCpu(0.36, 0.04, c.mass);
+      const effervescenceFactor = clamp(c.lastDissolveRate * 14.0, 0.25, 2.2);
+      const microReleaseA = Math.sin(this.simTime * 2.3 + c.seed * 6.3) * 0.65 +
+        Math.sin(this.simTime * 5.7 + c.seed * 11.1) * 0.35;
+      const microReleaseB = Math.cos(this.simTime * 2.9 + c.seed * 3.7) * 0.65 +
+        Math.cos(this.simTime * 6.4 + c.seed * 8.9) * 0.35;
+      const netGravityY = -(1.75 + 2.55 * c.mass);
       const bubbleLiftY =
-        (0.45 + 2.65 * sliverLift) * (0.78 + 0.34 * pulseA) +
-        this.ekmanStrength * (0.55 + 1.45 * sliverLift) * Math.exp(-rXZ * rXZ * 6.0);
+        (0.28 + 2.90 * sliverLift) * (0.85 + 0.18 * microReleaseA) +
+        this.ekmanStrength * (0.55 + 1.55 * sliverLift) * Math.exp(-rXZ * rXZ * 6.0);
       c.buoyantLift = clamp(bubbleLiftY / Math.max(0.5, Math.abs(netGravityY)), 0.0, 2.0);
 
       // Fluid drag relaxes cube velocity toward swirling liquid velocity
-      const dragRate = 3.4 + 2.6 * (1.0 - c.mass);
+      const dragRate = 3.6 + 2.6 * (1.0 - c.mass);
       c.vel.x += ((fluidVel.vx - c.vel.x) * dragRate + ekmanFx + rodPushX) * dt;
       c.vel.z += ((fluidVel.vz - c.vel.z) * dragRate + ekmanFz + rodPushZ) * dt;
-      c.vel.y += (netGravityY + bubbleLiftY - c.vel.y * (3.2 + 2.4 * sliverLift)) * dt;
+      c.vel.y += (netGravityY + bubbleLiftY - c.vel.y * (3.4 + 2.4 * sliverLift)) * dt;
 
       c.pos.addScaledVector(c.vel, dt);
 
-      // Floor collision & bubble-jet micro-rocking torque
+      // Floor collision & grounded viscous seating
       const floorLimitY = BEAKER_INNER_FLOOR_Y + effHalfY * 0.96;
       const onFloor = c.pos.y <= floorLimitY + 0.008;
       if (c.pos.y < floorLimitY) {
         c.pos.y = floorLimitY;
         if (c.vel.y < -0.05) {
-          c.vel.y = -c.vel.y * 0.14;
+          c.vel.y = -c.vel.y * 0.12;
         } else if (c.vel.y < 0) {
           c.vel.y = 0;
         }
-        // Subtle floor friction still permits lively vortex orbiting
-        const floorDrag = Math.exp(-1.5 * dt);
+        // Physical glass-floor friction permits smooth vortex orbiting without sliding jitter
+        const floorDrag = Math.exp(-2.1 * dt);
         c.vel.x *= floorDrag;
         c.vel.z *= floorDrag;
       }
@@ -1242,26 +1266,36 @@ export class BeakerDissolveSim {
         }
       }
 
-      // Uneven bubble-jet torque + vortex spin + gentle floor face-settling when heavy
-      const rockTorqueAmp = 0.65 + 2.2 * sliverLift + 0.18 * swirlMag;
-      c.angVel.x += (pulseA * rockTorqueAmp - c.angVel.x * 3.1) * dt;
-      c.angVel.z += (pulseB * rockTorqueAmp - c.angVel.z * 3.1) * dt;
+      // Dissolution-coupled bubble-release micro-torques (calm when heavy on floor; lively tumble when levitating or stirred)
+      const rockTorqueAmp = (0.10 + 1.45 * sliverLift) * effervescenceFactor + 0.16 * swirlMag;
+      const angDamp = onFloor && c.mass > 0.40 ? 4.8 : 3.2;
+      c.angVel.x += (microReleaseA * rockTorqueAmp - c.angVel.x * angDamp) * dt;
+      c.angVel.z += (microReleaseB * rockTorqueAmp - c.angVel.z * angDamp) * dt;
       const targetSpinY =
         this.swirlAngularVel * (0.65 + 0.45 * sliverLift) +
-        Math.sin(this.simTime * 2.1 + c.seed) * (0.28 + 0.85 * sliverLift);
-      c.angVel.y += ((targetSpinY - c.angVel.y) * 2.8) * dt;
+        Math.sin(this.simTime * 1.6 + c.seed) * (0.06 + 0.62 * sliverLift);
+      c.angVel.y += (targetSpinY - c.angVel.y) * 3.0 * dt;
 
-      // Subtle gravity settling of heavy square cube faces toward flat floor contact
-      if (onFloor && c.mass > 0.45 && swirlMag < 1.8) {
-        // Pull nearest local cube axis gently toward +Y
-        _tmpBodyAxis.set(0, 1, 0).applyQuaternion(c.quat);
-        const ax = Math.abs(_tmpBodyAxis.x);
-        const ay = Math.abs(_tmpBodyAxis.y);
-        const az = Math.abs(_tmpBodyAxis.z);
-        if (ay < 0.995 && ay >= ax && ay >= az) {
-          const signY = _tmpBodyAxis.y >= 0 ? 1 : -1;
-          _tmpAxis.crossVectors(_tmpBodyAxis, _tmpUp).multiplyScalar(signY);
-          c.angVel.addScaledVector(_tmpAxis, 2.2 * c.mass * dt);
+      // Full 6-face gravity seating: align whichever local cube face normal (±X, ±Y, ±Z) is closest to +Y
+      if (onFloor && c.mass > 0.35 && swirlMag < 2.2) {
+        let bestDot = -1;
+        let bestAxisIdx = 1;
+        let bestSign = 1;
+        for (let aIdx = 0; aIdx < 3; aIdx++) {
+          _tmpBodyAxis.set(aIdx === 0 ? 1 : 0, aIdx === 1 ? 1 : 0, aIdx === 2 ? 1 : 0).applyQuaternion(c.quat);
+          const absY = Math.abs(_tmpBodyAxis.y);
+          if (absY > bestDot) {
+            bestDot = absY;
+            bestAxisIdx = aIdx;
+            bestSign = _tmpBodyAxis.y >= 0 ? 1 : -1;
+          }
+        }
+        if (bestDot < 0.999) {
+          _tmpBodyAxis
+            .set(bestAxisIdx === 0 ? bestSign : 0, bestAxisIdx === 1 ? bestSign : 0, bestAxisIdx === 2 ? bestSign : 0)
+            .applyQuaternion(c.quat);
+          _tmpAxis.crossVectors(_tmpBodyAxis, _tmpUp);
+          c.angVel.addScaledVector(_tmpAxis, 4.6 * c.mass * dt);
         }
       }
 
@@ -1337,11 +1371,33 @@ export class BeakerDissolveSim {
   }
 
   // -------------------------------------------------------------------------
-  // Rising Effervescent Silver Micro-Bubble Streams (Nucleated on Eroded Facets)
+  // Rising & Meniscus-Riding Effervescent Silver Micro-Bubble Streams
   // -------------------------------------------------------------------------
+  /**
+   * Allocates a bubble slot preferring dead slots first, and if the pool is full,
+   * only recycling low-altitude rising bubbles so meniscus-riding surface bubbles
+   * (bubbleState === 2) and upper-column bubbles are NEVER starved under multi-cube loads!
+   */
+  private allocBubbleSlot(): number {
+    let fallbackIdx = this.bubbleSpawnCursor;
+    let lowestY = Infinity;
+    for (let probe = 0; probe < 72; probe++) {
+      const idx = (this.bubbleSpawnCursor + probe) % BUBBLE_COUNT;
+      if (this.bubbleAlive[idx] === 0) {
+        this.bubbleSpawnCursor = (idx + 1) % BUBBLE_COUNT;
+        return idx;
+      }
+      if (this.bubbleState[idx] === 1 && this.bubblePosY[idx] < lowestY) {
+        lowestY = this.bubblePosY[idx];
+        fallbackIdx = idx;
+      }
+    }
+    this.bubbleSpawnCursor = (fallbackIdx + 1) % BUBBLE_COUNT;
+    return fallbackIdx;
+  }
+
   private spawnBubbleOnCube(cube: DissolvingCubeState, heightProgress = 0): void {
-    const idx = this.bubbleSpawnCursor;
-    this.bubbleSpawnCursor = (this.bubbleSpawnCursor + 1) % BUBBLE_COUNT;
+    const idx = this.allocBubbleSlot();
 
     // Sample a point on one of the 6 unit cube faces, slightly biased toward pitted edges/corners
     const face = Math.floor(this.nextRand() * 6);
@@ -1384,18 +1440,37 @@ export class BeakerDissolveSim {
     _tmpWorldPt.copy(_tmpLocalPt).applyQuaternion(cube.quat).add(cube.pos);
     _tmpWorldNorm.copy(_tmpLocalNorm).applyQuaternion(cube.quat);
 
-    const r = 0.0042 + Math.pow(this.nextRand(), 1.9) * 0.0115;
+    const r = 0.0022 + Math.pow(this.nextRand(), 2.15) * 0.0058;
     const riseSpan = Math.max(0.05, WATER_REST_Y - _tmpWorldPt.y);
 
+    const startOnMeniscus = heightProgress > 0.82;
     this.bubbleAlive[idx] = 1;
-    this.bubblePosX[idx] = _tmpWorldPt.x + _tmpWorldNorm.x * (r + 0.003);
-    this.bubblePosY[idx] =
-      _tmpWorldPt.y + _tmpWorldNorm.y * (r + 0.003) + heightProgress * riseSpan * 0.88;
-    this.bubblePosZ[idx] = _tmpWorldPt.z + _tmpWorldNorm.z * (r + 0.003);
+    this.bubbleState[idx] = startOnMeniscus ? 2 : 1;
+    this.bubbleSurfTimer[idx] = startOnMeniscus ? 0.35 + this.nextRand() * 0.85 : 0;
 
-    this.bubbleVelX[idx] = _tmpWorldNorm.x * 0.065 + (this.nextRand() - 0.5) * 0.04;
-    this.bubbleVelY[idx] = 0.24 + r * 32.0 + this.nextRand() * 0.14;
-    this.bubbleVelZ[idx] = _tmpWorldNorm.z * 0.065 + (this.nextRand() - 0.5) * 0.04;
+    let bx = _tmpWorldPt.x + _tmpWorldNorm.x * (r + 0.003);
+    let bz = _tmpWorldPt.z + _tmpWorldNorm.z * (r + 0.003);
+    if (startOnMeniscus) {
+      const ang = this.nextRand() * Math.PI * 2.0;
+      const spread = 0.04 + Math.pow(this.nextRand(), 0.72) * (WATER_RADIUS * 0.62);
+      bx = clamp(cube.pos.x + Math.cos(ang) * spread, -WATER_RADIUS * 0.94, WATER_RADIUS * 0.94);
+      bz = clamp(cube.pos.z + Math.sin(ang) * spread, -WATER_RADIUS * 0.94, WATER_RADIUS * 0.94);
+    }
+    const rH = Math.hypot(bx, bz);
+    if (rH > WATER_RADIUS - 0.014) {
+      bx = (bx / rH) * (WATER_RADIUS - 0.014);
+      bz = (bz / rH) * (WATER_RADIUS - 0.014);
+    }
+
+    this.bubblePosX[idx] = bx;
+    this.bubblePosY[idx] = startOnMeniscus
+      ? WATER_REST_Y + this.sampleMeniscusOffsetY(bx, bz) - r * 0.32
+      : _tmpWorldPt.y + _tmpWorldNorm.y * (r + 0.003) + heightProgress * riseSpan * 0.94;
+    this.bubblePosZ[idx] = bz;
+
+    this.bubbleVelX[idx] = _tmpWorldNorm.x * 0.052 + (this.nextRand() - 0.5) * 0.036;
+    this.bubbleVelY[idx] = startOnMeniscus ? 0 : 0.24 + r * 36.0 + this.nextRand() * 0.14;
+    this.bubbleVelZ[idx] = _tmpWorldNorm.z * 0.052 + (this.nextRand() - 0.5) * 0.036;
     this.bubbleRadius[idx] = r;
     this.bubblePhase[idx] = this.nextRand() * Math.PI * 2.0;
     this.bubbleCubeSlot[idx] = cube.slotIndex;
@@ -1403,19 +1478,20 @@ export class BeakerDissolveSim {
 
   private spawnSplashBubbles(cube: DissolvingCubeState, count: number): void {
     for (let k = 0; k < count; k++) {
-      const idx = this.bubbleSpawnCursor;
-      this.bubbleSpawnCursor = (this.bubbleSpawnCursor + 1) % BUBBLE_COUNT;
+      const idx = this.allocBubbleSlot();
       const ang = this.nextRand() * Math.PI * 2.0;
-      const dist = 0.04 + this.nextRand() * 0.20;
-      const r = 0.0055 + Math.pow(this.nextRand(), 1.6) * 0.013;
+      const dist = 0.04 + this.nextRand() * 0.18;
+      const r = 0.0030 + Math.pow(this.nextRand(), 1.8) * 0.0068;
 
       this.bubbleAlive[idx] = 1;
+      this.bubbleState[idx] = 1;
+      this.bubbleSurfTimer[idx] = 0;
       this.bubblePosX[idx] = clamp(cube.pos.x + Math.cos(ang) * dist, -WATER_RADIUS * 0.9, WATER_RADIUS * 0.9);
-      this.bubblePosY[idx] = WATER_REST_Y - 0.04 - this.nextRand() * 0.28;
+      this.bubblePosY[idx] = WATER_REST_Y - 0.03 - this.nextRand() * 0.24;
       this.bubblePosZ[idx] = clamp(cube.pos.z + Math.sin(ang) * dist, -WATER_RADIUS * 0.9, WATER_RADIUS * 0.9);
-      this.bubbleVelX[idx] = Math.cos(ang) * (0.14 + this.nextRand() * 0.18);
-      this.bubbleVelY[idx] = -0.22 - this.nextRand() * 0.25;
-      this.bubbleVelZ[idx] = Math.sin(ang) * (0.14 + this.nextRand() * 0.18);
+      this.bubbleVelX[idx] = Math.cos(ang) * (0.14 + this.nextRand() * 0.16);
+      this.bubbleVelY[idx] = -0.22 - this.nextRand() * 0.22;
+      this.bubbleVelZ[idx] = Math.sin(ang) * (0.14 + this.nextRand() * 0.16);
       this.bubbleRadius[idx] = r;
       this.bubblePhase[idx] = this.nextRand() * Math.PI * 2.0;
       this.bubbleCubeSlot[idx] = cube.slotIndex;
@@ -1423,32 +1499,35 @@ export class BeakerDissolveSim {
   }
 
   private seedInitialBubbleColumn(cube: DissolvingCubeState, count: number): void {
+    let surfCount = 0;
     for (let k = 0; k < count; k++) {
       const hFrac = this.nextRand();
       this.spawnBubbleOnCube(cube, hFrac);
+      if (hFrac > 0.82) surfCount++;
     }
     this.activeBubbleCount = count;
+    this.surfaceBubbleCount = surfCount;
   }
 
   private stepBubbles(dt: number): void {
     // Emit fresh micro-bubbles directly from active submerged dissolving crystals
-    let totalEmitRate = 0;
+    // Smoothly bounded total emit rate (<= 460/s) ensures multi-cube drops never starve the top meniscus crown!
+    let rawEmitRate = 0;
     for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
       const c = this.cubes[i];
       if (!c.active || !c.submerged || c.mass <= 0) continue;
-      // Rich continuous effervescent streams (~240..420 bubbles/sec per dissolving cube!)
-      const cubeRate = (260.0 + 180.0 * Math.pow(c.mass, 0.45)) * (1.0 + 0.12 * Math.abs(this.swirlAngularVel));
-      totalEmitRate += cubeRate;
+      const cubeRate = (220.0 + 140.0 * Math.pow(c.mass, 0.45)) * (1.0 + 0.12 * Math.abs(this.swirlAngularVel));
+      rawEmitRate += cubeRate;
     }
+    const totalEmitRate = Math.min(460.0, rawEmitRate);
 
     this.bubbleEmitAccum += totalEmitRate * dt;
-    const toSpawn = Math.min(48, Math.floor(this.bubbleEmitAccum));
+    const toSpawn = Math.min(52, Math.floor(this.bubbleEmitAccum));
     this.bubbleEmitAccum -= toSpawn;
 
     if (toSpawn > 0) {
       let spawned = 0;
       for (let pass = 0; pass < MAX_ACTIVE_CUBES && spawned < toSpawn; pass++) {
-        // Round-robin distribute across active submerged cubes
         for (let i = 0; i < MAX_ACTIVE_CUBES && spawned < toSpawn; i++) {
           const c = this.cubes[i];
           if (!c.active || !c.submerged || c.mass <= 0) continue;
@@ -1461,13 +1540,16 @@ export class BeakerDissolveSim {
       }
     }
 
-    // Advect all live bubbles: buoyant Stokes rise + helical micro-wobble + vortex spiral + meniscus pop
+    // Advect live bubbles: rising Stokes column -> meniscus-riding effervescent crown & capillary rim raft -> micro-pop ripples
     const fluidVel = { vx: 0, vz: 0 };
-    const maxR = WATER_RADIUS - 0.018;
+    const maxRiseR = WATER_RADIUS - 0.018;
+    const maxSurfR = WATER_RADIUS - 0.013;
     const floorY = BEAKER_INNER_FLOOR_Y + 0.014;
     const t = this.simTime;
     const omegaAbs = Math.abs(this.swirlAngularVel);
     let aliveCount = 0;
+    let surfCount = 0;
+    this.popRippleBudget = 5;
 
     for (let i = 0; i < BUBBLE_COUNT; i++) {
       if (this.bubbleAlive[i] === 0) continue;
@@ -1477,18 +1559,96 @@ export class BeakerDissolveSim {
       let z = this.bubblePosZ[i];
       const rad = this.bubbleRadius[i];
       const ph = this.bubblePhase[i];
+      const state = this.bubbleState[i];
 
       this.evalFluidVelocityXZ(x, z, fluidVel);
 
-      // Rising buoyant terminal velocity scales with bubble radius
-      const targetVy = 0.34 + rad * 36.0;
+      if (state === 2) {
+        // Meniscus-riding effervescent surface bubble:
+        // spreads radially away from plume upwelling, clusters along capillary glass rim (Cheerios effect), then pops!
+        const remTime = this.bubbleSurfTimer[i] - dt;
+        if (remTime <= 0) {
+          this.bubbleAlive[i] = 0;
+          this.bubbleState[i] = 0;
+          if (this.popRippleBudget > 0 && rad > 0.0036) {
+            this.popRippleBudget--;
+            this.injectSplash(x, z, 0.0032 + rad * 0.22, 0.088);
+          }
+          continue;
+        }
+        this.bubbleSurfTimer[i] = remTime;
+
+        // Outward fountain spread from parent cube's rising plume axis
+        const slotIdx = this.bubbleCubeSlot[i];
+        let fountainX = 0;
+        let fountainZ = 0;
+        if (slotIdx >= 0 && slotIdx < MAX_ACTIVE_CUBES && this.cubes[slotIdx].active) {
+          const dxC = x - this.cubes[slotIdx].pos.x;
+          const dzC = z - this.cubes[slotIdx].pos.z;
+          const dC = Math.hypot(dxC, dzC);
+          if (dC > 0.006 && dC < 0.36) {
+            const spreadSpeed = 0.24 * Math.exp(-dC * 6.5);
+            fountainX = (dxC / dC) * spreadSpeed;
+            fountainZ = (dzC / dC) * spreadSpeed;
+          } else if (dC <= 0.006) {
+            fountainX = Math.cos(ph) * 0.14;
+            fountainZ = Math.sin(ph) * 0.14;
+          }
+        }
+
+        // Cheerios-effect capillary attraction toward the wetting glass meniscus rim
+        const rHoriz = Math.hypot(x, z);
+        let rimPullX = 0;
+        let rimPullZ = 0;
+        if (rHoriz > WATER_RADIUS * 0.46) {
+          const pull = 0.085 * smoothstepCpu(WATER_RADIUS * 0.46, WATER_RADIUS * 0.94, rHoriz);
+          rimPullX = (x / rHoriz) * pull;
+          rimPullZ = (z / rHoriz) * pull;
+        }
+
+        const surfRelax = 1.0 - Math.exp(-6.5 * dt);
+        this.bubbleVelX[i] += (fluidVel.vx * 0.85 + fountainX + rimPullX - this.bubbleVelX[i]) * surfRelax;
+        this.bubbleVelZ[i] += (fluidVel.vz * 0.85 + fountainZ + rimPullZ - this.bubbleVelZ[i]) * surfRelax;
+        this.bubbleVelY[i] = 0;
+
+        x += this.bubbleVelX[i] * dt;
+        z += this.bubbleVelZ[i] * dt;
+
+        const rNew = Math.hypot(x, z);
+        if (rNew > maxSurfR && rNew > 1e-5) {
+          const sc = maxSurfR / rNew;
+          x *= sc;
+          z *= sc;
+          // Slide cleanly along inner glass meniscus collar
+          const nx = x / maxSurfR;
+          const nz = z / maxSurfR;
+          const vRad = this.bubbleVelX[i] * nx + this.bubbleVelZ[i] * nz;
+          if (vRad > 0) {
+            this.bubbleVelX[i] -= vRad * nx;
+            this.bubbleVelZ[i] -= vRad * nz;
+          }
+        }
+
+        // Lock flush into the curved live capillary meniscus surface!
+        y = WATER_REST_Y + this.sampleMeniscusOffsetY(x, z) - rad * 0.32;
+
+        this.bubblePosX[i] = x;
+        this.bubblePosY[i] = y;
+        this.bubblePosZ[i] = z;
+        aliveCount++;
+        surfCount++;
+        continue;
+      }
+
+      // Rising buoyant terminal velocity scales with bubble radius (reaches meniscus in ~2.0s)
+      const targetVy = 0.42 + rad * 48.0;
       // Organic helical wobble (irrational frequencies, zero star harmonics)
       const wobbleFreq = 6.2 + (i % 7) * 0.53;
-      const wobbleAmp = 0.055 + rad * 4.5;
+      const wobbleAmp = 0.044 + rad * 4.2;
       const wobX = Math.sin(t * wobbleFreq + ph) * wobbleAmp;
       const wobZ = Math.cos(t * wobbleFreq * 0.87 + ph * 1.31) * wobbleAmp;
 
-      // Swirling bubbles get drawn gently inward toward the glittering central vortex funnel!
+      // Swirling bubbles get drawn gently inward toward the glittering central vortex funnel
       let vortexInX = 0;
       let vortexInZ = 0;
       if (omegaAbs > 0.35) {
@@ -1512,20 +1672,33 @@ export class BeakerDissolveSim {
       if (y < floorY) y = floorY;
 
       const rNew = Math.hypot(x, z);
-      if (rNew > maxR && rNew > 1e-5) {
-        const scale = maxR / rNew;
+      if (rNew > maxRiseR && rNew > 1e-5) {
+        const scale = maxRiseR / rNew;
         x *= scale;
         z *= scale;
       }
 
-      // Pop cleanly right at the deformable water meniscus, spawning subtle capillary pop ripples!
-      const surfY = WATER_REST_Y + this.sampleMeniscusOffsetY(x, z) - 0.008;
+      // Arrive cleanly at the deformable water meniscus: ~72% linger as sparkling surface bubbles, ~28% burst immediately!
+      const surfY = WATER_REST_Y + this.sampleMeniscusOffsetY(x, z) - rad * 0.35;
       if (y >= surfY) {
-        this.bubbleAlive[i] = 0;
-        if (this.popRippleBudget > 0 && rad > 0.0075) {
+        if (this.popRippleBudget > 0 && rad > 0.0042) {
           this.popRippleBudget--;
-          this.injectSplash(x, z, 0.0042 + rad * 0.16, 0.095);
+          this.injectSplash(x, z, 0.0036 + rad * 0.20, 0.090);
         }
+        const lingerProb = 0.78 - clamp((rad - 0.003) * 35.0, 0.0, 0.30);
+        if (this.nextRand() < lingerProb) {
+          this.bubbleState[i] = 2;
+          this.bubbleSurfTimer[i] = 0.38 + this.nextRand() * 0.88;
+          this.bubblePosX[i] = x;
+          this.bubblePosY[i] = WATER_REST_Y + this.sampleMeniscusOffsetY(x, z) - rad * 0.32;
+          this.bubblePosZ[i] = z;
+          this.bubbleVelY[i] = 0;
+          aliveCount++;
+          surfCount++;
+          continue;
+        }
+        this.bubbleAlive[i] = 0;
+        this.bubbleState[i] = 0;
         continue;
       }
 
@@ -1536,6 +1709,7 @@ export class BeakerDissolveSim {
     }
 
     this.activeBubbleCount = aliveCount;
+    this.surfaceBubbleCount = surfCount;
   }
 
   // -------------------------------------------------------------------------
@@ -1552,8 +1726,7 @@ export class BeakerDissolveSim {
     rMin: number,
     rMax: number
   ): void {
-    const idx = this.bubbleSpawnCursor;
-    this.bubbleSpawnCursor = (this.bubbleSpawnCursor + 1) % BUBBLE_COUNT;
+    const idx = this.allocBubbleSlot();
     const r = rMin + Math.pow(this.nextRand(), 1.35) * (rMax - rMin);
 
     let bx = wx + nx * (r + 0.0025);
@@ -1567,6 +1740,8 @@ export class BeakerDissolveSim {
     }
 
     this.bubbleAlive[idx] = 1;
+    this.bubbleState[idx] = 1;
+    this.bubbleSurfTimer[idx] = 0;
     this.bubblePosX[idx] = bx;
     this.bubblePosY[idx] = by;
     this.bubblePosZ[idx] = bz;
@@ -1596,9 +1771,9 @@ export class BeakerDissolveSim {
     _tmpWorldPt.copy(_tmpLocalPt).applyQuaternion(cube.quat).add(cube.pos);
     _tmpWorldNorm.copy(_tmpLocalNorm).applyQuaternion(cube.quat);
 
-    // Chunky faceted mineral grains (larger early-mid dissolution, finer salt crystals near end)
-    const massScale = 0.55 + 0.45 * Math.pow(Math.max(0.02, cube.mass), 0.4);
-    const initScale = (0.0068 + Math.pow(this.nextRand(), 1.55) * 0.0175) * massScale * scaleMult;
+    // Fine laboratory-scale faceted mineral grains proportional to 15.5 mm cube
+    const massScale = 0.58 + 0.42 * Math.pow(Math.max(0.02, cube.mass), 0.4);
+    const initScale = (0.0054 + Math.pow(this.nextRand(), 1.55) * 0.0112) * massScale * scaleMult;
     const maxLife = (2.1 + this.nextRand() * 2.9) * (0.75 + 0.25 * scaleMult);
     const life = clamp(1.0 - preAgeFrac, 0.12, 1.0);
 
@@ -1728,8 +1903,8 @@ export class BeakerDissolveSim {
           _tmpWorldNorm.y,
           _tmpWorldNorm.z,
           cube.slotIndex,
-          0.0036,
-          0.0074
+          0.0024,
+          0.0054
         );
         this.crumbNucleatedBubbleCount++;
       }
@@ -2132,6 +2307,7 @@ export class BeakerDissolveSim {
       totalDissolvedCount: this.totalDissolvedCount,
       meanCubeMass: activeCubeCount > 0 ? Number((solidSum / activeCubeCount).toFixed(4)) : 0,
       activeBubbles: this.activeBubbleCount,
+      surfaceBubbles: this.surfaceBubbleCount,
       activeCrumbs: this.activeCrumbCount,
       swirlAngularVel: Number(this.swirlAngularVel.toFixed(4)),
       bathConcentration: Number(this.bathSoluteMass.toFixed(4)),

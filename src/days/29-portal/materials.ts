@@ -29,6 +29,7 @@ import {
   uniform,
   vec2,
   vec3,
+  vec4,
 } from 'three/tsl';
 import { MINERAL_PALETTE } from '../../core/palette';
 import { mineralToothFbm } from '../../core/tslMaterials';
@@ -54,10 +55,10 @@ export interface StudioEnvironmentHandle {
 }
 
 export interface PortalMaterials extends PortalMaterialsContract {
-  matteBasalt: THREE.MeshStandardNodeMaterial;
-  basaltAccent: THREE.MeshStandardNodeMaterial;
-  satinBrass: THREE.MeshStandardNodeMaterial;
-  darkBrassFastener: THREE.MeshStandardNodeMaterial;
+  matteBasalt: THREE.MeshPhysicalNodeMaterial;
+  basaltAccent: THREE.MeshPhysicalNodeMaterial;
+  satinBrass: THREE.MeshPhysicalNodeMaterial;
+  darkBrassFastener: THREE.MeshPhysicalNodeMaterial;
   portalMaterials: Record<PortalFaceId, THREE.MeshBasicNodeMaterial>;
   uCamLocal: { value: THREE.Vector3 };
   uTime: { value: number };
@@ -69,7 +70,7 @@ export interface PortalMaterials extends PortalMaterialsContract {
 
 /**
  * Generates a radial-feathered softbox luminance map so PMREM specular reflections roll
- * cleanly across chamfered basalt ashlar blocks, brass arch casings, and compass inlays.
+ * cleanly across mirror-honed obsidian-gabbro blocks, burnished arch casings, and compass inlays.
  */
 function createFeatheredSoftboxTexture(r: number, g: number, b: number): THREE.DataTexture {
   const size = 64;
@@ -97,15 +98,15 @@ function createFeatheredSoftboxTexture(r: number, g: number, b: number): THREE.D
 }
 
 /**
- * Builds a studio softbox PMREM environment cubemap tuned for honed volcanic basalt
- * and brushed satin brass against the canonical #212529 Chalky Slate gallery space.
+ * Builds a high-contrast studio softbox PMREM environment cubemap calibrated for
+ * mirror-honed obsidian-gabbro stonework and burnished bronze/gold patina against #212529 Chalky Slate.
  */
 export function createPortalStudioEnvironment(
   renderer: THREE.WebGPURenderer
 ): StudioEnvironmentHandle {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x0c1015);
+  envScene.background = new THREE.Color(0x0b0f14);
 
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -132,21 +133,24 @@ export function createPortalStudioEnvironment(
     disposables.push(geo, tex, mat);
   };
 
-  // Overhead-left warm calcite key softbox
-  addSoftbox(11.5, 9.0, [-4.8, 5.8, 4.4], 1.0, 0.96, 0.89, 1.92);
-  // Right tall architectural studio scrim (highlights vertical brass arch bezels & corner piers)
-  addSoftbox(8.5, 11.5, [6.2, 2.4, 3.2], 0.99, 0.95, 0.9, 1.78);
-  // Rear-top cool mineral rim softbox (separates dark honed basalt cleanly off #212529)
-  addSoftbox(13.0, 5.6, [-1.2, 5.4, -5.8], 0.9, 0.95, 1.0, 1.64);
-  // Overhead diffused zenith scrim (catches top brass compass-rose inlay)
-  addSoftbox(9.5, 9.5, [0.4, 7.2, 0.4], 0.97, 0.95, 0.91, 1.15);
-  // Opposite cool-slate flank fill (ensures South & West brass brackets gleam across 360° orbits)
-  addSoftbox(9.0, 7.5, [-5.6, 1.4, -4.8], 0.86, 0.93, 0.99, 1.28);
-  addSoftbox(8.5, 7.0, [5.0, 1.2, -5.4], 0.95, 0.92, 0.88, 1.22);
+  // Overhead-left warm calcite key softbox (sweeps crisp studio reflection across polished obsidian & brass)
+  addSoftbox(10.5, 8.2, [-4.6, 5.8, 4.4], 1.0, 0.96, 0.9, 2.28);
+  // Right tall architectural strip scrim (carves razor-bright specular edge along vertical brass arch bezels & chamfers)
+  addSoftbox(6.4, 12.2, [6.2, 2.3, 3.3], 0.99, 0.95, 0.9, 2.15);
+  // Rear-top cool mineral rim softbox (separates mirror-honed dark obsidian cleanly off #212529)
+  addSoftbox(12.5, 4.8, [-1.2, 5.4, -5.8], 0.89, 0.95, 1.0, 1.92);
+  // Overhead diffused zenith skylight scrim (catches top brass compass-rose inlay & beveled stone cap)
+  addSoftbox(8.8, 8.8, [0.4, 7.2, 0.4], 0.98, 0.96, 0.92, 1.38);
+  // Opposite cool-slate & warm-stone flank strips (ensures South & West obsidian faces & brackets gleam across 360° orbits)
+  addSoftbox(7.8, 8.6, [-5.8, 1.6, -4.6], 0.86, 0.93, 1.0, 1.56);
+  addSoftbox(7.6, 8.2, [5.2, 1.5, -5.2], 0.97, 0.93, 0.88, 1.48);
+  // Secondary oblique kicker strip for corner-bracket clearcoat glints
+  addSoftbox(4.2, 10.0, [-6.4, 3.6, 1.8], 0.98, 0.94, 0.87, 1.42);
   // Subtle warm gallery bounce from below (illuminates underside compass plate & plinth bevels)
-  addSoftbox(12.0, 12.0, [0.0, -6.4, 0.0], 0.96, 0.92, 0.86, 0.45);
+  addSoftbox(12.0, 12.0, [0.0, -6.4, 0.0], 0.96, 0.92, 0.86, 0.52);
 
-  const renderTarget = pmrem.fromScene(envScene, 0.068);
+  // Tighter sigma (0.044) gives museum-grade polished stone clearcoat reflections while staying smooth
+  const renderTarget = pmrem.fromScene(envScene, 0.044);
   for (const item of disposables) item.dispose();
   pmrem.dispose();
 
@@ -160,7 +164,7 @@ export function createPortalStudioEnvironment(
 
 /**
  * Scale-normalized 4-tap tetrahedral 3D FBM micro-normal perturbation in object space.
- * Produces crisp honed volcanic stone grain or fine brushed brass micro-relief without macro waviness.
+ * Produces crisp honed stone grain or fine brushed bronze micro-relief without macro waviness.
  */
 const perturbNormal3DFbm = Fn(
   ([baseNorm_in, pos_in, scale_in, strength_in]: [TslNode, TslNode, TslNode, TslNode]) => {
@@ -186,7 +190,7 @@ const perturbNormal3DFbm = Fn(
 );
 
 /**
- * Subtle physically grounded portal-world bounce light kissing the recessed stone jambs
+ * Physically grounded portal-world bounce light kissing the recessed stone jambs
  * and inner satin-brass window bore walls (`d_face` between aperture plane and outer facade).
  * Visually unites the physical cube frame with each portal's distinct atmosphere.
  */
@@ -198,23 +202,23 @@ const computeRecessedPortalSpill = Fn(([p_in, n_in, uTime_in, gain_in]: [TslNode
   const cNorthBounce = mix(
     vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear),
     vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear),
-    float(0.22)
+    float(0.18)
   );
   const cEastBounce = mix(
     vec3(...MINERAL_PALETTE.lapisUltramarine.rInfLinear),
-    vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear),
-    float(0.38)
+    vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear),
+    float(0.28)
   );
   const flameFlicker = float(1.0).add(sin(t.mul(6.4)).mul(0.06)).add(cos(t.mul(11.3)).mul(0.035));
   const cSouthBounce = mix(
     vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear),
-    vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear),
-    float(0.25)
+    vec3(...MINERAL_PALETTE.verdigrisMalachite.rInfLinear),
+    float(0.22)
   ).mul(flameFlicker);
   const cWestBounce = mix(
     vec3(...MINERAL_PALETTE.burntSienna.rInfLinear),
     vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear),
-    float(0.42)
+    float(0.46)
   );
 
   // Compute per-face recessed aperture proximity (strictly inside each face's window reveal)
@@ -226,7 +230,6 @@ const computeRecessedPortalSpill = Fn(([p_in, n_in, uTime_in, gain_in]: [TslNode
     const inVert = smoothstep(float(ARCH_SILL_Y - 0.045), float(ARCH_SILL_Y + 0.015), vCoord).mul(
       float(1.0).sub(smoothstep(float(ARCH_SPRING_Y + ARCH_RADIUS - 0.02), float(ARCH_SPRING_Y + ARCH_RADIUS + 0.06), vCoord))
     );
-    // Favor inward-facing bore/jamb surfaces & upper sill faces (not outer facade facing outward!)
     const notOuterFacade = float(1.0).sub(smoothstep(float(0.65), float(0.95), dot(n, faceNorm)));
     return inDepth.mul(inWidth).mul(inVert).mul(notOuterFacade);
   };
@@ -237,10 +240,10 @@ const computeRecessedPortalSpill = Fn(([p_in, n_in, uTime_in, gain_in]: [TslNode
   const wWest = evalFaceWeight(p.x.negate(), p.z, p.y, vec3(-1, 0, 0));
 
   return cNorthBounce
-    .mul(wNorth.mul(0.85))
-    .add(cEastBounce.mul(wEast.mul(1.05)))
-    .add(cSouthBounce.mul(wSouth.mul(1.25)))
-    .add(cWestBounce.mul(wWest.mul(1.05)))
+    .mul(wNorth.mul(0.88))
+    .add(cEastBounce.mul(wEast.mul(1.08)))
+    .add(cSouthBounce.mul(wSouth.mul(1.32)))
+    .add(cWestBounce.mul(wWest.mul(1.08)))
     .mul(float(gain_in));
 });
 
@@ -273,7 +276,7 @@ const safeAtan2 = Fn(([y_in, x_in]: [TslNode, TslNode]) => {
  * WGSL-safe descending smoothstep: returns 1 when x <= lo, 0 when x >= hi.
  * Strictly enforces lo < hi because WGSL smoothstep(low, high, x) rejects low >= high.
  */
-function invSmoothstep(lo: number, hi: number, x: TslNode): TslNode {
+function invSmoothstep(lo: number, hi: number, x: TslNode) {
   return float(1.0).sub(smoothstep(float(lo), float(hi), x));
 }
 
@@ -330,7 +333,7 @@ function buildPortalLocalRayNodes(faceId: PortalFaceId, uCamLocal: TslNode) {
 }
 
 /**
- * Lightweight 3-tap finite-difference bump normal in portal-local space (used once at raymarch hit point).
+ * Lightweight 4-tap tetrahedral bump normal in portal-local space (used once at raymarch hit point).
  */
 const applyPortalMicroNormal = Fn(
   ([n_in, p_in, scale_in, strength_in]: [TslNode, TslNode, TslNode, TslNode]) => {
@@ -356,14 +359,19 @@ const applyPortalMicroNormal = Fn(
 );
 
 // ---------------------------------------------------------------------------
-// World 0 — North (`+Z`): Sunlit Mediterranean Travertine Colonnade
+// World 0 — North (`+Z`): Polished Veined White Marble & Chisel-Sculpted Bleached Sandstone Colonnade
 // ---------------------------------------------------------------------------
 
-const northColonnadeSdf = Fn(([p_in]: [TslNode]) => {
+/**
+ * Exact 1:1 mirror of `evalNorthColonnadeSdfCpu`.
+ * Returns `vec4(dTotal, dPolishedMarble, dSculptedSandstone, dFloor)` for crisp material separation.
+ */
+const northColonnadeParts = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
   const dFloor = p.y.add(1.76);
   const dThresholdStep = sdBox3Tsl(vec3(p.x, p.y.add(1.77), p.z.sub(0.26)), vec3(1.52, 0.024, 0.17)).sub(0.006);
 
+  // Repeating 16-flute polished white marble columns along x = ±1.76, every 2.70 m along +z
   const colSpacing = float(2.7);
   const colIdx = floor(p.z.sub(1.85).div(colSpacing).add(0.5));
   const colZ = clamp(colIdx.mul(colSpacing).add(1.85), float(1.85), float(20.75));
@@ -371,77 +379,98 @@ const northColonnadeSdf = Fn(([p_in]: [TslNode]) => {
   const lz = p.z.sub(colZ);
 
   const phi = safeAtan2(lz, lx);
-  // 10 crisp concave classical Doric flutes synchronized 1:1 with evalNorthColonnadeSdfCpu
-  const flute = abs(sin(phi.mul(5.0))).mul(0.018);
+  // 16 crisp concave classical flutes with sharp stone arrises
+  const flute = abs(sin(phi.mul(8.0))).mul(0.0135);
   const rad = length(vec2(lx, lz));
   const shaftT = clamp(p.y.sub(0.04).div(1.54), float(-1.0), float(1.0));
   const shaftR = float(0.278).sub(shaftT.mul(0.5).add(0.5).mul(0.024)).sub(flute);
-  const dShaftCyl = max(rad.sub(shaftR).mul(0.92), abs(p.y.sub(0.04)).sub(1.52));
+  const dShaftCyl = max(rad.sub(shaftR).mul(0.88), abs(p.y.sub(0.04)).sub(1.52));
 
-  // Attic base + Doric/Tuscan capital moldings
-  const dPlinth = sdBox3Tsl(vec3(lx, p.y.add(1.62), lz), vec3(0.37, 0.14, 0.37)).sub(0.012);
-  const dBaseTorus = length(vec2(rad.sub(0.315), p.y.add(1.43))).sub(0.055);
-  const dNeckRing = length(vec2(rad.sub(0.275), p.y.sub(1.51))).sub(0.032);
-  const dEchinus = length(vec2(rad.sub(0.325), p.y.sub(1.60))).sub(0.068);
-  const dAbacus = sdBox3Tsl(vec3(lx, p.y.sub(1.72), lz), vec3(0.40, 0.085, 0.40)).sub(0.012);
+  // Refined Attic column base (square plinth + lower torus + scotia waist + upper torus)
+  const dPlinth = sdBox3Tsl(vec3(lx, p.y.add(1.62), lz), vec3(0.375, 0.14, 0.375)).sub(0.01);
+  const dBaseTorusLow = length(vec2(rad.sub(0.326), p.y.add(1.445))).sub(0.048);
+  const dBaseTorusHigh = length(vec2(rad.sub(0.296), p.y.add(1.355))).sub(0.036);
+
+  // Classical chiseled Doric/Ionic capital (astragal necking + flared echinus + stepped abacus)
+  const dNeckRing = length(vec2(rad.sub(0.274), p.y.sub(1.505))).sub(0.030);
+  const dEchinus = length(vec2(rad.sub(0.328), p.y.sub(1.595))).sub(0.068);
+  const dAbacus = sdBox3Tsl(vec3(lx, p.y.sub(1.715), lz), vec3(0.405, 0.082, 0.405)).sub(0.01);
   const dColumn = min(
     dShaftCyl,
-    min(dPlinth, min(dBaseTorus, min(dNeckRing, min(dEchinus, dAbacus))))
+    min(
+      dPlinth,
+      min(dBaseTorusLow, min(dBaseTorusHigh, min(dNeckRing, min(dEchinus, dAbacus))))
+    )
   );
 
-  // Semicircular side colonnade arcade arches spanning between columns
+  // Side colonnade arcade spandrels with profiled carved archivolt moldings & proud keystones
   const bayIdx = floor(p.z.sub(3.2).div(colSpacing).add(0.5));
   const bayZ = clamp(bayIdx.mul(colSpacing).add(3.2), float(3.2), float(19.4));
   const bLz = p.z.sub(bayZ);
   const dArcadeWall = sdBox3Tsl(vec3(abs(p.x).sub(1.76), p.y.sub(2.12), p.z.sub(11.4)), vec3(0.30, 0.44, 11.4));
-  const dArcadeCut = length(vec2(bLz, max(float(0.0), p.y.sub(1.48)))).sub(0.96);
-  const dSideArcade = max(dArcadeWall, dArcadeCut.negate());
+  const archBayR = length(vec2(bLz, max(float(0.0), p.y.sub(1.48))));
+  const dArcadeCut = archBayR.sub(0.96);
+  const dSideArcadeBase = max(dArcadeWall, dArcadeCut.negate());
+  const dArchivoltRim = max(
+    abs(abs(p.x).sub(1.76)).sub(0.34),
+    max(abs(archBayR.sub(0.99)).sub(0.055), float(1.46).sub(p.y))
+  ).sub(0.008);
+  const dArcadeKeystone = sdBox3Tsl(vec3(abs(p.x).sub(1.76), p.y.sub(2.45), bLz), vec3(0.36, 0.135, 0.12)).sub(0.009);
 
-  // Molded cornice ledge & transverse coffered beams
-  const dCornice = sdBox3Tsl(vec3(abs(p.x).sub(1.76), p.y.sub(2.58), p.z.sub(11.4)), vec3(0.42, 0.08, 11.55)).sub(0.01);
+  // Molded cornice ledge & transverse coffered overhead stone beams with stepped coffer trim
+  const dCornice = sdBox3Tsl(vec3(abs(p.x).sub(1.76), p.y.sub(2.58), p.z.sub(11.4)), vec3(0.43, 0.082, 11.55)).sub(0.01);
   const dCrossBeam = sdBox3Tsl(vec3(p.x, p.y.sub(2.34), lz), vec3(1.88, 0.22, 0.24)).sub(0.01);
+  const dCofferLip = sdBox3Tsl(vec3(p.x, p.y.sub(2.49), lz), vec3(1.84, 0.055, 0.31)).sub(0.008);
 
   // Left classical gallery wall with recessed vertical wall niches aligned with bays
   const dLeftWallRaw = p.x.add(4.35);
   const dNicheCut = sdBox3Tsl(vec3(p.x.add(4.35), p.y.sub(0.05), bLz), vec3(0.38, 1.25, 0.72));
   const dLeftWall = max(dLeftWallRaw, dNicheCut.negate());
 
-  // Low sunlit right stone parapet opening outward to bright Mediterranean sky
-  const dRightParapet = sdBox3Tsl(vec3(p.x.sub(2.95), p.y.add(1.28), p.z.sub(11.4)), vec3(0.16, 0.48, 11.2)).sub(0.012);
+  // Low sunlit right stone parapet with molded marble coping rail opening to bright Mediterranean sky
+  const dRightParapetBody = sdBox3Tsl(vec3(p.x.sub(2.95), p.y.add(1.28), p.z.sub(11.4)), vec3(0.16, 0.48, 11.2)).sub(0.012);
+  const dRightParapetCap = sdBox3Tsl(vec3(p.x.sub(2.95), p.y.add(0.78), p.z.sub(11.4)), vec3(0.22, 0.055, 11.24)).sub(0.01);
 
-  // Monumental triumphal arch terminus at z = 22.8
+  // Monumental triumphal arch terminus at z = 22.8 with profiled archivolt
   const dBackSlab = sdBox3Tsl(vec3(p.x, p.y.sub(0.48), p.z.sub(22.8)), vec3(4.3, 3.05, 0.50));
-  const dArchHole = length(vec2(p.x, max(float(0.0), p.y.sub(0.26)))).sub(1.38);
-  const dBackArch = max(dBackSlab, dArchHole.negate());
+  const backArchR = length(vec2(p.x, max(float(0.0), p.y.sub(0.26))));
+  const dArchHole = backArchR.sub(1.38);
+  const dBackArchBase = max(dBackSlab, dArchHole.negate());
+  const dBackArchivolt = max(
+    abs(p.z.sub(22.34)).sub(0.14),
+    max(abs(backArchR.sub(1.44)).sub(0.09), float(0.24).sub(p.y))
+  ).sub(0.01);
 
-  // Inviting sunlit terrace steps & freestanding classical rotunda pavilion framed by sky through the triumphal arch
+  // Inviting sunlit terrace steps & freestanding classical rotunda pavilion visible THROUGH the triumphal arch
   const dTerraceStep1 = sdBox3Tsl(vec3(p.x, p.y.add(1.56), p.z.sub(26.2)), vec3(5.5, 0.20, 2.2));
   const dTerraceStep2 = sdBox3Tsl(vec3(p.x, p.y.add(1.32), p.z.sub(28.4)), vec3(5.5, 0.20, 2.0));
   const dRotundaDome = length(vec3(p.x, p.y.sub(0.68), p.z.sub(30.2))).sub(1.05);
   const dRotundaDrum = max(length(vec2(p.x, p.z.sub(30.2))).sub(0.96), abs(p.y.add(0.16)).sub(0.88));
   const dVista = min(dTerraceStep1, min(dTerraceStep2, min(dRotundaDome, dRotundaDrum)));
 
-  return min(
-    dFloor,
+  const dMarble = min(dColumn, min(dThresholdStep, min(dRightParapetCap, min(dArchivoltRim, dBackArchivolt))));
+  const dSandstone = min(
+    dSideArcadeBase,
     min(
-      dThresholdStep,
+      dArcadeKeystone,
       min(
-        dColumn,
-        min(
-          dSideArcade,
-          min(
-            dCornice,
-            min(dCrossBeam, min(dLeftWall, min(dRightParapet, min(dBackArch, dVista))))
-          )
-        )
+        dCornice,
+        min(dCrossBeam, min(dCofferLip, min(dLeftWall, min(dRightParapetBody, min(dBackArchBase, dVista)))))
       )
     )
   );
+  const dTotal = min(dFloor, min(dMarble, dSandstone));
+
+  return vec4(dTotal, dMarble, dSandstone, dFloor);
+});
+
+const northColonnadeSdf = Fn(([p_in]: [TslNode]) => {
+  return northColonnadeParts(p_in).x;
 });
 
 const northColonnadeNormal = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
-  const e = float(0.0032);
+  const e = float(0.0030);
   const k1 = vec3(1.0, -1.0, -1.0);
   const k2 = vec3(-1.0, -1.0, 1.0);
   const k3 = vec3(-1.0, 1.0, -1.0);
@@ -456,12 +485,12 @@ const northColonnadeNormal = Fn(([p_in]: [TslNode]) => {
 });
 
 // ---------------------------------------------------------------------------
-// World 1 — East (`+X`): Plunging Midnight Lapis Spiral Stairwell
+// World 1 — East (`+X`): Polished Lapis Lazuli, Immaculate Gold Spiral Staircase & Carved Ivory Steps
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluates East stairwell sub-SDF components as vec4(dTotal, dWall, dStairsOrLanding, dBrassMetal)
- * so surface shading discriminates exact materials cleanly with zero radius color-bleed.
+ * Exact 1:1 mirror of `evalEastStairwellSdfCpu`.
+ * Returns `vec3(dTotal, dIvoryTreads, dGoldHardware)`.
  */
 const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
@@ -477,25 +506,25 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
   const nSteps = float(16.0);
   const dTheta = twoPi.div(nSteps);
 
-  // 8 vertical architectural pilasters around the cylindrical shaft wall
+  // 8 vertical architectural pilasters around the cylindrical polished lapis shaft wall
   const pilSector = twoPi.div(8.0);
   const pilAng = theta.sub(floor(theta.div(pilSector).add(0.5)).mul(pilSector));
   const pilArc = abs(pilAng).mul(r);
   const dPilaster = max(r.sub(shaftR.add(0.06)), max(shaftR.sub(0.095).sub(r), pilArc.sub(0.12)));
 
-  // Horizontal carved Bone-Calcite cornice ring ledges every 4.8 m full turn
+  // Horizontal carved Ivory & Gilded cornice ring ledges every full 4.8 m spiral revolution
   const ringRaw = p.y.add(0.72);
   const ringY = ringRaw.sub(floor(ringRaw.div(hTurn).add(0.5)).mul(hTurn));
-  const dCorniceRing = max(shaftR.sub(0.085).sub(r), abs(ringY).sub(0.075));
+  const dCorniceRing = max(shaftR.sub(0.095).sub(r), abs(ringY).sub(0.078));
 
   const dCylWall = min(shaftR.sub(r), min(dPilaster, dCorniceRing));
   const dAlcoveCut = sdBox3Tsl(vec3(p.x, p.y.sub(0.02), p.z.sub(0.28)), vec3(1.58, 1.88, 0.76));
   const dWall = max(dCylWall, dAlcoveCut.negate());
 
-  // Threshold balcony landing (strictly below sill and clear of z = 0)
+  // Carved ivory threshold balcony landing (strictly below sill and clear of z = 0)
   const dLanding = sdBox3Tsl(vec3(p.x, p.y.add(1.97), p.z.sub(0.34)), vec3(1.56, 0.21, 0.27)).sub(0.012);
 
-  // Cantilevered helical treads + slender vertical brass balusters
+  // Cantilevered carved ivory spiral treads + ornate collared golden balusters
   const thetaPhase = theta.add(float(Math.PI * 0.5));
   const yPhase = p.y.add(1.72).add(thetaPhase.div(twoPi).mul(hTurn));
   const kWrap = floor(yPhase.div(hTurn).add(0.5));
@@ -513,18 +542,21 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
     const yDiff = yDiffRaw.sub(floor(yDiffRaw.div(hTurn).add(0.5)).mul(hTurn));
 
     const dRad = abs(r.sub(1.73)).sub(0.59);
-    const dVert = abs(yDiff).sub(0.084);
+    const dVert = abs(yDiff).sub(0.082);
     const dArc = abs(dAng.mul(rClamped)).sub(dTheta.mul(rClamped).mul(0.385));
     const q = vec3(dRad, dVert, dArc);
     const dStep = length(max(q, vec3(0.0)))
       .add(min(max(q.x, max(q.y, q.z)), float(0.0)))
       .sub(0.012);
 
-    // Slender vertical brass baluster rising from inner tread corner up to handrail
+    // Ornate golden baluster: vertical rod + central turned bulb collar + tread-nose base plinth
     const balArc = dAng.mul(1.16);
     const balRad = r.sub(1.16);
-    const balH = abs(yDiff.sub(0.44)).sub(0.36);
-    const dBal = max(length(vec2(balRad, balArc)).sub(0.018), balH);
+    const balR2 = length(vec2(balRad, balArc));
+    const dBalShaft = max(balR2.sub(0.019), abs(yDiff.sub(0.44)).sub(0.36));
+    const dBalCollar = length(vec3(balRad, balArc, yDiff.sub(0.44))).sub(0.036);
+    const dBalPlinth = max(balR2.sub(0.034), abs(yDiff.sub(0.11)).sub(0.030));
+    const dBal = min(dBalShaft, min(dBalCollar, dBalPlinth));
 
     return vec2(dStep, dBal);
   };
@@ -536,20 +568,30 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
   const dStairs = min(sb0.x, min(sbM.x, sbP.x));
   const dBalusters = min(sb0.y, min(sbM.y, sbP.y));
 
-  // Helical satin-brass inner handrail spiraling along r = 1.16 with exact helix cosine Lipschitz factor
-  const yRailRaw = yPhase.sub(kWrap.mul(hTurn)).sub(0.78);
-  const yRail = yRailRaw.sub(floor(yRailRaw.div(hTurn).add(0.5)).mul(hTurn));
+  // Exact helix cosine Lipschitz factor shared across top rail, mid guard-rail & structural gold carriage stringer
   const railPitch = hTurn.div(twoPi.mul(max(r, float(0.75))));
   const helixCos = float(1.0).div(sqrt(float(1.0).add(railPitch.mul(railPitch))));
-  const dRail = length(vec2(r.sub(1.16), yRail.mul(helixCos))).sub(0.034);
+
+  const yRailRaw = yPhase.sub(kWrap.mul(hTurn)).sub(0.78);
+  const yRail = yRailRaw.sub(floor(yRailRaw.div(hTurn).add(0.5)).mul(hTurn));
+  const dTopRail = length(vec2(r.sub(1.16), yRail.mul(helixCos))).sub(0.036);
+
+  const yMidRaw = yPhase.sub(kWrap.mul(hTurn)).sub(0.44);
+  const yMid = yMidRaw.sub(floor(yMidRaw.div(hTurn).add(0.5)).mul(hTurn));
+  const dMidRail = length(vec2(r.sub(1.16), yMid.mul(helixCos))).sub(0.016);
+
+  // Sculpted helical golden structural carriage stringer cradling the inner underside of every ivory tread
+  const yStrRaw = yPhase.sub(kWrap.mul(hTurn)).add(0.135);
+  const yStr = yStrRaw.sub(floor(yStrRaw.div(hTurn).add(0.5)).mul(hTurn));
+  const dGoldStringer = max(abs(r.sub(1.24)).sub(0.052), abs(yStr.mul(helixCos)).sub(0.068)).sub(0.014);
 
   const dAbyssFloor = p.y.add(22.0);
 
-  const dStoneTreads = min(dStairs, dLanding);
-  const dBrass = min(dRail, dBalusters);
-  const dTotal = min(dWall, min(dStoneTreads, min(dBrass, dAbyssFloor)));
+  const dIvoryTreads = min(dStairs, dLanding);
+  const dGold = min(dTopRail, min(dMidRail, min(dGoldStringer, dBalusters)));
+  const dTotal = min(dWall, min(dIvoryTreads, min(dGold, dAbyssFloor)));
 
-  return vec3(dTotal, dStoneTreads, dBrass);
+  return vec3(dTotal, dIvoryTreads, dGold);
 });
 
 const eastStairwellSdf = Fn(([p_in]: [TslNode]) => {
@@ -558,7 +600,7 @@ const eastStairwellSdf = Fn(([p_in]: [TslNode]) => {
 
 const eastStairwellNormal = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
-  const e = float(0.0034);
+  const e = float(0.0032);
   const k1 = vec3(1.0, -1.0, -1.0);
   const k2 = vec3(-1.0, -1.0, 1.0);
   const k3 = vec3(-1.0, 1.0, -1.0);
@@ -573,63 +615,131 @@ const eastStairwellNormal = Fn(([p_in]: [TslNode]) => {
 });
 
 // ---------------------------------------------------------------------------
-// World 2 — South (`-Z`): Vaulted Verdigris Basilica Cistern & Receding Lanterns
+// World 2 — South (`-Z`): Intricately Carved Polished Imperial Jade Sanctuary & Pendulum Lamps
 // ---------------------------------------------------------------------------
 
-/** Evaluates one sculpted hanging filigree brass lantern: returns vec2(dGlass, dBrassAndChain). */
-const southLanternEval = Fn(([p_in, c_in]: [TslNode, TslNode]) => {
-  const qL = vec3(p_in).sub(vec3(c_in));
-  const rL = length(vec2(qL.x, qL.z));
-  const dGlass = max(rL.sub(0.195), abs(qL.y).sub(0.27)).sub(0.015);
-  const dCap = max(rL.sub(0.285), abs(qL.y.sub(0.31)).sub(0.055)).sub(0.014);
-  const dDome = length(vec3(qL.x, qL.y.sub(0.39).mul(1.35), qL.z)).sub(0.17);
-  const dBase = max(rL.sub(0.255), abs(qL.y.add(0.30)).sub(0.042)).sub(0.012);
-  const dFinial = length(vec3(qL.x, qL.y.add(0.40).mul(0.9), qL.z)).sub(0.062);
-  const dChain = max(rL.sub(0.016), float(0.44).sub(qL.y));
-  const dMetal = min(dCap, min(dDome, min(dBase, min(dFinial, dChain))));
-  return vec2(dGlass, dMetal);
-});
+/**
+ * Exact 1:1 mirror of `evalPendulumLamp` in `evalSouthCisternSdfCpu`.
+ * Evaluates a true rigid-body swinging gilded-bronze & jade pendulum sanctuary lamp pivoting around `(pivX, 3.05, pivZ)`.
+ * Returns `vec3(dGlass, dGoldMetal, dJadeFinial)`.
+ */
+const southPendulumLampEval = Fn(
+  ([p_in, pivX_in, pivZ_in, rodLen_in, swingAngle_in]: [TslNode, TslNode, TslNode, TslNode, TslNode]) => {
+    const p = vec3(p_in);
+    const rx = p.x.sub(float(pivX_in));
+    const ry = p.y.sub(float(3.05));
+    const rz = p.z.sub(float(pivZ_in));
+    const negAngle = float(swingAngle_in).negate();
+    const cs = cos(negAngle);
+    const sn = sin(negAngle);
+
+    // Rotate query point into rigid pendulum frame
+    const lx = rx.mul(cs).sub(ry.mul(sn));
+    const lyPiv = rx.mul(sn).add(ry.mul(cs));
+    const ly = lyPiv.add(float(rodLen_in)); // Centered on glowing lamp heart (ly = 0)
+    const rL = length(vec2(lx, rz));
+
+    // Tapered blown-amber glass vessel heart
+    const yNorm = clamp(ly.div(0.28), float(-1.0), float(1.0));
+    const vesselR = float(0.185).mul(float(1.0).sub(yNorm.mul(yNorm).mul(0.24)));
+    const dGlass = max(rL.sub(vesselR).mul(0.90), abs(ly).sub(0.25)).sub(0.012);
+
+    // 3D pierced octagonal gilded-bronze filigree cage ribs + upper/lower molded gallery collars
+    const phiL = safeAtan2(rz, lx);
+    const ribStep = float(Math.PI / 4);
+    const ribAng = phiL.sub(floor(phiL.div(ribStep).add(0.5)).mul(ribStep));
+    const ribArc = abs(ribAng).mul(max(float(0.14), rL));
+    const dCageRibs = max(length(vec2(rL.sub(0.212), ribArc)).sub(0.014), abs(ly).sub(0.26));
+    const dCollarTop = length(vec2(rL.sub(0.225), ly.sub(0.245))).sub(0.024);
+    const dCollarBot = length(vec2(rL.sub(0.215), ly.add(0.245))).sub(0.022);
+
+    // Flared scalloped upper bronze crown canopy & pierced lantern cupola dome
+    const dCapRing = max(rL.sub(0.305), abs(ly.sub(0.305)).sub(0.036)).sub(0.014);
+    const dDome = length(vec3(lx, ly.sub(0.385).mul(1.25), rz)).sub(0.18);
+    const dSpire = length(vec3(lx, ly.sub(0.54).mul(0.72), rz)).sub(0.052);
+
+    // Gadrooned lower gilded bowl + tapered carved-jade plumb-bob finial
+    const dBowl = length(vec3(lx, ly.add(0.30).mul(1.45), rz)).sub(0.21);
+    const dFinial = length(vec3(lx, ly.add(0.455).mul(0.62), rz)).sub(0.060);
+
+    // Articulated gilded suspension rod + ornamental turned chain beads up to carved ceiling boss
+    const dRod = max(rL.sub(0.014), max(float(0.56).sub(ly), lyPiv));
+    const beadRaw = ly.sub(0.78);
+    const beadPhase = beadRaw.sub(floor(beadRaw.div(0.46).add(0.5)).mul(0.46));
+    const dBeads = max(length(vec2(rL, beadPhase)).sub(0.032), max(float(0.65).sub(ly), lyPiv.add(0.14)));
+    const dBoss = length(vec3(rx, ry.add(0.04).mul(1.35), rz)).sub(0.14);
+
+    const dMetal = min(
+      dCageRibs,
+      min(
+        dCollarTop,
+        min(
+          dCollarBot,
+          min(dCapRing, min(dDome, min(dSpire, min(dBowl, min(dRod, min(dBeads, dBoss))))))
+        )
+      )
+    );
+    return vec3(dGlass, dMetal, dFinial);
+  }
+);
 
 /**
- * Solid vaulted basilica cistern + threshold quay + 3 receding brass filigree lanterns.
- * Returns vec3(dTotal, dLanternGlassMin, dLanternMetalMin).
+ * Exact 1:1 mirror of `evalSouthCisternSdfCpu` (excluding water plane handled analytically).
+ * Returns `vec4(dTotal, dLanternGlassMin, dLanternMetalMin, dJadeFinialMin)`.
  */
-const southCisternParts = Fn(([p_in, l1_in, l2_in, l3_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+const southCisternParts = Fn(([p_in, thVec_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
+  const th = vec3(thVec_in);
 
-  // Two-step wet carved limestone threshold quay descending cleanly into the dark mirror water
+  // Two-step carved polished jade threshold quay descending into the mirror water
   const dQuayTop = sdBox3Tsl(vec3(p.x, p.y.add(1.855), p.z.sub(0.44)), vec3(1.42, 0.105, 0.32)).sub(0.012);
   const dQuayLow = sdBox3Tsl(vec3(p.x, p.y.add(1.915), p.z.sub(0.78)), vec3(1.24, 0.145, 0.24)).sub(0.012);
   const dQuay = min(dQuayTop, dQuayLow);
 
-  // Barrel-vaulted basilica cistern chamber
+  // Barrel-vaulted carved jade sanctuary chamber
   const dSideWalls = float(2.62).sub(abs(p.x));
   const dVaultCeiling = float(2.62).sub(length(vec2(p.x, max(float(0.0), p.y.sub(0.45)))));
   const dChamber = min(dSideWalls, dVaultCeiling);
 
-  // Romanesque arcade piers (plinth + shaft + flared capital) & transverse vault ribs
+  // Clustered carved jade piers: chamfered core + 4 attached cylindrical colonnettes + stepped base + lotus capital
   const baySpacing = float(3.2);
   const bayIdx = floor(p.z.sub(1.85).div(baySpacing).add(0.5));
   const bayZ = clamp(bayIdx.mul(baySpacing).add(1.85), float(1.85), float(21.05));
   const lz = p.z.sub(bayZ);
   const pierX = abs(p.x).sub(1.88);
-  const dPierShaft = sdBox3Tsl(vec3(pierX, p.y.add(0.62), lz), vec3(0.25, 1.56, 0.25)).sub(0.018);
-  const dPierBase = sdBox3Tsl(vec3(pierX, p.y.add(1.72), lz), vec3(0.34, 0.22, 0.34)).sub(0.015);
-  const dPierCap = sdBox3Tsl(vec3(pierX, p.y.sub(0.88), lz), vec3(0.35, 0.12, 0.35)).sub(0.015);
-  const dPier = min(dPierShaft, min(dPierBase, dPierCap));
+  const dPierCore = sdBox3Tsl(vec3(pierX, p.y.add(0.62), lz), vec3(0.21, 1.56, 0.21)).sub(0.016);
+  const colX = abs(pierX).sub(0.19);
+  const colZ = abs(lz).sub(0.19);
+  const dColonnettes = max(length(vec2(colX, colZ)).sub(0.078), abs(p.y.add(0.32)).sub(1.18));
+  const dPierBase1 = sdBox3Tsl(vec3(pierX, p.y.add(1.72), lz), vec3(0.36, 0.20, 0.36)).sub(0.014);
+  const dPierBase2 = sdBox3Tsl(vec3(pierX, p.y.add(1.50), lz), vec3(0.30, 0.08, 0.30)).sub(0.012);
+  const dPierCapNeck = sdBox3Tsl(vec3(pierX, p.y.sub(0.80), lz), vec3(0.31, 0.065, 0.31)).sub(0.014);
+  const dPierCapAbacus = sdBox3Tsl(vec3(pierX, p.y.sub(0.92), lz), vec3(0.38, 0.085, 0.38)).sub(0.014);
+  const dPier = min(
+    dPierCore,
+    min(dColonnettes, min(dPierBase1, min(dPierBase2, min(dPierCapNeck, dPierCapAbacus))))
+  );
 
+  // Profiled double-stepped transverse carved jade vault ribs springing cleanly from pier capitals
   const archR = length(vec2(p.x, p.y.sub(0.45)));
-  const dRib = max(abs(archR.sub(2.38)).sub(0.15), abs(lz).sub(0.20));
-  const dRibUpper = max(dRib, float(0.36).sub(p.y));
+  const dRibMain = max(abs(archR.sub(2.40)).sub(0.14), abs(lz).sub(0.21));
+  const dRibSpine = max(abs(archR.sub(2.26)).sub(0.055), abs(lz).sub(0.085));
+  const dRibUpper = max(min(dRibMain, dRibSpine), float(0.36).sub(p.y));
 
-  // Longitudinal side-aisle arches connecting consecutive piers along x = ±1.88
+  // Longitudinal side-aisle arches with profiled archivolt rim connecting consecutive jade piers
   const midIdx = floor(p.z.sub(3.45).div(baySpacing).add(0.5));
   const midBayZ = clamp(midIdx.mul(baySpacing).add(3.45), float(3.45), float(19.45));
+  const sideArchR = length(vec2(p.z.sub(midBayZ), max(float(0.0), p.y.sub(0.78))));
   const dSideBeam = sdBox3Tsl(vec3(pierX, p.y.sub(1.24), p.z.sub(11.4)), vec3(0.24, 0.42, 10.6));
-  const dSideArchVoid = length(vec2(p.z.sub(midBayZ), max(float(0.0), p.y.sub(0.78)))).sub(1.12);
-  const dSideArcade = max(dSideBeam, dSideArchVoid.negate());
+  const dSideArchVoid = sideArchR.sub(1.12);
+  const dSideArchBase = max(dSideBeam, dSideArchVoid.negate());
+  const dSideArchMold = max(
+    abs(pierX).sub(0.28),
+    max(abs(sideArchR.sub(1.15)).sub(0.055), float(0.76).sub(p.y))
+  ).sub(0.01);
+  const dSideArcade = min(dSideArchBase, dSideArchMold);
 
-  // Carved vaulted Romanesque sanctuary apse recess (r = 1.45) + surround arch + high oculus + stepped altar plinth
+  // Carved vaulted jade sanctuary apse recess (r = 1.45) + surround arch + high oculus + stepped altar plinth
   const dBackWallRaw = float(23.0).sub(p.z);
   const dApseVoid = length(vec3(p.x, max(float(0.0), p.y.sub(0.45)), p.z.sub(23.0))).sub(1.45);
   const dOculusVoid = max(
@@ -654,44 +764,47 @@ const southCisternParts = Fn(([p_in, l1_in, l2_in, l3_in]: [TslNode, TslNode, Ts
     )
   );
 
-  const l1 = southLanternEval(p, l1_in);
-  const l2 = southLanternEval(p, l2_in);
-  const l3 = southLanternEval(p, l3_in);
+  // Three rigid-body pendulum lamps receding down the jade sanctuary
+  const l1 = southPendulumLampEval(p, float(0.0), float(3.42), float(2.86), th.x);
+  const l2 = southPendulumLampEval(p, float(-0.24), float(9.65), float(2.58), th.y);
+  const l3 = southPendulumLampEval(p, float(0.22), float(15.85), float(2.32), th.z);
 
   const dGlass = min(l1.x, min(l2.x, l3.x));
   const dMetal = min(l1.y, min(l2.y, l3.y));
+  const dFinial = min(l1.z, min(l2.z, l3.z));
 
   const dStone = min(
     dQuay,
     min(dChamber, min(dPier, min(dRibUpper, min(dSideArcade, dSanctuary))))
   );
-  const dTotal = min(dStone, min(dGlass, dMetal));
+  const dTotal = min(dStone, min(dGlass, min(dMetal, dFinial)));
 
-  return vec3(dTotal, dGlass, dMetal);
+  return vec4(dTotal, dGlass, dMetal, dFinial);
 });
 
-const southCisternSolidSdf = Fn(([p_in, l1_in, l2_in, l3_in]: [TslNode, TslNode, TslNode, TslNode]) => {
-  return southCisternParts(p_in, l1_in, l2_in, l3_in).x;
+const southCisternSolidSdf = Fn(([p_in, thVec_in]: [TslNode, TslNode]) => {
+  return southCisternParts(p_in, thVec_in).x;
 });
 
-const southCisternNormal = Fn(([p_in, l1_in, l2_in, l3_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+const southCisternNormal = Fn(([p_in, thVec_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
-  const e = float(0.0038);
+  const e = float(0.0034);
   const k1 = vec3(1.0, -1.0, -1.0);
   const k2 = vec3(-1.0, -1.0, 1.0);
   const k3 = vec3(-1.0, 1.0, -1.0);
   const k4 = vec3(1.0, 1.0, 1.0);
   return normalize(
     k1
-      .mul(southCisternSolidSdf(p.add(k1.mul(e)), l1_in, l2_in, l3_in))
-      .add(k2.mul(southCisternSolidSdf(p.add(k2.mul(e)), l1_in, l2_in, l3_in)))
-      .add(k3.mul(southCisternSolidSdf(p.add(k3.mul(e)), l1_in, l2_in, l3_in)))
-      .add(k4.mul(southCisternSolidSdf(p.add(k4.mul(e)), l1_in, l2_in, l3_in)))
+      .mul(southCisternSolidSdf(p.add(k1.mul(e)), thVec_in))
+      .add(k2.mul(southCisternSolidSdf(p.add(k2.mul(e)), thVec_in)))
+      .add(k3.mul(southCisternSolidSdf(p.add(k3.mul(e)), thVec_in)))
+      .add(k4.mul(southCisternSolidSdf(p.add(k4.mul(e)), thVec_in)))
   );
 });
 
 const shadeSouthCisternSolid = Fn(
-  ([pHit_in, rayD_in, distVal_in, l1_in, l2_in, l3_in, pulse_in]: [
+  ([pHit_in, rayD_in, distVal_in, thVec_in, l1_in, l2_in, l3_in, pulse_in]: [
+    TslNode,
     TslNode,
     TslNode,
     TslNode,
@@ -703,6 +816,7 @@ const shadeSouthCisternSolid = Fn(
     const pHit = vec3(pHit_in);
     const rayD = vec3(rayD_in);
     const distVal = float(distVal_in);
+    const thVec = vec3(thVec_in);
     const l1 = vec3(l1_in);
     const l2 = vec3(l2_in);
     const l3 = vec3(l3_in);
@@ -714,64 +828,91 @@ const shadeSouthCisternSolid = Fn(
     const cRealgarAmber = vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear);
     const cVerdigris = vec3(...MINERAL_PALETTE.verdigrisMalachite.rInfLinear);
     const cCeladon = vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear);
+    const cMoss = vec3(...MINERAL_PALETTE.mossUmbrous.rInfLinear);
     const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
     const cAzurite = vec3(...MINERAL_PALETTE.azuritePrussian.rInfLinear);
 
-    const parts = southCisternParts(pHit, l1, l2, l3);
-    const isLanternGlass = invSmoothstep(0.012, 0.028, parts.y).mul(
-      parts.y.lessThan(parts.z.add(0.005)).select(float(1.0), float(0.0))
+    const parts = southCisternParts(pHit, thVec);
+    const isLanternGlass = invSmoothstep(0.010, 0.024, parts.y).mul(
+      parts.y.lessThan(min(parts.z, parts.w).add(0.004)).select(float(1.0), float(0.0))
     );
-    const isLanternMetal = invSmoothstep(0.012, 0.028, parts.z).mul(float(1.0).sub(isLanternGlass));
+    const isLanternMetal = invSmoothstep(0.010, 0.024, parts.z)
+      .mul(parts.z.lessThan(parts.w.add(0.004)).select(float(1.0), float(0.0)))
+      .mul(float(1.0).sub(isLanternGlass));
+    const isJadeFinial = invSmoothstep(0.010, 0.024, parts.w)
+      .mul(float(1.0).sub(max(isLanternGlass, isLanternMetal)));
 
-    const nGeom = southCisternNormal(pHit, l1, l2, l3);
+    const nGeom = southCisternNormal(pHit, thVec);
 
-    // Axis-aware dressed Romanesque ashlar stonework mortar courses (zero 45° diagonal shear)
+    // Dressed Imperial Jade stonework courses + carved architectural molding inlays uniting fixtures & stone
     const alongWallCoord = abs(nGeom.z).greaterThan(abs(nGeom.x)).select(pHit.x, pHit.z);
-    const blockU = alongWallCoord.mul(1.15).add(1024.0);
+    const blockU = alongWallCoord.mul(1.25).add(1024.0);
     const blockV = pHit.y.mul(2.15).add(1024.0);
     const rowShift = fract(floor(blockV).mul(0.5).add(1024.0));
     const uBlk = fract(blockU.add(rowShift).add(1024.0));
     const vBlk = fract(blockV);
-    const mortarEdgeX = smoothstep(float(0.455), float(0.492), abs(uBlk.sub(0.5)));
-    const mortarEdgeY = smoothstep(float(0.445), float(0.490), abs(vBlk.sub(0.5)));
-    const mortar = max(mortarEdgeX, mortarEdgeY);
+    const mortarEdgeX = smoothstep(float(0.468), float(0.495), abs(uBlk.sub(0.5)));
+    const mortarEdgeY = smoothstep(float(0.462), float(0.494), abs(vBlk.sub(0.5)));
+    const mortar = max(mortarEdgeX, mortarEdgeY).mul(float(1.0).sub(isJadeFinial));
 
-    // Subtle stone normal relief (ashlar chisel tooth + recessed horizontal course lip)
-    const nStone = applyPortalMicroNormal(nGeom, pHit, float(5.5), float(0.11));
-    const grooveBump = vec3(float(0.0), sin(vBlk.mul(float(Math.PI * 2.0))).mul(mortarEdgeY).mul(0.28), float(0.0));
-    const n = normalize(mix(nStone.add(grooveBump), nGeom, max(isLanternGlass, isLanternMetal)));
-
-    const grain = mineralToothFbm(pHit, float(2.9));
-    const mossNoise = mineralToothFbm(pHit.add(vec3(7.3, 2.1, 4.9)), float(1.4));
-
-    // Distinct wet capillary waterline band rising ~0.42 m above the mirror water plane (-1.76)
-    const wetBand = invSmoothstep(-1.74, -1.30, pHit.y);
-    const dampMid = invSmoothstep(-1.55, 0.45, pHit.y);
-
-    // Deep Basilica Cistern palette: Verdigris-Malachite copper staining + dark weathered stone + Celadon moss
-    const blockVar = fract(abs(sin(floor(blockU).mul(19.19).add(floor(blockV).mul(73.17))).mul(43758.5453)));
-    const dryStone = mix(cRawUmber.mul(0.52), cVerdigris.mul(0.56), float(0.42).add(blockVar.mul(0.24)));
-    const patinaStone = mix(dryStone, cVerdigris.mul(0.68), dampMid.mul(0.55).add(grain.mul(0.25)));
-    const mossyStone = mix(
-      patinaStone,
-      cCeladon.mul(0.58),
-      smoothstep(float(0.54), float(0.84), mossNoise).mul(0.48).mul(dampMid.mul(0.6).add(0.4))
+    // Inlaid gilded-bronze architectural trim collars on jade pier capitals, apse frame & altar lip
+    const isPierCapInlay = invSmoothstep(0.028, 0.052, abs(pHit.y.sub(0.80)))
+      .mul(invSmoothstep(0.28, 0.42, abs(abs(pHit.x).sub(1.88))))
+      .mul(smoothstep(float(0.15), float(0.35), abs(nGeom.x).add(abs(nGeom.z))));
+    const isAltarLipInlay = invSmoothstep(0.018, 0.042, abs(pHit.y.add(0.62)))
+      .mul(smoothstep(float(23.1), float(23.3), pHit.z));
+    const isStoneGiltInlay = max(isPierCapInlay, isAltarLipInlay).mul(
+      float(1.0).sub(max(isLanternGlass, max(isLanternMetal, isJadeFinial)))
     );
-    // Wet capillary darkening & recessed dark mortar lines
-    const mortaredStone = mix(mossyStone, cRawUmber.mul(0.14), mortar.mul(0.75));
-    const stoneAlbedo = mortaredStone.mul(float(1.0).sub(wetBand.mul(0.34)));
-    const brassAlbedo = mix(cYellowOchre.mul(0.82), cRawUmber.mul(0.55), float(0.22));
-    const albedo = mix(stoneAlbedo, brassAlbedo, isLanternMetal);
+    const isGoldMetal = max(isLanternMetal, isStoneGiltInlay);
 
-    // Three localized warm Realgar-Amber / Spore-Sulfur lantern point lights receding down the vaulted hall
-    // with bay-periodic Romanesque pier shadow modulation for crisp side-aisle chiaroscuro
+    // Crisp carved jade relief: subtle fine fretwork fluting on flat wall bays + tight honed joint chamfers
+    const nStone = applyPortalMicroNormal(nGeom, pHit, float(6.8), float(0.042));
+    const grooveBump = vec3(
+      float(0.0),
+      sin(vBlk.mul(float(Math.PI * 2.0))).mul(mortarEdgeY).mul(0.20),
+      float(0.0)
+    );
+    const n = normalize(
+      mix(nStone.add(grooveBump.mul(float(1.0).sub(isJadeFinial))), nGeom, max(isLanternGlass, isGoldMetal))
+    );
+
+    // Rich translucent Imperial Jade & Nephrite swirling mineral veining (ZERO brown/muddy walls!)
+    const jadeWarp = mineralToothFbm(pHit.mul(0.9).add(vec3(3.1, 1.7, 5.3)), float(1.8));
+    const jadeCloud = mineralToothFbm(pHit.add(vec3(jadeWarp.mul(1.6), jadeWarp.mul(1.1), jadeWarp.mul(1.4))), float(2.8));
+    const jadeVeinField = sin(
+      pHit.y.mul(4.8).add(pHit.x.mul(2.4)).add(pHit.z.mul(1.9)).add(jadeWarp.mul(6.2))
+    );
+    const milkyVein = pow(max(float(0.0), float(1.0).sub(abs(jadeVeinField))), 10.0);
+    const blockVar = fract(abs(sin(floor(blockU).mul(19.19).add(floor(blockV).mul(73.17))).mul(43758.5453)));
+
+    const deepNephrite = mix(cMoss.mul(0.42), cVerdigris.mul(0.56), float(0.55));
+    const imperialJade = mix(cVerdigris.mul(0.84), cCeladon.mul(0.86), jadeCloud.mul(0.62).add(blockVar.mul(0.18)));
+    const jadeBase = mix(deepNephrite, imperialJade, smoothstep(float(0.20), float(0.84), jadeCloud));
+    const veinedJade = mix(jadeBase, mix(cCeladon.mul(1.08), cBoneCalcite.mul(0.95), float(0.42)), milkyVein.mul(0.58));
+
+    // Brighter luminous carved jade on lamp finials so they gleam like pendant gemstones
+    const finialJade = mix(cVerdigris.mul(0.95), cCeladon.mul(1.15), float(0.55).add(milkyVein.mul(0.35)));
+    const wetBand = invSmoothstep(-1.74, -1.32, pHit.y);
+    const jointedJade = mix(veinedJade, cMoss.mul(0.16), mortar.mul(0.72));
+    const stoneAlbedo = mix(
+      jointedJade.mul(float(1.0).sub(wetBand.mul(0.24))),
+      finialJade,
+      isJadeFinial
+    );
+
+    // Rich antique burnished gold-bronze for pendulum cages, canopies, chains & matching stone inlays
+    const goldAlbedo = mix(cYellowOchre.mul(1.08), cRealgarAmber.mul(0.92), float(0.24));
+    const albedo = mix(stoneAlbedo, goldAlbedo, isGoldMetal);
+
+    // Three localized warm Realgar-Amber / Spore-Sulfur lantern point lights receding down the jade hall
     const evalPointLight = (lPos: TslNode, intensity: TslNode) => {
       const lp = vec3(lPos);
       const toL = lp.sub(pHit);
-      const dSq = max(float(0.16), dot(toL, toL));
+      const dSq = max(float(0.12), dot(toL, toL));
       const lDir = normalize(toL);
 
-      // Analytical side-aisle Romanesque pier & arcade spandrel occlusion across x = ±1.88
+      // Analytical side-aisle jade pier & arcade spandrel occlusion across x = ±1.88
       const absHitX = abs(pHit.x);
       const sideSign = pHit.x.lessThan(0.0).select(float(-1.0), float(1.0));
       const pierPlaneX = sideSign.mul(1.88);
@@ -798,194 +939,243 @@ const shadeSouthCisternSolid = Fn(
         smoothstep(float(0.78), float(0.98), yCross)
       );
       const pierOcc = crossesPierPlane.select(max(inPierBand, inSpandrel.mul(0.85)), float(0.0));
-      const pierShadow = float(1.0).sub(pierOcc.mul(0.80));
+      const pierShadow = float(1.0).sub(pierOcc.mul(0.82));
 
-      const atten = float(intensity).div(float(0.38).add(dSq.mul(0.19))).mul(pierShadow);
-      const nDotL = max(float(0.0), dot(n, lDir));
+      const atten = float(intensity).div(float(0.32).add(dSq.mul(0.18))).mul(pierShadow);
+      const rawNdotL = dot(n, lDir);
+      // Soft subsurface wrap lighting on translucent jade vs crisp metallic diffuse on bronze
+      const nDotL = mix(
+        max(float(0.0), rawNdotL.add(0.22).div(1.22)),
+        max(float(0.0), rawNdotL),
+        isGoldMetal
+      );
       const h = normalize(lDir.sub(rayD));
-      const specExp = mix(mix(float(22.0), float(64.0), wetBand), float(46.0), isLanternMetal);
-      const specScale = mix(float(0.14).add(wetBand.mul(0.55)), float(0.92), isLanternMetal);
+      // Mirror-polished jade specular (pow 108..148) + liquid burnished gold glint (pow 92)
+      const specExp = mix(mix(float(108.0), float(148.0), wetBand), float(92.0), isGoldMetal);
+      const specScale = mix(float(0.46).add(wetBand.mul(0.48)).mul(float(1.0).sub(mortar.mul(0.85))), float(1.85), isGoldMetal);
       const spec = pow(max(float(0.0), dot(n, h)), specExp).mul(specScale);
-      return vec2(nDotL.mul(atten), spec.mul(atten));
+      // Warm subsurface translucency transmission rim on thin carved jade ribs, colonnettes & finials
+      const backScatter = pow(clamp(dot(lDir.negate(), rayD).mul(0.5).add(0.5), float(0.0), float(1.0)), 2.8)
+        .mul(float(0.20).add(isJadeFinial.mul(0.65)))
+        .mul(float(1.0).sub(isGoldMetal));
+      return vec3(nDotL.mul(atten), spec.mul(atten), backScatter.mul(atten));
     };
 
-    const lt1 = evalPointLight(l1, float(2.95).mul(pulse));
-    const lt2 = evalPointLight(l2, float(2.45));
-    const lt3 = evalPointLight(l3, float(2.15));
+    const lt1 = evalPointLight(l1, float(3.25).mul(pulse));
+    const lt2 = evalPointLight(l2, float(2.65));
+    const lt3 = evalPointLight(l3, float(2.25));
 
     const ao = clamp(
-      southCisternSolidSdf(pHit.add(nGeom.mul(0.22)), l1, l2, l3)
-        .div(0.22)
-        .mul(0.6)
-        .add(southCisternSolidSdf(pHit.add(nGeom.mul(0.55)), l1, l2, l3).div(0.55).mul(0.4)),
+      southCisternSolidSdf(pHit.add(nGeom.mul(0.20)), thVec)
+        .div(0.20)
+        .mul(0.58)
+        .add(southCisternSolidSdf(pHit.add(nGeom.mul(0.52)), thVec).div(0.52).mul(0.42)),
       0.24,
       1.0
     );
 
-    const warmLanternCol = mix(cRealgarAmber, cYellowOchre, float(0.38));
+    const warmLanternCol = mix(cRealgarAmber, cYellowOchre, float(0.40));
     const totalDiff = lt1.x.add(lt2.x).add(lt3.x);
     const totalSpec = lt1.y.add(lt2.y).add(lt3.y);
+    const totalSss = lt1.z.add(lt2.z).add(lt3.z);
 
-    // Subtle warm-lit high sanctuary oculus pouring softly onto the carved apse conch & stepped altar plinth
+    // High sanctuary oculus pouring warm amber-gold light onto the carved jade apse conch & stepped altar
     const oculusCenter = vec3(float(0.0), float(1.22), float(24.58));
     const ocRad = length(vec2(pHit.x, pHit.y.sub(1.22)));
     const isSanctuaryOculus = smoothstep(float(24.48), float(24.60), pHit.z)
       .mul(invSmoothstep(0.32, 0.40, ocRad))
-      .mul(float(1.0).sub(max(isLanternGlass, isLanternMetal)));
+      .mul(float(1.0).sub(max(isLanternGlass, isGoldMetal)));
     const toOculus = oculusCenter.sub(pHit);
     const ocDistSq = max(float(0.25), dot(toOculus, toOculus));
     const ocDir = normalize(toOculus);
     const inApseZone = smoothstep(float(20.4), float(22.6), pHit.z);
-    const ocAtten = inApseZone.mul(2.15).div(float(0.55).add(ocDistSq.mul(0.34)));
+    const ocAtten = inApseZone.mul(2.35).div(float(0.52).add(ocDistSq.mul(0.32)));
     const ocDiff = max(float(0.0), dot(n, ocDir)).mul(ocAtten);
     const halfOc = normalize(ocDir.sub(rayD));
-    const ocSpec = pow(max(float(0.0), dot(n, halfOc)), float(36.0)).mul(0.30).mul(ocAtten);
-    const sanctuaryWarmCol = mix(cRealgarAmber, cBoneCalcite, float(0.46));
+    const ocSpec = pow(max(float(0.0), dot(n, halfOc)), float(84.0)).mul(0.52).mul(ocAtten);
+    const sanctuaryWarmCol = mix(cRealgarAmber, cBoneCalcite, float(0.48));
 
-    // Distinctly cool deep Verdigris-Azurite subterranean ambient fill so shadows read emerald-teal, NOT brown soup!
-    const coolCisternAmb = mix(cVerdigris.mul(0.20), cAzurite.mul(0.16), float(0.36)).mul(ao);
-    // Subtle up-bounced water shimmer onto vault undersides & arch intrados
-    const waterBounce = mix(cVerdigris, cCeladon, float(0.45))
-      .mul(max(float(0.0), n.y.negate()).mul(0.16))
+    // Luminous deep emerald-jade subterranean ambient fill + cool water-surface up-bounce
+    const coolJadeAmb = mix(cVerdigris.mul(0.28), cAzurite.mul(0.16), float(0.24)).mul(ao);
+    const waterBounce = mix(cVerdigris, cCeladon, float(0.56))
+      .mul(max(float(0.0), n.y.negate()).mul(0.22))
       .mul(ao);
+    const jadeSssGlow = mix(cVerdigris, cCeladon, float(0.45)).mul(totalSss);
 
+    // Fresnel mineral sheen across polished jade colonnettes, piers & gilded bronze cages
+    const ndotv = clamp(dot(n, rayD.negate()), float(0.0), float(1.0));
+    const fresnelRim = pow(float(1.0).sub(ndotv), 4.0);
+    const jadeRimCol = mix(
+      mix(cCeladon.mul(0.44), warmLanternCol.mul(0.36), float(0.45)),
+      mix(cYellowOchre, cBoneCalcite, float(0.42)).mul(0.75),
+      isGoldMetal
+    ).mul(fresnelRim.mul(float(0.45).add(isGoldMetal.mul(0.55))).mul(ao));
+
+    const specTint = mix(
+      mix(cBoneCalcite, cCeladon, float(0.25)),
+      mix(cYellowOchre, cBoneCalcite, float(0.48)),
+      isGoldMetal
+    );
     const litStone = albedo
       .mul(
         warmLanternCol
           .mul(totalDiff)
           .add(sanctuaryWarmCol.mul(ocDiff))
-          .add(coolCisternAmb)
+          .add(coolJadeAmb)
           .add(waterBounce)
       )
-      .add(mix(cRealgarAmber, cBoneCalcite, float(0.32)).mul(totalSpec))
-      .add(sanctuaryWarmCol.mul(ocSpec));
+      .add(jadeSssGlow)
+      .add(specTint.mul(totalSpec))
+      .add(sanctuaryWarmCol.mul(ocSpec))
+      .add(jadeRimCol);
 
     const oculusGlowCol = mix(
-      cRealgarAmber.mul(1.75),
-      mix(cYellowOchre.mul(2.15), cBoneCalcite.mul(2.65), invSmoothstep(0.0, 0.34, ocRad)),
+      cRealgarAmber.mul(1.85),
+      mix(cYellowOchre.mul(2.25), cBoneCalcite.mul(2.75), invSmoothstep(0.0, 0.34, ocRad)),
       float(0.55)
     );
     const stoneWithOculus = mix(litStone, oculusGlowCol, isSanctuaryOculus);
 
-    // Incandescent Realgar-Amber + Spore-Sulfur lantern glass with crisp 6-rib brass filigree cage
-    // Determine nearest lantern center for local cage coordinates
+    // Glowing blown-amber ribbed sanctuary glass heart with delicate etched horizontal gallery bands & hot live flame wick
     const d1Len = length(pHit.sub(l1));
     const d2Len = length(pHit.sub(l2));
     const d3Len = length(pHit.sub(l3));
     const near12 = d1Len.lessThan(d2Len).select(l1, l2);
     const nearLantern = min(d1Len, d2Len).lessThan(d3Len).select(near12, l3);
     const qNear = pHit.sub(nearLantern);
-    const cagePhi = safeAtan2(qNear.z, qNear.x);
-    const ribMask = smoothstep(float(0.88), float(0.965), abs(cos(cagePhi.mul(3.0))));
-    const horizBand = smoothstep(float(0.84), float(0.95), abs(sin(qNear.y.mul(14.0))));
-    const cageFiligree = max(ribMask, horizBand.mul(0.65));
-    const flameHeart = invSmoothstep(0.0, 0.16, abs(qNear.y.add(0.02)));
-    const coreGlow = mix(
-      cRealgarAmber.mul(2.85),
-      mix(cSporeSulfur.mul(3.6), cBoneCalcite.mul(4.5), flameHeart),
-      float(0.55).add(flameHeart.mul(0.35))
-    ).mul(pulse);
-    const lanternSurface = mix(coreGlow, cRawUmber.mul(0.16), cageFiligree.mul(0.88));
+    const glassPhi = safeAtan2(qNear.z, qNear.x);
+    // Fine blown-glass vertical optic fluting & delicate leaded horizontal rings (structural 8-rib cage is now true 3D SDF!)
+    const opticFlute = sin(glassPhi.mul(16.0)).mul(0.5).add(0.5);
+    const thinLeadRing = smoothstep(float(0.92), float(0.985), abs(sin(qNear.y.mul(16.0))));
+    const edgeThick = pow(float(1.0).sub(ndotv), 1.8);
+    const flameHeart = invSmoothstep(0.0, 0.14, length(vec2(qNear.x, qNear.y.add(0.025).mul(0.75))));
+    const deepAmberEdge = mix(cRealgarAmber.mul(1.95), cRawUmber.mul(0.55), edgeThick.mul(0.45));
+    const brightCore = mix(cSporeSulfur.mul(3.45), cBoneCalcite.mul(4.85), flameHeart);
+    const blownGlass = mix(deepAmberEdge, brightCore, float(0.42).add(flameHeart.mul(0.52)).add(opticFlute.mul(0.10))).mul(pulse);
+    const lanternSurface = mix(blownGlass, cRawUmber.mul(0.14), thinLeadRing.mul(0.65));
 
     const combined = mix(stoneWithOculus, lanternSurface, isLanternGlass);
 
-    // Crisp restrained Verdigris-slate atmospheric depth veil (keeps all 3 receding bays & sanctuary apse crisp!)
-    const fogT = float(1.0).sub(exp(distVal.mul(-0.036)));
-    const fogCol = mix(cVerdigris.mul(0.115), cAzurite.mul(0.095), float(0.42));
-    return mix(combined, fogCol, clamp(fogT, 0.0, 0.80));
+    // Restrained deep jade-obsidian atmospheric depth veil (keeps receding vaults & sanctuary apse razor-crisp)
+    const fogT = float(1.0).sub(exp(distVal.mul(-0.032)));
+    const fogCol = mix(cVerdigris.mul(0.095), cAzurite.mul(0.075), float(0.32));
+    return mix(combined, fogCol, clamp(fogT, 0.0, 0.76));
   }
 );
 
 // ---------------------------------------------------------------------------
-// World 3 — West (`-X`): Crimson Sandstone Slot Canyon & Golden-Hour Natural Arch
+// World 3 — West (`-X`): Stratified Rose-Sandstone Canyon, Natural Bridge & Rock-Hewn Desert Sun-Sanctuary
 // ---------------------------------------------------------------------------
 
 /**
- * Exact Lipschitz-normalized SDF matching `evalWestCanyonSdfCpu` — smooth organic flared rims, zero tears!
+ * Exact 1:1 mirror of `evalWestCanyonSdfCpu`.
+ * Returns `vec4(dTotal, dSandFloor, dTempleAndCauseway, dMesas)` for crisp material discrimination.
  */
-const westCanyonSdf = Fn(([p_in]: [TslNode]) => {
+const westCanyonParts = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
-  const depthRamp = smoothstep(float(0.0), float(2.2), p.z);
+  const depthRamp = smoothstep(float(0.0), float(2.0), p.z);
 
+  // Wind-rippled desert sand floor strictly below portal sill at z = 0
   const floorH = float(-1.78).add(
     depthRamp.mul(
-      sin(p.z.mul(0.36)).mul(0.11).add(cos(p.x.mul(0.82).sub(p.z.mul(0.20))).mul(0.055))
+      sin(p.z.mul(0.34)).mul(0.075).add(cos(p.x.mul(0.78).sub(p.z.mul(0.18))).mul(0.045))
     )
   );
   const dFloor = p.y.sub(floorH).mul(0.94);
 
-  // Sweeping water-carved Antelope/Navajo slot-canyon walls flaring smoothly open to the sunset sky
-  const centerLineX = depthRamp.mul(sin(p.z.mul(0.22).sub(0.30)).mul(0.46));
+  // Carved rose-sandstone stepped processional causeway flagstones leading straight toward the sunlit desert temple
+  const dCauseway = sdBox3Tsl(vec3(p.x, p.y.add(1.72), p.z.sub(6.0)), vec3(0.76, 0.068, 5.5)).sub(0.014);
+
+  // Crisp stratified tabular rose-sandstone canyon walls (horizontal stepped sedimentary shelves)
+  const centerLineX = depthRamp.mul(sin(p.z.mul(0.22).sub(0.25)).mul(0.28));
   const relX = p.x.sub(centerLineX);
-  const strataLedge = sin(p.y.mul(4.0).add(sin(p.z.mul(0.40)).mul(0.42))).mul(0.044);
+  const strataShelf = sin(p.y.mul(4.2).add(sin(p.z.mul(0.35)).mul(0.22)))
+    .mul(0.048)
+    .add(sin(p.y.mul(8.4)).mul(0.018));
   const sweepWave = depthRamp.mul(
-    cos(p.z.mul(0.26))
-      .mul(0.28)
-      .add(sin(p.y.mul(0.68).add(p.z.mul(0.20))).mul(0.26))
-      .add(cos(p.y.mul(1.12).sub(p.z.mul(0.22))).mul(0.11))
+    cos(p.z.mul(0.26)).mul(0.22).add(sin(p.y.mul(0.62).add(p.z.mul(0.18))).mul(0.14))
   );
-  // Seamless C-infinity sculpted canyon-wall fin narrowing (zero pasted ellipsoid protrusions!)
+
+  // Crisp sculpted canyon-wall buttresses at z = 2.86 / 3.22 framing 45° corners cleanly
   const sideR = smoothstep(float(-0.2), float(0.6), relX);
   const sideL = smoothstep(float(-0.2), float(0.6), relX.negate());
-  const zR = p.z.sub(3.22).div(1.15);
-  const zL = p.z.sub(2.86).div(1.10);
+  const zR = p.z.sub(3.22).div(1.12);
+  const zL = p.z.sub(2.86).div(1.08);
   const finPinch = sideR
-    .mul(0.42)
+    .mul(0.44)
     .mul(exp(zR.mul(zR).negate()))
-    .mul(float(0.78).add(sin(p.y.mul(1.25).add(0.4)).mul(0.22)))
+    .mul(float(0.82).add(sin(p.y.mul(1.4).add(0.4)).mul(0.18)))
     .add(
       sideL
-        .mul(0.40)
+        .mul(0.42)
         .mul(exp(zL.mul(zL).negate()))
-        .mul(float(0.78).add(cos(p.y.mul(1.35).sub(0.3)).mul(0.22)))
+        .mul(float(0.82).add(cos(p.y.mul(1.4).sub(0.3)).mul(0.18)))
     );
-  const mouthOpen = exp(max(float(0.0), p.z).mul(-0.50)).mul(0.72);
-  const rimT = max(float(0.0), p.y.sub(1.25));
-  const skyFlare = rimT.mul(0.50).add(rimT.mul(rimT).mul(0.28));
-  const basinOpen = smoothstep(float(7.8), float(14.5), p.z).mul(2.75);
-  const canyonHalfW = float(1.72)
+  const mouthOpen = exp(max(float(0.0), p.z).mul(-0.52)).mul(0.72);
+  const rimT = max(float(0.0), p.y.sub(1.30));
+  const skyFlare = rimT.mul(0.56).add(rimT.mul(rimT).mul(0.26));
+  const basinOpen = smoothstep(float(7.4), float(12.6), p.z).mul(3.45);
+  const canyonHalfW = float(1.74)
     .add(mouthOpen)
     .add(sweepWave)
-    .add(strataLedge)
+    .add(strataShelf)
     .add(skyFlare)
     .add(basinOpen)
     .sub(finPinch);
   const dWalls = canyonHalfW.sub(abs(relX)).mul(0.80);
 
-  // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 5.85
-  // Sculpted crown around +1.04 with rounded water-eroded soffit cleanly framed from both 4° zoom & 17° elevated views
-  const ax = p.x.sub(0.06);
+  // High sculpted natural sandstone bridge spanning cleanly over the canyon at z = 5.85 (soffit at y ~ +0.44)
+  const ax = p.x.sub(0.04);
   const az = p.z.sub(5.85);
-  const archCrownY = float(1.04).sub(ax.mul(ax).mul(0.24)).add(sin(ax.mul(1.8)).mul(0.045));
-  const archHalfThickY = float(0.12)
-    .add(cos(ax.mul(1.4)).mul(0.055))
-    .add(sin(az.mul(2.0)).mul(0.018));
-  const archHalfThickZ = float(0.18).add(cos(ax.mul(1.1)).mul(0.05));
+  const archCrownY = float(0.86).sub(ax.mul(ax).mul(0.22)).add(sin(ax.mul(2.2)).mul(0.025));
+  const archHalfThickY = float(0.16).add(cos(ax.mul(1.4)).mul(0.045));
+  const archHalfThickZ = float(0.24).add(cos(ax.mul(1.2)).mul(0.04));
   const dArchCore = sdBox3Tsl(
     vec3(ax, p.y.sub(archCrownY), az),
     vec3(3.65, archHalfThickY, archHalfThickZ)
-  ).sub(0.48);
-  const dArch = dArchCore.mul(0.80);
+  ).sub(0.26);
+  const dArch = dArchCore.mul(0.84);
 
-  // Terraced golden-hour sandstone monument buttes & distant mesa ridge framing the vista beyond the arch
-  const butteLeft = sdBox3Tsl(vec3(p.x.add(2.55), p.y.add(0.25), p.z.sub(14.4)), vec3(1.35, 2.35, 1.65)).sub(0.32);
-  const butteRight = sdBox3Tsl(vec3(p.x.sub(2.95), p.y.sub(0.05), p.z.sub(16.0)), vec3(1.45, 2.75, 1.85)).sub(0.35);
-  const mesaRidgeY = float(2.65)
-    .add(sin(p.x.mul(0.36).add(0.4)).mul(0.65))
-    .add(cos(p.x.mul(0.92)).mul(0.28));
-  const dMesaBack = sdBox3Tsl(
-    vec3(p.x, p.y.sub(mesaRidgeY.mul(0.5).sub(0.9)), p.z.sub(21.5)),
-    vec3(float(12.0), mesaRidgeY.mul(0.5).add(1.1), float(1.8))
-  ).sub(0.35);
+  // Monumental Sunlit Rock-Hewn Desert Sun-Sanctuary Facade framed squarely beneath the natural bridge (z = 11.4..14.6)
+  const dStair1 = sdBox3Tsl(vec3(p.x, p.y.add(1.62), p.z.sub(11.6)), vec3(1.55, 0.16, 0.95)).sub(0.015);
+  const dStair2 = sdBox3Tsl(vec3(p.x, p.y.add(1.38), p.z.sub(12.3)), vec3(1.28, 0.16, 0.72)).sub(0.015);
+  const dStair3 = sdBox3Tsl(vec3(p.x, p.y.add(1.14), p.z.sub(12.9)), vec3(1.02, 0.16, 0.52)).sub(0.015);
+  const dSanctuaryStairs = min(dStair1, min(dStair2, dStair3));
+
+  // Twin chiseled rose-sandstone temple pylon towers + overhanging cavetto cornice + carved dark sanctuary portal
+  const pyTowerX = abs(p.x).sub(1.32);
+  const dPylons = sdBox3Tsl(vec3(pyTowerX, p.y.add(0.02), p.z.sub(14.0)), vec3(0.68, 1.78, 0.68)).sub(0.04);
+  const dLintelMain = sdBox3Tsl(vec3(p.x, p.y.sub(0.98), p.z.sub(13.95)), vec3(2.08, 0.24, 0.74)).sub(0.03);
+  const dCorniceTop = sdBox3Tsl(vec3(p.x, p.y.sub(1.34), p.z.sub(13.86)), vec3(2.24, 0.14, 0.86)).sub(0.025);
+  const dTempleBack = sdBox3Tsl(vec3(p.x, p.y.add(0.05), p.z.sub(14.62)), vec3(1.45, 1.72, 0.42)).sub(0.02);
+  const dPortalCut = sdBox3Tsl(vec3(p.x, p.y.add(0.42), p.z.sub(14.22)), vec3(0.64, 1.12, 0.56));
+  const dTempleWall = max(dTempleBack, dPortalCut.negate());
+  const dStele = sdBox3Tsl(vec3(p.x, p.y.sub(1.88), p.z.sub(14.1)), vec3(0.34, 0.46, 0.34)).sub(0.03);
+  const dTemple = min(
+    dSanctuaryStairs,
+    min(dPylons, min(dLintelMain, min(dCorniceTop, min(dTempleWall, dStele))))
+  );
+
+  // Crisp flat-topped Monument-Valley stratified red-rock mesas framing the sunset horizon beyond the sanctuary
+  const butteLeft = sdBox3Tsl(vec3(p.x.add(3.85), p.y.sub(0.35), p.z.sub(18.2)), vec3(1.55, 2.35, 1.55)).sub(0.14);
+  const butteRight = sdBox3Tsl(vec3(p.x.sub(4.15), p.y.sub(0.55), p.z.sub(19.6)), vec3(1.65, 2.65, 1.65)).sub(0.14);
+  const dMesaBack = sdBox3Tsl(vec3(p.x, p.y.sub(0.45), p.z.sub(23.6)), vec3(12.0, 2.45, 1.6)).sub(0.18);
   const dMesas = min(dMesaBack, min(butteLeft, butteRight));
 
-  const dRock = sminTsl(dWalls, dArch, float(0.34));
-  return min(dFloor, min(dRock, dMesas));
+  const dRock = sminTsl(dWalls, dArch, float(0.08));
+  const dTempleAndCauseway = min(dCauseway, dTemple);
+  const dTotal = min(dFloor, min(dRock, min(dTempleAndCauseway, dMesas)));
+
+  return vec4(dTotal, dFloor, dTempleAndCauseway, dMesas);
+});
+
+const westCanyonSdf = Fn(([p_in]: [TslNode]) => {
+  return westCanyonParts(p_in).x;
 });
 
 const westCanyonNormal = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
-  const e = float(0.0042);
+  const e = float(0.0038);
   const k1 = vec3(1.0, -1.0, -1.0);
   const k2 = vec3(-1.0, -1.0, 1.0);
   const k3 = vec3(-1.0, 1.0, -1.0);
@@ -1037,123 +1227,192 @@ export function createPortalMaterials(): PortalMaterials {
   const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
 
   // ---------------------------------------------------------------------------
-  // 1. Honed Volcanic Basalt Exterior Masonry (Tight Value Range + Fine Vesicular Relief)
+  // 1. Mirror-Honed Obsidian-Gabbro Exterior Stone (High-Gloss Polish + Hairline Calcite Veins)
   // ---------------------------------------------------------------------------
-  const matteBasalt = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.08,
-    roughness: 0.66,
-    envMapIntensity: 1.08,
+  const matteBasalt = new THREE.MeshPhysicalNodeMaterial({
+    metalness: 0.06,
+    roughness: 0.22,
+    clearcoat: 0.86,
+    clearcoatRoughness: 0.072,
+    ior: 1.58,
+    envMapIntensity: 1.65,
   });
   {
-    const fineGrain = mineralToothFbm(positionLocal, float(68.0));
-    const mineralTooth = mineralToothFbm(positionLocal.add(vec3(3.1, 5.7, 2.4)), float(142.0));
-    const microPitNoise = mineralToothFbm(positionLocal.add(vec3(8.4, 1.9, 6.3)), float(96.0));
-    const subtleBed = mineralToothFbm(
-      vec3(positionLocal.x.mul(16.0), positionLocal.y.mul(32.0), positionLocal.z.mul(16.0)),
-      float(1.0)
-    );
+    const fineGrain = mineralToothFbm(positionLocal, float(62.0));
+    const crystalFleck = mineralToothFbm(positionLocal.add(vec3(3.1, 5.7, 2.4)), float(152.0));
+    const veinWarp = mineralToothFbm(positionLocal.add(vec3(6.2, 2.8, 4.5)), float(7.5));
 
-    // Tight honed-basalt value range eliminates cloudy low-frequency blotches
-    const basaltDeep = vec3(0.036, 0.040, 0.047);
-    const basaltHoned = vec3(0.054, 0.058, 0.066);
-    const pitMask = invSmoothstep(0.18, 0.30, microPitNoise);
-    const feldsparGlint = smoothstep(float(0.80), float(0.96), mineralTooth).mul(0.015);
+    // Broken diagonal hairline white-calcite mineral veins (modulated by organic fracture gate so veins never form closed contour rings!)
+    const veinBreak = smoothstep(float(0.32), float(0.84), mineralToothFbm(positionLocal.add(vec3(11.4, 4.2, 7.9)), float(5.2)));
+    const veinPhaseA = positionLocal.x
+      .mul(7.2)
+      .add(positionLocal.y.mul(10.8))
+      .sub(positionLocal.z.mul(6.2))
+      .add(veinWarp.mul(4.2));
+    const veinPhaseB = positionLocal.z
+      .mul(8.8)
+      .sub(positionLocal.y.mul(7.4))
+      .add(positionLocal.x.mul(4.8))
+      .add(fineGrain.mul(2.6));
+    const hairlineA = pow(max(float(0.0), float(1.0).sub(abs(sin(veinPhaseA)))), 18.0).mul(veinBreak);
+    const hairlineB = pow(max(float(0.0), float(1.0).sub(abs(sin(veinPhaseB)))), 22.0).mul(float(1.0).sub(veinBreak.mul(0.5)));
+    const veinMask = clamp(hairlineA.mul(0.75).add(hairlineB.mul(0.40)), float(0.0), float(1.0));
+
+    // Subtle 45° chamfer highlight lift where surface normal tilts off cardinal cube axes
+    const nAbs = abs(normalize(normalLocal));
+    const maxAxis = max(nAbs.x, max(nAbs.y, nAbs.z));
+    const chamferPolish = smoothstep(float(0.06), float(0.36), float(1.0).sub(maxAxis));
+
+    // Deep obsidian-gabbro base with crystalline azurite/celadon depth flecks & mica glints
+    const obsidianDeep = mix(vec3(0.020, 0.024, 0.031), cAzurite.mul(0.14), float(0.18));
+    const obsidianHoned = mix(vec3(0.040, 0.046, 0.055), cCeladon.mul(0.16), float(0.12));
+    const micaGlint = smoothstep(float(0.84), float(0.97), crystalFleck).mul(0.038);
 
     const stoneTone = mix(
-      basaltDeep,
-      basaltHoned,
-      smoothstep(float(0.28), float(0.76), fineGrain.mul(0.65).add(subtleBed.mul(0.35)))
-    );
-    matteBasalt.colorNode = stoneTone
-      .mul(float(1.0).sub(pitMask.mul(0.28)))
-      .add(cWarmKaolin.mul(feldsparGlint));
-    matteBasalt.normalNode = perturbNormal3DFbm(normalLocal, positionLocal, float(76.0), float(0.036));
+      obsidianDeep,
+      obsidianHoned,
+      smoothstep(float(0.24), float(0.78), fineGrain.mul(0.58).add(veinWarp.mul(0.42)))
+    ).add(vec3(0.012, 0.014, 0.018).mul(chamferPolish));
+
+    const veinCol = mix(cWarmKaolin.mul(0.42), cBoneCalcite.mul(0.58), chamferPolish.mul(0.4).add(0.4));
+    matteBasalt.colorNode = mix(stoneTone, veinCol, veinMask.mul(0.34)).add(cBoneCalcite.mul(micaGlint));
+    matteBasalt.normalNode = perturbNormal3DFbm(normalLocal, positionLocal, float(88.0), float(0.011));
     matteBasalt.roughnessNode = clamp(
-      float(0.64)
-        .add(fineGrain.sub(0.5).mul(0.10))
-        .add(pitMask.mul(0.16))
-        .sub(feldsparGlint.mul(4.5)),
-      0.52,
-      0.84
+      float(0.24)
+        .add(fineGrain.sub(0.5).mul(0.08))
+        .sub(chamferPolish.mul(0.07))
+        .sub(micaGlint.mul(2.5))
+        .add(veinMask.mul(0.06)),
+      0.14,
+      0.34
+    );
+    matteBasalt.clearcoatRoughnessNode = clamp(
+      float(0.072).sub(chamferPolish.mul(0.024)).add(fineGrain.sub(0.5).mul(0.025)),
+      0.040,
+      0.11
     );
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Darker Honed Basalt Accent Reveals (Recessed Jambs + Compass Bed + Portal Spill Light)
+  // 2. Mirror-Polished Dark Obsidian Accent Reveals (Recessed Jambs + Compass Bed + Portal Spill)
   // ---------------------------------------------------------------------------
-  const basaltAccent = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.12,
-    roughness: 0.54,
-    envMapIntensity: 1.15,
-  });
-  {
-    const grain = mineralToothFbm(positionLocal, float(82.0));
-    basaltAccent.colorNode = mix(
-      vec3(0.022, 0.026, 0.032),
-      vec3(0.038, 0.043, 0.050),
-      smoothstep(float(0.25), float(0.78), grain)
-    );
-    basaltAccent.normalNode = perturbNormal3DFbm(normalLocal, positionLocal, float(88.0), float(0.022));
-    basaltAccent.roughnessNode = clamp(float(0.52).add(grain.sub(0.5).mul(0.09)), 0.42, 0.65);
-    // Subtle physically-grounded portal-world bounce onto recessed stone window cheeks
-    basaltAccent.emissiveNode = computeRecessedPortalSpill(positionLocal, normalLocal, uTime, float(0.068));
-  }
-
-  // ---------------------------------------------------------------------------
-  // 3. Precision-Machined Brushed Satin Brass (Directional Micro-Brushing + Inner Rim Spill)
-  // ---------------------------------------------------------------------------
-  const satinBrass = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.92,
-    roughness: 0.21,
-    envMapIntensity: 1.38,
-  });
-  {
-    // Fine anisotropic-feeling machined brushing streaks (tight reflectance -> zero cloudy spots)
-    const brushCoord = vec3(
-      positionLocal.x.mul(180.0),
-      positionLocal.y.mul(42.0),
-      positionLocal.z.mul(180.0)
-    );
-    const fineBrush = mineralToothFbm(brushCoord, float(1.0));
-    const microSatin = mineralToothFbm(positionLocal.add(vec3(4.3, 2.1, 6.7)), float(155.0));
-    const brassAged = vec3(0.62, 0.48, 0.22);
-    const brassBright = vec3(0.80, 0.65, 0.32);
-
-    satinBrass.colorNode = mix(
-      brassAged,
-      brassBright,
-      smoothstep(float(0.26), float(0.76), fineBrush.mul(0.55).add(microSatin.mul(0.45)))
-    );
-    satinBrass.normalNode = perturbNormal3DFbm(normalLocal, brushCoord.mul(0.45), float(2.4), float(0.0045));
-    satinBrass.roughnessNode = clamp(
-      float(0.20).add(fineBrush.sub(0.5).mul(0.05)).add(microSatin.sub(0.5).mul(0.025)),
-      0.16,
-      0.27
-    );
-    // Subtle warm/cool portal light kissing only the inner recessed brass window bore
-    satinBrass.emissiveNode = computeRecessedPortalSpill(positionLocal, normalLocal, uTime, float(0.085));
-  }
-
-  // ---------------------------------------------------------------------------
-  // 4. Patinated Dark-Brass Fasteners & Compass Center Pin
-  // ---------------------------------------------------------------------------
-  const darkBrassFastener = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.86,
-    roughness: 0.30,
-    envMapIntensity: 1.22,
+  const basaltAccent = new THREE.MeshPhysicalNodeMaterial({
+    metalness: 0.10,
+    roughness: 0.17,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.052,
+    ior: 1.60,
+    envMapIntensity: 1.75,
   });
   {
     const grain = mineralToothFbm(positionLocal, float(92.0));
-    darkBrassFastener.colorNode = mix(
-      vec3(0.26, 0.20, 0.10),
-      vec3(0.44, 0.34, 0.16),
-      smoothstep(float(0.25), float(0.75), grain)
+    const veinWarp = mineralToothFbm(positionLocal.add(vec3(2.4, 7.1, 3.8)), float(9.0));
+    const vein = pow(
+      max(
+        float(0.0),
+        float(1.0).sub(abs(sin(positionLocal.x.mul(10.0).add(positionLocal.z.mul(8.5)).add(veinWarp.mul(5.0)))))
+      ),
+      22.0
     );
-    darkBrassFastener.roughnessNode = clamp(float(0.30).add(grain.sub(0.5).mul(0.06)), 0.24, 0.38);
+    const darkObsidian = mix(
+      vec3(0.013, 0.016, 0.022),
+      vec3(0.028, 0.034, 0.043),
+      smoothstep(float(0.24), float(0.78), grain)
+    );
+    basaltAccent.colorNode = mix(darkObsidian, cWarmKaolin.mul(0.32), vein.mul(0.22));
+    basaltAccent.normalNode = perturbNormal3DFbm(normalLocal, positionLocal, float(98.0), float(0.008));
+    basaltAccent.roughnessNode = clamp(float(0.17).add(grain.sub(0.5).mul(0.06)), 0.11, 0.25);
+    // Physically-grounded portal-world bounce light kissing the polished recessed stone window cheeks
+    basaltAccent.emissiveNode = computeRecessedPortalSpill(positionLocal, normalLocal, uTime, float(0.095));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Multi-Zone Burnished Museum Bronze & Patina Brass (Gleaming Bevels + Subtle Crevice Verdigris)
+  // ---------------------------------------------------------------------------
+  const satinBrass = new THREE.MeshPhysicalNodeMaterial({
+    metalness: 0.93,
+    roughness: 0.18,
+    clearcoat: 0.40,
+    clearcoatRoughness: 0.10,
+    envMapIntensity: 1.62,
+  });
+  {
+    const brushCoord = vec3(
+      positionLocal.x.mul(195.0),
+      positionLocal.y.mul(48.0),
+      positionLocal.z.mul(195.0)
+    );
+    const fineBrush = mineralToothFbm(brushCoord, float(1.0));
+    const microSatin = mineralToothFbm(positionLocal.add(vec3(4.3, 2.1, 6.7)), float(140.0));
+    const patinaField = mineralToothFbm(positionLocal.add(vec3(9.1, 3.7, 2.3)), float(16.0));
+
+    // Detect proud beveled/curved edges vs flat recessed zones for authentic hand-burnished relief
+    const nAbs = abs(normalize(normalLocal));
+    const maxAxis = max(nAbs.x, max(nAbs.y, nAbs.z));
+    const bevelEdge = smoothstep(float(0.05), float(0.38), float(1.0).sub(maxAxis));
+
+    // Subtle localized bronze aging & delicate verdigris-malachite patina nestled inside corner & flange seams
+    const nearCornerSeam = smoothstep(float(0.68), float(0.76), abs(positionLocal.x))
+      .mul(smoothstep(float(0.68), float(0.76), abs(positionLocal.z)));
+    const nearTopOrBotCap = smoothstep(float(0.73), float(0.77), abs(positionLocal.y));
+    const seamPocket = max(nearCornerSeam, nearTopOrBotCap.mul(0.55)).mul(float(1.0).sub(bevelEdge.mul(0.85)));
+    const patinaMask = smoothstep(float(0.42), float(0.82), patinaField).mul(seamPocket).mul(0.52);
+
+    // Rich museum gold-bronze spectrum: burnished bright gold on bevels, warm aged bronze on flats, dark umber/verdigris in crevices
+    const agedBronze = mix(vec3(0.56, 0.42, 0.18), cRawUmber.mul(1.15), float(0.18));
+    const brushedGold = mix(cYellowOchre.mul(1.06), cBoneCalcite.mul(0.95), float(0.18));
+    const burnishedRim = mix(cYellowOchre.mul(1.22), cBoneCalcite.mul(1.05), float(0.34));
+    const verdigrisOxide = mix(cRawUmber.mul(0.28), cVerdigris.mul(0.62), float(0.62));
+
+    const metalBase = mix(
+      agedBronze,
+      brushedGold,
+      smoothstep(float(0.24), float(0.76), fineBrush.mul(0.55).add(microSatin.mul(0.45)))
+    );
+    const withBurnish = mix(metalBase, burnishedRim, bevelEdge.mul(0.72));
+
+    satinBrass.colorNode = mix(withBurnish, verdigrisOxide, patinaMask);
+    satinBrass.metalnessNode = mix(float(0.94), float(0.46), patinaMask);
+    satinBrass.normalNode = perturbNormal3DFbm(normalLocal, brushCoord.mul(0.45), float(2.2), float(0.004));
+    satinBrass.roughnessNode = clamp(
+      float(0.18)
+        .add(fineBrush.sub(0.5).mul(0.045))
+        .sub(bevelEdge.mul(0.075))
+        .add(patinaMask.mul(0.28)),
+      0.095,
+      0.44
+    );
+    satinBrass.emissiveNode = computeRecessedPortalSpill(positionLocal, normalLocal, uTime, float(0.11));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. Aged Oil-Rubbed Bronze Fasteners & Compass Boss (Burnished Crowns + Verdigris Collar Seat)
+  // ---------------------------------------------------------------------------
+  const darkBrassFastener = new THREE.MeshPhysicalNodeMaterial({
+    metalness: 0.88,
+    roughness: 0.24,
+    clearcoat: 0.36,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.48,
+  });
+  {
+    const grain = mineralToothFbm(positionLocal, float(96.0));
+    const nAbs = abs(normalize(normalLocal));
+    const crownWear = smoothstep(float(0.08), float(0.42), float(1.0).sub(max(nAbs.x, max(nAbs.y, nAbs.z))));
+    const darkBronze = mix(vec3(0.22, 0.16, 0.08), vec3(0.42, 0.31, 0.14), smoothstep(float(0.24), float(0.76), grain));
+    const burnishedCrown = mix(cYellowOchre.mul(1.04), cBoneCalcite.mul(0.92), float(0.24));
+    const baseVerdigris = smoothstep(float(0.68), float(0.92), grain).mul(float(1.0).sub(crownWear)).mul(0.26);
+    darkBrassFastener.colorNode = mix(mix(darkBronze, burnishedCrown, crownWear.mul(0.58)), cVerdigris.mul(0.54), baseVerdigris);
+    darkBrassFastener.metalnessNode = mix(float(0.90), float(0.52), baseVerdigris);
+    darkBrassFastener.roughnessNode = clamp(
+      float(0.24).sub(crownWear.mul(0.09)).add(baseVerdigris.mul(0.26)).add(grain.sub(0.5).mul(0.05)),
+      0.13,
+      0.42
+    );
   }
 
   // ===========================================================================
-  // PORTAL WORLD 0 — NORTH (+Z): SUNLIT MEDITERRANEAN TRAVERTINE COLONNADE
+  // PORTAL WORLD 0 — NORTH (+Z): POLISHED WHITE MARBLE & CHISEL-SCULPTED BLEACHED SANDSTONE COLONNADE
   // ===========================================================================
   const portalNorth = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide });
   portalNorth.colorNode = Fn(() => {
@@ -1166,7 +1425,7 @@ export function createPortalMaterials(): PortalMaterials {
     const sunShiftY = ptr.y.mul(hoverW).mul(0.12);
     const sunDir = normalize(vec3(float(0.68).add(sunShiftX), float(0.64).add(sunShiftY), float(-0.30)));
 
-    // Analytical floor plane guard prevents grazing-ray step exhaustion across deep inlaid colonnade floor!
+    // Analytical floor plane guard prevents grazing-ray step exhaustion across deep inlaid colonnade floor
     const floorY = float(-1.76);
     const tFloorRaw = floorY.sub(ro.y).div(rd.y.lessThan(-1e-4).select(rd.y, float(-1.0)));
     const hitsFloorPlane = rd.y
@@ -1193,39 +1452,64 @@ export function createPortalMaterials(): PortalMaterials {
       });
     });
 
-    // If a grazing floor ray reached the analytical floor plane without intersecting a column first, lock cleanly onto the floor!
     If(hit.lessThan(0.5).and(hitsFloorPlane).and(t.greaterThan(tFloor.sub(0.35))), () => {
       t.assign(tFloor);
       hit.assign(1.0);
     });
 
-    // Crisp Mediterranean morning sky: radiant ivory-white horizon rising to airy pale cerulean-Azurite zenith
-    // (Strong daylight cool-sky contrast vs the crimson-amber sunset of West canyon!)
-    const skyElev = clamp(rd.y.mul(1.25).add(0.18), 0.0, 1.0);
-    const sunAlign = max(float(0.0), dot(rd, sunDir));
-    const paleCerulean = mix(cBoneCalcite.mul(0.86), cAzurite.mul(2.25), float(0.52));
-    const horizonBright = mix(cBoneCalcite.mul(1.18), cWarmKaolin.mul(1.04), float(0.14));
-    const skyCol = mix(horizonBright, paleCerulean, pow(skyElev, 0.72))
-      .add(cBoneCalcite.mul(pow(sunAlign, 12.0).mul(0.72)));
+    // Crisp Mediterranean morning sky: radiant ivory-white horizon rising to airy cerulean zenith
+    const evalNorthSky = (dir: TslNode) => {
+      const skyElev = clamp(dir.y.mul(1.25).add(0.18), 0.0, 1.0);
+      const sunAlign = max(float(0.0), dot(dir, sunDir));
+      const paleCerulean = mix(cBoneCalcite.mul(0.86), cAzurite.mul(2.28), float(0.54));
+      const horizonBright = mix(cBoneCalcite.mul(1.20), cWarmKaolin.mul(1.04), float(0.12));
+      return mix(horizonBright, paleCerulean, pow(skyElev, 0.72))
+        .add(cBoneCalcite.mul(pow(sunAlign, 12.0).mul(0.75)));
+    };
 
-    const finalCol = skyCol.toVar();
+    const paleCerulean = mix(cBoneCalcite.mul(0.86), cAzurite.mul(2.28), float(0.54));
+    const horizonBright = mix(cBoneCalcite.mul(1.20), cWarmKaolin.mul(1.04), float(0.12));
+    const finalCol = evalNorthSky(rd).toVar();
 
     If(hit.greaterThan(0.5), () => {
       const pHit = ro.add(rd.mul(t));
       const nGeom = northColonnadeNormal(pHit);
+      const parts = northColonnadeParts(pHit);
 
-      const grain = mineralToothFbm(pHit, float(3.2));
-      const finePore = mineralToothFbm(pHit.add(vec3(4.1, 7.3, 2.2)), float(13.5));
+      const grain = mineralToothFbm(pHit, float(3.4));
+      const finePore = mineralToothFbm(pHit.add(vec3(4.1, 7.3, 2.2)), float(14.0));
 
-      const isFloor = invSmoothstep(-1.755, -1.70, pHit.y).mul(
+      const isFloor = invSmoothstep(-1.752, -1.70, pHit.y).mul(
         smoothstep(float(0.72), float(0.95), nGeom.y)
       );
-      const isThresholdStep = invSmoothstep(0.45, 0.52, pHit.z).mul(
-        invSmoothstep(-1.71, -1.66, pHit.y)
+      const isPolishedMarbleElem = invSmoothstep(0.010, 0.026, parts.y)
+        .mul(parts.y.lessThan(parts.z.add(0.006)).select(float(1.0), float(0.0)))
+        .mul(float(1.0).sub(isFloor));
+
+      // 1. Mirror-Polished Veined White Carrara Marble (columns, capitals, archivolts, threshold & inlaid floor)
+      const marbleWarp = mineralToothFbm(pHit.mul(1.15).add(vec3(2.3, 5.1, 1.7)), float(2.2));
+      const veinFieldA = sin(
+        pHit.x.mul(3.6).add(pHit.y.mul(2.5)).add(pHit.z.mul(1.8)).add(marbleWarp.mul(5.2))
+      );
+      const veinFieldB = sin(
+        pHit.z.mul(4.2).sub(pHit.y.mul(3.1)).add(pHit.x.mul(2.2)).add(grain.mul(4.0))
+      );
+      const carraraVein = clamp(
+        pow(max(float(0.0), float(1.0).sub(abs(veinFieldA))), 12.0).mul(0.85)
+          .add(pow(max(float(0.0), float(1.0).sub(abs(veinFieldB))), 18.0).mul(0.55)),
+        float(0.0),
+        float(1.0)
+      );
+      const goldWhisperVein = pow(max(float(0.0), float(1.0).sub(abs(veinFieldB))), 26.0);
+      const coolVeinCol = mix(cAzurite.mul(0.58), cRawUmber.mul(0.52), float(0.46));
+      const carraraBase = mix(cBoneCalcite.mul(1.10), cWarmKaolin.mul(1.02), grain.mul(0.22));
+      const veinedCarrara = mix(
+        mix(carraraBase, coolVeinCol, carraraVein.mul(0.32)),
+        cYellowOchre.mul(0.98),
+        goldWhisperVein.mul(0.18)
       );
 
-      // Architectural inlaid travertine courtyard floor:
-      // Wide central Bone-Calcite flagstone slabs framed by dark Raw-Umber runner borders & Ochre medallions
+      // Inlaid Mirror-Polished Carrara Marble Courtyard Floor (wide veined slabs + dark runner + gold-ochre diamond cabochons)
       const absX = abs(pHit.x);
       const borderBand = smoothstep(float(1.10), float(1.14), absX).mul(
         invSmoothstep(1.24, 1.28, absX)
@@ -1238,97 +1522,150 @@ export function createPortalMaterials(): PortalMaterials {
       const checker = fract(tileU.add(tileV).mul(0.5).add(1024.0)).mul(2.0);
       const fU = abs(uT.sub(0.5));
       const fV = abs(vT.sub(0.5));
-      const grout = smoothstep(float(0.468), float(0.495), max(fU, fV));
-      // Small inlaid Yellow-Ochre diamond cabochons at slab corners
+      const grout = smoothstep(float(0.474), float(0.496), max(fU, fV));
       const cornerDist = length(vec2(float(0.5).sub(fU), float(0.5).sub(fV)));
       const diamondInlay = invSmoothstep(0.085, 0.115, cornerDist);
 
-      const brightMarble = mix(cBoneCalcite.mul(1.04), cWarmKaolin.mul(0.94), grain.mul(0.45));
-      const ivoryMarble = mix(cWarmKaolin.mul(0.88), cBoneCalcite.mul(0.96), finePore.mul(0.5));
-      const slabBase = mix(brightMarble, ivoryMarble, smoothstep(float(0.3), float(0.7), checker));
-      const withDiamond = mix(slabBase, cYellowOchre.mul(0.86), diamondInlay.mul(0.82));
-      const withRunner = mix(withDiamond, cRawUmber.mul(0.32), borderBand.mul(0.86));
+      const ivoryTile = mix(veinedCarrara.mul(0.94), cWarmKaolin.mul(0.98), float(0.28));
+      const slabBase = mix(veinedCarrara, ivoryTile, smoothstep(float(0.3), float(0.7), checker));
+      const withDiamond = mix(slabBase, cYellowOchre.mul(0.92), diamondInlay.mul(0.84));
+      const withRunner = mix(withDiamond, mix(cAzurite.mul(0.26), cRawUmber.mul(0.24), float(0.52)), borderBand.mul(0.88));
       const floorAlbedo = mix(withRunner, cRawUmber.mul(0.24), grout.mul(0.86));
 
-      // Honed Roman travertine columns, arcades, niches & triumphal arch with sedimentary banding
-      const veinCoord = pHit.y.mul(7.2).add(grain.mul(2.4)).add(sin(pHit.z.mul(0.8)).mul(0.35));
-      const band = sin(veinCoord).mul(0.5).add(0.5);
-      const ashlarY = abs(fract(pHit.y.mul(1.45).add(1024.0)).sub(0.5));
-      const stoneJoint = smoothstep(float(0.475), float(0.496), ashlarY).mul(
-        smoothstep(float(1.65), float(1.9), abs(pHit.x))
-      );
-      const travertineBase = mix(
-        cWarmKaolin.mul(0.92),
-        cBoneCalcite.mul(1.08),
-        band.mul(0.48).add(finePore.mul(0.52))
-      );
-      const leftWallTint = mix(
-        travertineBase,
-        mix(cWarmKaolin.mul(0.88), cYellowOchre.mul(0.82), float(0.28)),
-        invSmoothstep(-4.42, -4.05, pHit.x)
-      );
-      const wallAlbedo = mix(leftWallTint, cRawUmber.mul(0.45), stoneJoint.mul(0.45));
+      // 2. Fresh Chisel-Sculpted Bleached Sandstone Masonry (spandrels, coffers, cornice, gallery wall, triumphal arch)
+      const alongWall = abs(nGeom.z).greaterThan(abs(nGeom.x)).select(pHit.x, pHit.z);
+      const ashU = alongWall.mul(0.95).add(1024.0);
+      const ashV = pHit.y.mul(1.85).add(1024.0);
+      const ashShift = fract(floor(ashV).mul(0.5).add(1024.0));
+      const uAsh = fract(ashU.add(ashShift).add(1024.0));
+      const vAsh = fract(ashV);
+      const ashMortarU = smoothstep(float(0.468), float(0.495), abs(uAsh.sub(0.5)));
+      const ashMortarV = smoothstep(float(0.462), float(0.494), abs(vAsh.sub(0.5)));
+      const ashJoint = max(ashMortarU, ashMortarV);
+      const blockTint = fract(abs(sin(floor(ashU).mul(17.13).add(floor(ashV).mul(61.71))).mul(43758.5453)));
 
-      const thresholdAlbedo = mix(cBoneCalcite.mul(0.98), cWarmKaolin.mul(0.90), grain.mul(0.5));
-      const albedo = mix(mix(wallAlbedo, floorAlbedo, isFloor), thresholdAlbedo, isThresholdStep);
+      // Diagonal mason's drove-chisel tooling striations carved cleanly across fresh bleached sandstone blocks
+      const chiselPhase = alongWall.mul(42.0).add(pHit.y.mul(26.0)).add(blockTint.mul(6.28));
+      const chiselMark = sin(chiselPhase).mul(0.5).add(0.5);
+      const bleachedSand = mix(
+        mix(cWarmKaolin.mul(0.94), cYellowOchre.mul(0.88), float(0.18).add(blockTint.mul(0.14))),
+        cBoneCalcite.mul(1.06),
+        finePore.mul(0.42).add(chiselMark.mul(0.24))
+      );
+      const sandstoneAlbedo = mix(bleachedSand, cRawUmber.mul(0.36), ashJoint.mul(0.54));
 
-      // Micro-normal travertine surface tooth + crisp inlaid floor grout bevels
-      const nMicro = applyPortalMicroNormal(nGeom, pHit, float(6.5), float(0.055));
+      const albedo = mix(mix(sandstoneAlbedo, veinedCarrara, isPolishedMarbleElem), floorAlbedo, isFloor);
+
+      // Surface micro-normals: mirror-smooth marble vs crisp drove-chisel & V-cut ashlar sandstone relief
+      const isAnyMarble = max(isFloor, isPolishedMarbleElem);
+      const microStrength = mix(float(0.072), float(0.012), isAnyMarble);
+      const nMicro = applyPortalMicroNormal(nGeom, pHit, mix(float(8.5), float(6.0), isAnyMarble), microStrength);
+      const chiselBump = vec3(
+        cos(chiselPhase).mul(0.055),
+        sin(vAsh.mul(float(Math.PI * 2.0))).mul(ashMortarV).mul(0.24),
+        cos(chiselPhase).mul(0.055)
+      ).mul(float(1.0).sub(isAnyMarble));
       const groutSlope = vec3(
-        sin(uT.mul(float(Math.PI * 2.0))).mul(smoothstep(float(0.44), float(0.495), fU)).mul(0.18),
+        sin(uT.mul(float(Math.PI * 2.0))).mul(smoothstep(float(0.45), float(0.496), fU)).mul(0.18),
         float(0.0),
-        sin(vT.mul(float(Math.PI * 2.0))).mul(smoothstep(float(0.44), float(0.495), fV)).mul(0.18)
-      );
-      const n = normalize(nMicro.add(groutSlope.mul(isFloor)));
+        sin(vT.mul(float(Math.PI * 2.0))).mul(smoothstep(float(0.45), float(0.496), fV)).mul(0.18)
+      ).mul(isFloor);
+      const n = normalize(nMicro.add(chiselBump).add(groutSlope));
 
-      // 16-step crisp geometric soft shadows from Mediterranean sun through arcade bays
+      // 18-step crisp geometric soft shadows from Mediterranean morning sun through sculpted arcade bays
       const sh = float(1.0).toVar();
       const ts = float(0.05).toVar();
-      Loop(16, () => {
+      Loop(18, () => {
         const hs = northColonnadeSdf(pHit.add(nGeom.mul(0.014)).add(sunDir.mul(ts)));
-        sh.assign(min(sh, clamp(hs.mul(9.5).div(ts), float(0.0), float(1.0))));
-        ts.addAssign(clamp(hs, float(0.06), float(0.75)));
-        If(sh.lessThan(0.012).or(ts.greaterThan(12.5)), () => {
+        sh.assign(min(sh, clamp(hs.mul(10.5).div(ts), float(0.0), float(1.0))));
+        ts.addAssign(clamp(hs, float(0.055), float(0.75)));
+        If(sh.lessThan(0.012).or(ts.greaterThan(13.0)), () => {
           Break();
         });
       });
 
-      // 2-tap analytical ambient occlusion carving crisp column flute & cornice creases
+      // 2-tap analytical ambient occlusion carving crisp 16-flute column grooves, archivolts & coffer seams
       const ao = clamp(
-        northColonnadeSdf(pHit.add(nGeom.mul(0.16)))
-          .div(0.16)
+        northColonnadeSdf(pHit.add(nGeom.mul(0.14)))
+          .div(0.14)
           .mul(0.58)
-          .add(northColonnadeSdf(pHit.add(nGeom.mul(0.48))).div(0.48).mul(0.42)),
+          .add(northColonnadeSdf(pHit.add(nGeom.mul(0.46))).div(0.46).mul(0.42)),
         0.22,
         1.0
       );
 
       const nDotL = max(float(0.0), dot(n, sunDir));
-      const sunCol = mix(cBoneCalcite, cYellowOchre, float(0.14)).mul(2.55);
+      const sunCol = mix(cBoneCalcite, cYellowOchre, float(0.12)).mul(2.58);
 
-      // Distinctively airy Mediterranean cool-sky shadow fill + clean sunlit marble bounce
-      const coolSkyFill = mix(cBoneCalcite.mul(0.48), cAzurite.mul(0.98), float(0.56))
+      // Airy Mediterranean cool-cerulean sky fill + sunlit marble floor up-bounce
+      const coolSkyFill = mix(cBoneCalcite.mul(0.48), cAzurite.mul(1.02), float(0.56))
         .mul(float(0.20).add(max(float(0.0), n.y.mul(0.5).add(0.5)).mul(0.20)));
-      const warmMarbleBounce = mix(cBoneCalcite, cYellowOchre, float(0.30))
-        .mul(float(0.13).add(max(float(0.0), n.y.negate()).mul(0.15)));
+      const warmMarbleBounce = mix(cBoneCalcite, cYellowOchre, float(0.24))
+        .mul(float(0.13).add(max(float(0.0), n.y.negate()).mul(0.16)));
 
-      // Honed marble specular reflection on floor slabs
+      // Crisp specular polish: mirror-honed marble (pow 92) vs fresh chiseled matte sandstone (pow 22)
       const halfV = normalize(sunDir.sub(rd));
-      const spec = pow(max(float(0.0), dot(n, halfV)), 38.0)
-        .mul(isFloor.mul(0.38).add(0.07))
-        .mul(sh);
+      const specExp = mix(float(22.0), float(92.0), isAnyMarble);
+      const specGain = mix(float(0.05), float(0.56).mul(float(1.0).sub(grout.mul(0.85))), isAnyMarble);
+      const spec = pow(max(float(0.0), dot(n, halfV)), specExp).mul(specGain).mul(sh);
 
-      const lit = albedo
+      // Marble Fresnel sky-sheen on polished fluted columns & moldings
+      const ndotv = clamp(dot(n, rd.negate()), float(0.0), float(1.0));
+      const marbleFresnel = pow(float(1.0).sub(ndotv), 4.0);
+      const colSheen = evalNorthSky(reflect(rd, n))
+        .mul(marbleFresnel.mul(0.24).mul(isPolishedMarbleElem));
+
+      const litBase = albedo
         .mul(sunCol.mul(nDotL.mul(sh)).add(coolSkyFill.add(warmMarbleBounce).mul(ao)))
-        .add(cBoneCalcite.mul(spec));
+        .add(cBoneCalcite.mul(spec))
+        .add(colSheen)
+        .toVar();
 
-      // Light, luminous airy Mediterranean perspective haze (keeps triumphal arch & distant sunlit rotunda crisp!)
-      const fogT = float(1.0).sub(exp(t.mul(-0.026)));
+      // Real 20-step reflected raymarch across the mirror-polished inlaid marble floor!
+      If(isFloor.greaterThan(0.5), () => {
+        const rdRefl = normalize(reflect(rd, n));
+        const tR = float(0.06).toVar();
+        const hitR = float(0.0).toVar();
+        Loop(20, () => {
+          const pR = pHit.add(rdRefl.mul(tR));
+          const dR = northColonnadeSdf(pR);
+          const epsR = max(float(0.012), tR.mul(0.0045));
+          If(dR.lessThan(epsR), () => {
+            hitR.assign(1.0);
+            Break();
+          });
+          tR.addAssign(max(epsR, dR.mul(0.95)));
+          If(tR.greaterThan(18.0), () => {
+            Break();
+          });
+        });
+
+        const reflCol = evalNorthSky(rdRefl).toVar();
+        If(hitR.greaterThan(0.5), () => {
+          const pR = pHit.add(rdRefl.mul(tR));
+          const nR = northColonnadeNormal(pR);
+          const nDotLR = max(float(0.0), dot(nR, sunDir));
+          const reflStone = mix(cWarmKaolin.mul(0.94), cBoneCalcite.mul(1.06), float(0.55));
+          const reflLit = reflStone.mul(
+            sunCol.mul(nDotLR.mul(0.72)).add(coolSkyFill.mul(0.85)).add(warmMarbleBounce.mul(0.80))
+          );
+          const fogR = float(1.0).sub(exp(tR.mul(-0.045)));
+          reflCol.assign(mix(reflLit, horizonBright.mul(0.95), clamp(fogR, 0.0, 0.72)));
+        });
+
+        const floorReflMix = clamp(float(0.08).add(marbleFresnel.mul(0.32)), 0.08, 0.38)
+          .mul(float(1.0).sub(grout.mul(0.92)))
+          .mul(float(1.0).sub(borderBand.mul(0.28)));
+        litBase.assign(mix(litBase, reflCol, floorReflMix));
+      });
+
+      // Light, luminous airy Mediterranean perspective haze
+      const fogT = float(1.0).sub(exp(t.mul(-0.024)));
       const hazeCol = mix(horizonBright.mul(0.94), paleCerulean.mul(0.96), float(0.38));
-      finalCol.assign(mix(lit, hazeCol, clamp(fogT, 0.0, 0.72)));
+      finalCol.assign(mix(litBase, hazeCol, clamp(fogT, 0.0, 0.70)));
     });
 
-    // 6-tap volumetric morning sunbeams slanting cleanly through the side arcade arches
+    // 6-tap volumetric morning sunbeams slanting cleanly through the sculpted arcade arches
     const shaftAccum = float(0.0).toVar();
     const maxShaftT = min(t, float(18.0));
     for (let s = 0; s < 6; s++) {
@@ -1344,7 +1681,6 @@ export function createPortalMaterials(): PortalMaterials {
         float(0.72),
         northColonnadeSdf(pBeam.add(sunDir.mul(1.85)))
       );
-      // Subtle floating sunlit dust mote sparkle inside active sunbeams
       const moteNoise = mineralToothFbm(
         pBeam.add(vec3(0.0, uTime.mul(-0.08), uTime.mul(0.04))),
         float(2.4)
@@ -1352,17 +1688,16 @@ export function createPortalMaterials(): PortalMaterials {
       const moteLift = float(0.85).add(smoothstep(float(0.62), float(0.92), moteNoise).mul(0.55));
       shaftAccum.addAssign(bayWave.mul(inGallery).mul(sunClear).mul(moteLift).mul(0.032));
     }
-    const shaftWarmth = mix(cBoneCalcite, cYellowOchre, float(0.32)).mul(
+    const shaftWarmth = mix(cBoneCalcite, cYellowOchre, float(0.30)).mul(
       shaftAccum.mul(float(1.0).add(hoverW.mul(0.28)))
     );
 
-    // Distance-gated reveal shadow: kisses foreground floor/step right inside frame without darkening distant sky
     const nearFrameAo = mix(float(1.0), edgeAo, exp(t.mul(-0.85)));
     return toneMapMineral(finalCol.add(shaftWarmth).mul(nearFrameAo));
   })();
 
   // ===========================================================================
-  // PORTAL WORLD 1 — EAST (+X): PLUNGING MIDNIGHT LAPIS SPIRAL STAIRWELL
+  // PORTAL WORLD 1 — EAST (+X): POLISHED LAPIS LAZULI, IMMACULATE GOLD SPIRAL STAIRCASE & CARVED IVORY STEPS
   // ===========================================================================
   const portalEast = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide });
   portalEast.colorNode = Fn(() => {
@@ -1388,10 +1723,10 @@ export function createPortalMaterials(): PortalMaterials {
       });
     });
 
-    // Deep midnight-lapis abyss mist below + cool luminous moonlight/daylight oculus overhead
-    const abyssFog = mix(cLapis.mul(0.18), cAzurite.mul(0.28), float(0.45).add(hoverW.mul(0.22)));
-    const oculusGlow = mix(cBoneCalcite, cCeladon.mul(1.15), float(0.24))
-      .mul(smoothstep(float(0.32), float(0.94), rd.y).mul(1.35));
+    // Deep royal-lapis abyss mist below + cool luminous daylight oculus overhead
+    const abyssFog = mix(cLapis.mul(0.18), cAzurite.mul(0.26), float(0.45).add(hoverW.mul(0.22)));
+    const oculusGlow = mix(cBoneCalcite, cCeladon.mul(1.15), float(0.20))
+      .mul(smoothstep(float(0.32), float(0.94), rd.y).mul(1.42));
     const finalCol = abyssFog.add(oculusGlow).toVar();
 
     If(hit.greaterThan(0.5), () => {
@@ -1402,77 +1737,91 @@ export function createPortalMaterials(): PortalMaterials {
       const r = length(vec2(qx, qz));
       const theta = safeAtan2(qz, qx);
 
-      // Exact SDF component discrimination (eliminates blue color-bleed onto step ends & balusters!)
+      // Exact SDF component discrimination
       const parts = eastStairwellParts(pHit);
-      const dStone = parts.y;
-      const dBrass = parts.z;
-      const isBrass = invSmoothstep(0.008, 0.020, dBrass).mul(
-        dBrass.lessThan(dStone.add(0.004)).select(float(1.0), float(0.0))
+      const dIvory = parts.y;
+      const dGoldPart = parts.z;
+      const isGoldHardware = invSmoothstep(0.008, 0.020, dGoldPart).mul(
+        dGoldPart.lessThan(dIvory.add(0.004)).select(float(1.0), float(0.0))
       );
-      const isStairOrLanding = invSmoothstep(0.008, 0.022, dStone).mul(float(1.0).sub(isBrass));
-      const isOuterWall = float(1.0).sub(max(isBrass, isStairOrLanding));
+      const isIvoryStair = invSmoothstep(0.008, 0.022, dIvory).mul(float(1.0).sub(isGoldHardware));
+      const isOuterWall = float(1.0).sub(max(isGoldHardware, isIvoryStair));
 
       const grain = mineralToothFbm(pHit, float(3.8));
-      const fineGrain = mineralToothFbm(pHit.add(vec3(3.4, 8.1, 1.9)), float(12.5));
+      const fineGrain = mineralToothFbm(pHit.add(vec3(3.4, 8.1, 1.9)), float(14.5));
+      const pyriteNoise = mineralToothFbm(pHit.add(vec3(7.9, 2.3, 5.1)), float(26.0));
 
-      // Glazed Lapis-Ultramarine & Azurite-Prussian curved ceramic masonry tiles on cylindrical shaft
-      const tileAng = theta.mul(16.0 / (Math.PI * 2)).add(1024.0);
-      const tileRow = pHit.y.mul(2.15).add(1024.0);
+      // Seamless 12-column Polished Lapis Lazuli ashlar stonework (exact even wrap around 2*PI -> zero ±π seam!)
+      const tileAngRaw = theta.mul(12.0 / (Math.PI * 2)).add(1020.0);
+      const tileRow = pHit.y.mul(1.95).add(1024.0);
       const rowShift = fract(floor(tileRow).mul(0.5).add(1024.0));
-      const uTile = fract(tileAng.add(rowShift).add(1024.0));
+      const tileAngShifted = tileAngRaw.add(rowShift);
+      const uTile = fract(tileAngShifted);
       const vTile = fract(tileRow);
-      const mU = smoothstep(float(0.452), float(0.492), abs(uTile.sub(0.5)));
-      const mV = smoothstep(float(0.445), float(0.490), abs(vTile.sub(0.5)));
+      const colIndexWrapped = floor(tileAngShifted).sub(floor(floor(tileAngShifted).div(12.0)).mul(12.0));
+      const mU = smoothstep(float(0.466), float(0.494), abs(uTile.sub(0.5)));
+      const mV = smoothstep(float(0.460), float(0.494), abs(vTile.sub(0.5)));
       const mortar = max(mU, mV);
 
-      // Detect carved Bone-Calcite cornice rings & vertical pilasters on the cylindrical shaft
+      // Horizontal carved Ivory & Gold cornice ring ledges every 4.8 m full turn
       const hTurn = float(4.8);
       const ringRaw = pHit.y.add(0.72);
       const ringY = abs(ringRaw.sub(floor(ringRaw.div(hTurn).add(0.5)).mul(hTurn)));
-      const isCorniceRing = invSmoothstep(0.068, 0.095, ringY).mul(invSmoothstep(2.26, 2.33, r));
+      const isCorniceRing = invSmoothstep(0.068, 0.095, ringY).mul(invSmoothstep(2.24, 2.33, r));
+      const isCorniceGoldFillet = isCorniceRing.mul(
+        smoothstep(float(0.042), float(0.062), ringY)
+      );
 
+      // Authentic Royal Lapis Lazuli mineral texture: deep ultramarine clouds + subtle fractured calcite wisps + golden pyrite sparkles!
       const tileVar = fract(
-        abs(sin(floor(tileAng).mul(12.9898).add(floor(tileRow).mul(78.233))).mul(43758.5453))
+        abs(sin(colIndexWrapped.mul(12.9898).add(floor(tileRow).mul(78.233))).mul(43758.5453))
       );
-      const kilnLapis = mix(
-        cLapis.mul(0.88),
-        cAzurite.mul(1.16),
-        tileVar.mul(0.58).add(grain.mul(0.42))
-      );
-      // Subtle Celadon glaze shimmer on select fired ceramic tiles
-      const glazedTile = mix(
-        kilnLapis,
-        cCeladon.mul(0.55),
-        smoothstep(float(0.72), float(0.95), tileVar).mul(0.28)
-      );
-      const wallAlbedo = mix(
-        mix(glazedTile, cBoneCalcite.mul(0.52), mortar.mul(0.48)),
-        mix(cBoneCalcite.mul(0.98), cWarmKaolin.mul(0.90), grain.mul(0.45)),
-        isCorniceRing
-      );
+      const lapisCloud = mineralToothFbm(pHit.mul(1.35).add(vec3(5.2, 2.7, 8.4)), float(2.4));
+      const calciteWisp = smoothstep(float(0.68), float(0.92), lapisCloud.mul(0.65).add(grain.mul(0.35)));
+      const pyriteFlecks = smoothstep(float(0.78), float(0.95), pyriteNoise);
 
-      // Crisp honed Bone-Calcite cantilevered stair treads with recessed satin-brass nosing strip
-      const treadStone = mix(
-        cWarmKaolin.mul(0.88),
-        cBoneCalcite.mul(1.06),
-        fineGrain.mul(0.45).add(max(float(0.0), nGeom.y).mul(0.45))
+      const royalLapis = mix(
+        cLapis.mul(0.68),
+        mix(cLapis.mul(1.22), cAzurite.mul(0.92), tileVar.mul(0.42)),
+        smoothstep(float(0.18), float(0.84), grain.mul(0.62).add(tileVar.mul(0.38)))
       );
-      const brassNosing = invSmoothstep(1.14, 1.24, r).mul(smoothstep(float(0.65), float(0.92), nGeom.y));
-      const stairAlbedo = mix(treadStone, cYellowOchre.mul(1.12), brassNosing.mul(0.72));
+      const veinedLapis = mix(royalLapis, mix(cLapis.mul(0.95), cBoneCalcite.mul(0.82), float(0.58)), calciteWisp.mul(0.24));
+      const withPyrite = mix(veinedLapis, cYellowOchre.mul(1.62), pyriteFlecks.mul(0.72));
+      const mortaredLapis = mix(withPyrite, cYellowOchre.mul(0.52), mortar.mul(0.46));
 
-      // Brushed satin-brass helical handrail & balusters
-      const brassAlbedo = mix(cYellowOchre.mul(1.14), cBoneCalcite.mul(0.96), float(0.26));
+      const corniceIvory = mix(cBoneCalcite.mul(1.06), cWarmKaolin.mul(0.96), fineGrain.mul(0.35));
+      const wallAlbedo = mix(mortaredLapis, corniceIvory, isCorniceRing);
 
-      const albedo = mix(mix(wallAlbedo, stairAlbedo, isStairOrLanding), brassAlbedo, isBrass);
+      // Carved Warm Ivory Stair Treads & Balcony Landing + inlaid immaculate burnished gold nosing strip
+      const ivoryGrain = sin(r.mul(18.0).add(theta.mul(6.0)).add(grain.mul(2.8))).mul(0.5).add(0.5);
+      const ivoryTread = mix(
+        cWarmKaolin.mul(0.96),
+        cBoneCalcite.mul(1.12),
+        ivoryGrain.mul(0.38).add(fineGrain.mul(0.28)).add(max(float(0.0), nGeom.y).mul(0.34))
+      );
+      const goldNosing = invSmoothstep(1.14, 1.25, r)
+        .mul(smoothstep(float(0.55), float(0.92), nGeom.y))
+        .mul(isIvoryStair);
+      const isAnyGold = clamp(max(isGoldHardware, max(goldNosing, isCorniceGoldFillet)), float(0.0), float(1.0));
 
-      // Crisp normal relief: recessed curved ceramic tile mortar grooves (keep stone treads clean & honed matte!)
+      // Immaculate 22k Burnished Gold Hardware (rails, balusters, helical carriage stringer, nosings, cornice fillets)
+      const goldAlbedo = mix(cYellowOchre.mul(1.18), cRealgarAmber.mul(0.98), float(0.18));
+      const nonGoldAlbedo = mix(wallAlbedo, ivoryTread, isIvoryStair);
+      const albedo = mix(nonGoldAlbedo, goldAlbedo, isAnyGold);
+
+      // Polished Lapis bevel joints + silky carved ivory + pristine specular gold normals
       const tanDir = normalize(vec3(qz.negate(), float(0.0), qx));
       const tileGrooveN = tanDir
-        .mul(sin(uTile.mul(float(Math.PI * 2.0))).mul(mU).mul(0.24))
-        .add(vec3(float(0.0), sin(vTile.mul(float(Math.PI * 2.0))).mul(mV).mul(0.26), float(0.0)));
-      const nMicro = applyPortalMicroNormal(nGeom, pHit, float(8.5), mix(float(0.042), float(0.016), isStairOrLanding));
+        .mul(sin(uTile.mul(float(Math.PI * 2.0))).mul(mU).mul(0.22))
+        .add(vec3(float(0.0), sin(vTile.mul(float(Math.PI * 2.0))).mul(mV).mul(0.22), float(0.0)));
+      const nMicro = applyPortalMicroNormal(
+        nGeom,
+        pHit,
+        float(9.5),
+        mix(float(0.018), float(0.010), isIvoryStair)
+      );
       const n = normalize(
-        mix(nMicro.add(tileGrooveN.mul(isOuterWall.mul(float(1.0).sub(isCorniceRing)))), nGeom, isBrass)
+        mix(nMicro.add(tileGrooveN.mul(isOuterWall.mul(float(1.0).sub(isCorniceRing)))), nGeom, isAnyGold)
       );
 
       // Overhead cool-silver zenith oculus skylight pouring down the central cylindrical open well
@@ -1485,7 +1834,7 @@ export function createPortalMaterials(): PortalMaterials {
       const oculusDist = max(float(1.0), length(toOculus));
       const lightDir = toOculus.div(oculusDist);
 
-      // 12-step soft shadow march toward zenith oculus (every cantilevered tread & baluster casts crisp shadows!)
+      // 12-step soft shadow march toward zenith oculus
       const sh = float(1.0).toVar();
       const ts = float(0.07).toVar();
       Loop(12, () => {
@@ -1498,48 +1847,46 @@ export function createPortalMaterials(): PortalMaterials {
       });
 
       const ao = clamp(
-        eastStairwellSdf(pHit.add(nGeom.mul(0.15)))
-          .div(0.15)
-          .mul(0.60)
-          .add(eastStairwellSdf(pHit.add(nGeom.mul(0.42))).div(0.42).mul(0.40)),
+        eastStairwellSdf(pHit.add(nGeom.mul(0.14)))
+          .div(0.14)
+          .mul(0.58)
+          .add(eastStairwellSdf(pHit.add(nGeom.mul(0.40))).div(0.40).mul(0.42)),
         0.20,
         1.0
       );
 
-      // Crisp zenith skylight falloff + radial central-oculus skylight bounce across deeper spiral turns
-      const zenithAtten = exp(max(float(0.0), float(1.8).sub(pHit.y)).mul(-0.072));
+      const zenithAtten = exp(max(float(0.0), float(1.8).sub(pHit.y)).mul(-0.070));
       const nDotL = max(float(0.0), dot(n, lightDir));
-      const oculusCol = mix(cBoneCalcite, cCeladon.mul(1.18), float(0.18)).mul(2.35).mul(zenithAtten);
+      const oculusCol = mix(cBoneCalcite, cCeladon.mul(1.16), float(0.14)).mul(2.45).mul(zenithAtten);
 
-      // Radial central-oculus skylight bounce from (0, pHit.y + 1.5, 2.4) onto +Y Bone-Calcite tread tops & brass balusters
+      // Radial central-oculus skylight bounce onto carved ivory tread tops & immaculate gold spiral hardware
       const wellPos = vec3(float(0.0), pHit.y.add(1.5), float(2.4));
       const toWell = wellPos.sub(pHit);
       const wellDist = max(float(0.55), length(toWell));
       const wellDir = toWell.div(wellDist);
-      const wellDepthAtten = exp(max(float(0.0), float(1.2).sub(pHit.y)).mul(-0.082));
-      const wellRadAtten = float(1.0).div(float(0.62).add(wellDist.mul(0.24)));
+      const wellDepthAtten = exp(max(float(0.0), float(1.2).sub(pHit.y)).mul(-0.080));
+      const wellRadAtten = float(1.0).div(float(0.60).add(wellDist.mul(0.24)));
       const wellNdotL = max(float(0.0), dot(n, wellDir));
       const wellTopBoost = float(1.0)
-        .add(isStairOrLanding.mul(max(float(0.0), nGeom.y)).mul(0.72))
-        .add(isBrass.mul(0.45));
-      const wellDiff = mix(cBoneCalcite, cCeladon.mul(1.15), float(0.24))
-        .mul(1.22)
+        .add(isIvoryStair.mul(max(float(0.0), nGeom.y)).mul(0.76))
+        .add(isAnyGold.mul(0.35));
+      const wellDiff = mix(cBoneCalcite, cCeladon.mul(1.12), float(0.20))
+        .mul(1.26)
         .mul(wellDepthAtten)
         .mul(wellRadAtten)
         .mul(wellNdotL)
         .mul(wellTopBoost)
         .mul(ao);
 
-      // Deep subterranean mineral pool up-glow rising from the abyss below (draws the eye downward!)
+      // Deep subterranean mineral pool up-glow rising from the abyss below
       const depthLift = invSmoothstep(-15.0, 1.5, pHit.y);
-      const deepPulse = float(0.46).add(hoverW.mul(0.32)).add(sin(uTime.mul(0.85)).mul(0.045));
-      const deepGlowCol = mix(cAzurite, cCeladon.mul(1.18), float(0.48).add(hoverW.mul(0.18)))
+      const deepPulse = float(0.44).add(hoverW.mul(0.32)).add(sin(uTime.mul(0.85)).mul(0.045));
+      const deepGlowCol = mix(cLapis, cCeladon.mul(1.18), float(0.42).add(hoverW.mul(0.18)))
         .mul(deepPulse)
         .mul(float(0.42).add(max(float(0.0), n.y.negate()).mul(0.58)))
         .mul(float(0.35).add(depthLift.mul(1.05)));
 
-      // Upgraded 4-per-turn recessed warm Realgar-Amber wall sconces spiraling down the cylindrical shaft:
-      // Evaluates the 2 nearest azimuthal sconces for seam-free directional diffuse + specular across treads & glazed tiles!
+      // 4-per-turn recessed warm Realgar-Amber wall sconces spiraling down the polished lapis shaft
       const sconceStep = float(Math.PI * 0.5);
       const sconceAngOff = float(Math.PI * 0.125);
       const mSconceBase = floor(theta.sub(sconceAngOff).div(sconceStep));
@@ -1552,7 +1899,6 @@ export function createPortalMaterials(): PortalMaterials {
         const sY = float(yHelixBase.add(kTurn.mul(hTurn)));
         const sPos = vec3(cos(sTheta).mul(2.14), sY, float(2.4).add(sin(sTheta).mul(2.14)));
 
-        // Suppress fixture inside doorway alcove cutout while keeping all lower turns & side/back shaft walls lit
         const clearAlcove = max(
           float(invSmoothstep(-2.35, -1.92, sY)),
           smoothstep(float(0.95), float(1.28), sPos.z)
@@ -1564,54 +1910,69 @@ export function createPortalMaterials(): PortalMaterials {
         const toS = sPos.sub(pHit);
         const dSq = max(float(0.08), dot(toS, toS));
         const sDir = normalize(toS);
-        const atten = validRange.mul(1.75).div(float(0.28).add(dSq.mul(0.58)));
+        const atten = validRange.mul(1.85).div(float(0.28).add(dSq.mul(0.56)));
         const diffS = max(float(0.0), dot(n, sDir)).mul(atten);
         const halfS = normalize(sDir.sub(rd));
         const specGainS = mix(
-          mix(float(0.62).mul(float(1.0).sub(mortar)), float(0.26), isStairOrLanding),
-          float(1.45),
-          isBrass
+          mix(float(0.88).mul(float(1.0).sub(mortar)).add(pyriteFlecks.mul(0.85)), float(0.42), isIvoryStair),
+          float(2.35),
+          isAnyGold
         );
-        const specS = pow(max(float(0.0), dot(n, halfS)), mix(float(30.0), float(52.0), isBrass))
-          .mul(specGainS)
-          .mul(atten);
+        const specExpS = mix(mix(float(96.0), float(56.0), isIvoryStair), float(124.0), isAnyGold);
+        const specS = pow(max(float(0.0), dot(n, halfS)), specExpS).mul(specGainS).mul(atten);
         const lampGlow = float(invSmoothstep(0.08, 0.24, length(toS)))
           .mul(isOuterWall)
           .mul(validRange)
-          .mul(1.85);
+          .mul(1.95);
         return { diffS, specS, lampGlow };
       };
       const sc0 = evalWallSconce(0);
       const sc1 = evalWallSconce(1);
-      const sconceDiff = mix(cRealgarAmber, cYellowOchre, float(0.36)).mul(sc0.diffS.add(sc1.diffS));
-      const sconceSpec = mix(cRealgarAmber, cBoneCalcite, float(0.42)).mul(sc0.specS.add(sc1.specS));
-      const sconceLamp = mix(cRealgarAmber, cSporeSulfur, float(0.48)).mul(sc0.lampGlow.add(sc1.lampGlow));
+      const sconceDiff = mix(cRealgarAmber, cYellowOchre, float(0.38)).mul(sc0.diffS.add(sc1.diffS));
+      const sconceSpec = mix(cYellowOchre, cBoneCalcite, float(0.48)).mul(sc0.specS.add(sc1.specS));
+      const sconceLamp = mix(cRealgarAmber, cSporeSulfur, float(0.50)).mul(sc0.lampGlow.add(sc1.lampGlow));
 
-      // Crisp specular highlight on glazed cobalt tiles, subtle honed limestone treads, and gleaming brass handrail
+      // High-gloss specular response: mirror-polished lapis (pow 110), satin ivory (pow 58), liquid burnished gold (pow 128)
       const halfV = normalize(lightDir.sub(rd));
-      const specExp = mix(mix(float(40.0), float(34.0), isStairOrLanding), float(64.0), isBrass);
+      const specExp = mix(mix(float(110.0), float(58.0), isIvoryStair), float(128.0), isAnyGold);
       const specGain = mix(
-        mix(float(0.54).mul(float(1.0).sub(mortar)), float(0.08), isStairOrLanding),
-        float(1.55),
-        isBrass
+        mix(float(0.86).mul(float(1.0).sub(mortar)).add(pyriteFlecks.mul(0.9)), float(0.32), isIvoryStair),
+        float(2.45),
+        isAnyGold
       );
-      const specCol = mix(cBoneCalcite, cYellowOchre, isBrass).mul(
+      const specTint = mix(cBoneCalcite, mix(cYellowOchre, cBoneCalcite, float(0.45)), isAnyGold);
+      const specCol = specTint.mul(
         pow(max(float(0.0), dot(n, halfV)), specExp).mul(specGain).mul(float(0.35).add(sh.mul(0.65)))
       );
+
       const halfWell = normalize(wellDir.sub(rd));
       const wellSpecGain = mix(
-        mix(float(0.24).mul(float(1.0).sub(mortar)), float(0.14), isStairOrLanding),
-        float(1.18),
-        isBrass
+        mix(float(0.44).mul(float(1.0).sub(mortar)), float(0.26), isIvoryStair),
+        float(1.95),
+        isAnyGold
       );
-      const wellSpecCol = mix(cBoneCalcite, cYellowOchre, isBrass).mul(
+      const wellSpecCol = specTint.mul(
         pow(max(float(0.0), dot(n, halfWell)), specExp)
           .mul(wellSpecGain)
           .mul(wellDepthAtten)
           .mul(wellRadAtten)
       );
 
-      const ambientLapis = mix(cLapis.mul(0.24), cAzurite.mul(0.20), float(0.42)).mul(ao);
+      // Metallic Fresnel environment sheen on burnished gold + polished lapis reflection of warm gold & cool sky
+      const ndotv = clamp(dot(n, rd.negate()), float(0.0), float(1.0));
+      const fresnel = pow(float(1.0).sub(ndotv), 3.6);
+      const reflDir = reflect(rd, n);
+      const goldEnvRefl = mix(
+        mix(cLapis.mul(0.45), cYellowOchre.mul(1.15), smoothstep(float(-0.4), float(0.3), reflDir.y)),
+        cBoneCalcite.mul(1.65),
+        smoothstep(float(0.35), float(0.92), reflDir.y)
+      );
+      const lapisGoldRefl = mix(cLapis.mul(0.35), cYellowOchre.mul(0.55), float(0.42))
+        .mul(fresnel.mul(0.36).mul(isOuterWall).mul(float(1.0).sub(mortar)));
+      const goldMetallicRim = goldEnvRefl.mul(float(0.32).add(fresnel.mul(0.68))).mul(isAnyGold).mul(ao);
+
+      const ambientLapis = mix(cLapis.mul(0.24), cAzurite.mul(0.18), float(0.38)).mul(ao);
+      const diffScale = mix(float(1.0), float(0.42), isAnyGold);
       const lit = albedo
         .mul(
           oculusCol
@@ -1621,20 +1982,23 @@ export function createPortalMaterials(): PortalMaterials {
             .add(deepGlowCol)
             .add(sconceDiff)
         )
+        .mul(diffScale)
         .add(specCol)
         .add(wellSpecCol)
         .add(sconceSpec)
-        .add(sconceLamp);
+        .add(sconceLamp)
+        .add(goldMetallicRim)
+        .add(lapisGoldRefl);
 
       // Vertical plunge depth haze selling the impossible subterranean shaft below the cube
       const plungeDepth = max(float(0.0), float(-1.8).sub(pHit.y));
-      const fogAmt = float(1.0).sub(exp(t.mul(-0.042).sub(plungeDepth.mul(0.052))));
+      const fogAmt = float(1.0).sub(exp(t.mul(-0.040).sub(plungeDepth.mul(0.050))));
       const fogCol = mix(
-        cLapis.mul(0.24),
-        mix(cAzurite.mul(0.38), cCeladon.mul(0.44), float(0.36).add(hoverW.mul(0.25))),
+        cLapis.mul(0.22),
+        mix(cAzurite.mul(0.36), cCeladon.mul(0.42), float(0.34).add(hoverW.mul(0.25))),
         clamp(plungeDepth.div(13.0), 0.0, 1.0)
       );
-      finalCol.assign(mix(lit, fogCol, clamp(fogAmt, 0.0, 0.90)));
+      finalCol.assign(mix(lit, fogCol, clamp(fogAmt, 0.0, 0.88)));
     });
 
     // Subtle cool central oculus skylight beam cutting down through the hollow spiral center
@@ -1646,9 +2010,9 @@ export function createPortalMaterials(): PortalMaterials {
       const rB = length(vec2(pB.x, pB.z.sub(2.4)));
       const inOculus = invSmoothstep(0.15, 1.15, rB);
       const heightFade = smoothstep(float(-9.0), float(2.5), pB.y);
-      beamAccum.addAssign(inOculus.mul(heightFade).mul(0.026));
+      beamAccum.addAssign(inOculus.mul(heightFade).mul(0.024));
     }
-    const oculusBeam = mix(cBoneCalcite, cCeladon, float(0.38)).mul(
+    const oculusBeam = mix(cBoneCalcite, cCeladon, float(0.34)).mul(
       beamAccum.mul(float(1.0).add(hoverW.mul(0.3)))
     );
 
@@ -1657,7 +2021,7 @@ export function createPortalMaterials(): PortalMaterials {
   })();
 
   // ===========================================================================
-  // PORTAL WORLD 2 — SOUTH (-Z): VERDIGRIS BASILICA CISTERN & RECEDING LANTERNS
+  // PORTAL WORLD 2 — SOUTH (-Z): POLISHED IMPERIAL JADE SANCTUARY, PENDULUM LAMPS & MIRROR WATER
   // ===========================================================================
   const portalSouth = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide });
   portalSouth.colorNode = Fn(() => {
@@ -1665,13 +2029,16 @@ export function createPortalMaterials(): PortalMaterials {
     const hoverW = uHoverWeights.south;
     const ptr = uPointerLocal.south;
 
-    // Three staggered swaying Realgar-Amber filigree brass lanterns receding cleanly in perspective down the nave
-    const swayX1 = sin(uTime.mul(1.15)).mul(0.10).add(ptr.x.mul(hoverW).mul(0.16));
-    const swayY1 = cos(uTime.mul(2.3)).mul(0.012);
-    const swayZ1 = cos(uTime.mul(0.85)).mul(0.045);
-    const l1Pos = vec3(swayX1, float(0.15).add(swayY1), float(3.45).add(swayZ1));
-    const l2Pos = vec3(float(-0.24).add(sin(uTime.mul(0.82).add(1.7)).mul(0.06)), float(0.46), float(9.65));
-    const l3Pos = vec3(float(0.22).add(sin(uTime.mul(0.65).add(3.1)).mul(0.045)), float(0.72), float(15.85));
+    // Exact rigid-body pendulum angular kinematics synchronized 1:1 with `evalSouthCisternSdfCpu`
+    const th1 = sin(uTime.mul(1.15)).mul(0.052).add(ptr.x.mul(hoverW).mul(0.048));
+    const th2 = sin(uTime.mul(0.82).add(1.7)).mul(0.036);
+    const th3 = sin(uTime.mul(0.65).add(3.1)).mul(0.028);
+    const thVec = vec3(th1, th2, th3);
+
+    // Exact world positions of the 3 swinging pendulum lamp hearts for point lights, mirror glints & halos
+    const l1Pos = vec3(sin(th1).mul(2.86), float(3.05).sub(cos(th1).mul(2.86)), float(3.42));
+    const l2Pos = vec3(float(-0.24).add(sin(th2).mul(2.58)), float(3.05).sub(cos(th2).mul(2.58)), float(9.65));
+    const l3Pos = vec3(float(0.22).add(sin(th3).mul(2.32)), float(3.05).sub(cos(th3).mul(2.32)), float(15.85));
 
     // Organic flickering oil-lantern flame cadence
     const flamePulse = float(1.0)
@@ -1687,14 +2054,14 @@ export function createPortalMaterials(): PortalMaterials {
       .and(tWaterRaw.lessThan(26.5));
     const tWater = hitsWaterPlane.select(tWaterRaw, float(100.0));
 
-    // Primary SDF march for vaulted stone cistern, arcade piers, vault ribs, sanctuary apse, quay & 3 lanterns
+    // Primary SDF march for vaulted jade sanctuary, clustered piers, ribs, apse, quay & 3 pendulum lamps
     const tSolid = float(0.02).toVar();
     const hitSolid = float(0.0).toVar();
     const maxDist = min(float(27.0), tWater.add(0.06));
 
     Loop(80, () => {
       const p = ro.add(rd.mul(tSolid));
-      const d = southCisternSolidSdf(p, l1Pos, l2Pos, l3Pos);
+      const d = southCisternSolidSdf(p, thVec);
       const hitEps = max(float(0.004), tSolid.mul(0.0011));
       If(d.lessThan(hitEps), () => {
         hitSolid.assign(1.0);
@@ -1706,7 +2073,7 @@ export function createPortalMaterials(): PortalMaterials {
       });
     });
 
-    const fogFloor = mix(cVerdigris.mul(0.11), cAzurite.mul(0.09), float(0.42));
+    const fogFloor = mix(cVerdigris.mul(0.095), cAzurite.mul(0.075), float(0.32));
     const finalCol = fogFloor.toVar();
     const tVisual = min(tSolid, tWater).toVar();
 
@@ -1715,21 +2082,21 @@ export function createPortalMaterials(): PortalMaterials {
     If(waterIsNearest, () => {
       const pW = ro.add(rd.mul(tWater));
 
-      // Fine crisp capillary water ripples + smooth concentric pointer-hover ripples
-      // Restrained slope amplitude keeps upside-down vaulted arches & lanterns razor-legible!
+      // Mirror-still obsidian-jade surface at rest (razor-sharp reflection of jade arches & filigree lamps!)
+      // Wakes into crisp concentric capillary ripples immediately on pointer hover
       const rippleCenter = vec2(ptr.x.mul(1.35), float(3.8).add(ptr.y.mul(2.1)));
       const dRipVec = vec2(pW.x, pW.z).sub(rippleCenter);
       const dRip = length(dRipVec);
-      const ripEnv = exp(dRip.mul(-0.58)).mul(float(0.10).add(hoverW.mul(0.85)));
-      const ripGrad = cos(dRip.mul(8.8).sub(uTime.mul(4.6))).mul(ripEnv).mul(0.030);
+      const ripEnv = exp(dRip.mul(-0.56)).mul(float(0.03).add(hoverW.mul(0.92)));
+      const ripGrad = cos(dRip.mul(9.2).sub(uTime.mul(4.8))).mul(ripEnv).mul(0.026);
       const ripDir = dRipVec.div(max(float(0.08), dRip));
 
-      const ambGx = cos(pW.x.mul(3.4).add(pW.z.mul(1.3)).add(uTime.mul(1.1)))
-        .mul(0.0065)
-        .add(sin(pW.z.mul(5.8).sub(pW.x.mul(2.1)).sub(uTime.mul(1.5))).mul(0.0045));
-      const ambGz = sin(pW.z.mul(4.2).sub(pW.x.mul(1.6)).add(uTime.mul(0.95)))
-        .mul(0.0075)
-        .add(cos(pW.x.mul(5.1).add(pW.z.mul(3.4)).sub(uTime.mul(1.35))).mul(0.0045));
+      const ambGx = cos(pW.x.mul(3.6).add(pW.z.mul(1.4)).add(uTime.mul(0.95)))
+        .mul(0.0014)
+        .add(sin(pW.z.mul(6.1).sub(pW.x.mul(2.2)).sub(uTime.mul(1.25))).mul(0.0011));
+      const ambGz = sin(pW.z.mul(4.4).sub(pW.x.mul(1.7)).add(uTime.mul(0.85)))
+        .mul(0.0016)
+        .add(cos(pW.x.mul(5.3).add(pW.z.mul(3.6)).sub(uTime.mul(1.15))).mul(0.0011));
 
       const nWater = normalize(
         vec3(
@@ -1739,25 +2106,25 @@ export function createPortalMaterials(): PortalMaterials {
         )
       );
 
-      // Physical dielectric Fresnel reflection of vaulted basilica nave & all 3 glowing lanterns
+      // High-clarity dielectric Fresnel reflection of carved jade sanctuary & all 3 glowing filigree lamps
       const ndotv = clamp(dot(nWater, rd.negate()), 0.0, 1.0);
-      const fresnel = float(0.045).add(
-        float(0.92).mul(pow(max(float(0.0), float(1.0).sub(ndotv)), 4.2))
+      const fresnel = float(0.085).add(
+        float(0.90).mul(pow(max(float(0.0), float(1.0).sub(ndotv)), 3.8))
       );
 
       const rdRefl = normalize(reflect(rd, nWater));
-      const tR = float(0.05).toVar();
+      const tR = float(0.04).toVar();
       const hitR = float(0.0).toVar();
-      Loop(36, () => {
+      Loop(48, () => {
         const pR = pW.add(rdRefl.mul(tR));
-        const dR = southCisternSolidSdf(pR, l1Pos, l2Pos, l3Pos);
-        const hitEpsR = max(float(0.010), tR.mul(0.0020));
+        const dR = southCisternSolidSdf(pR, thVec);
+        const hitEpsR = max(float(0.005), tR.mul(0.0014));
         If(dR.lessThan(hitEpsR), () => {
           hitR.assign(1.0);
           Break();
         });
-        tR.addAssign(max(hitEpsR, dR.mul(0.88)));
-        If(tR.greaterThan(24.0), () => {
+        tR.addAssign(max(hitEpsR, dR.mul(0.86)));
+        If(tR.greaterThan(25.0), () => {
           Break();
         });
       });
@@ -1768,7 +2135,8 @@ export function createPortalMaterials(): PortalMaterials {
           shadeSouthCisternSolid(
             pW.add(rdRefl.mul(tR)),
             rdRefl,
-            tR.add(tWater.mul(0.35)),
+            tR.add(tWater.mul(0.28)),
+            thVec,
             l1Pos,
             l2Pos,
             l3Pos,
@@ -1777,32 +2145,32 @@ export function createPortalMaterials(): PortalMaterials {
         );
       });
 
-      // Crisp broken lantern glints dancing across fine water ripples (NO broad muddy orange blob!)
+      // Razor-crisp gilded lantern reflection glints dancing cleanly along the mirror-still surface
       const evalWaterGlint = (lPos: TslNode, sharpPow: TslNode, gain: TslNode) => {
         const toL = vec3(lPos).sub(pW);
         const lDist = length(toL);
         const hW = normalize(normalize(toL).sub(rd));
-        const atten = float(1.0).div(float(0.6).add(lDist.mul(lDist).mul(0.11)));
+        const atten = float(1.0).div(float(0.55).add(lDist.mul(lDist).mul(0.10)));
         return pow(max(float(0.0), dot(nWater, hW)), sharpPow).mul(gain).mul(atten);
       };
 
-      const g1 = evalWaterGlint(l1Pos, float(130.0), float(2.85));
-      const g2 = evalWaterGlint(l2Pos, float(110.0), float(1.65));
-      const g3 = evalWaterGlint(l3Pos, float(95.0), float(1.15));
-      const shimmerCol = mix(cRealgarAmber, cSporeSulfur, float(0.42))
+      const g1 = evalWaterGlint(l1Pos, float(220.0), float(3.25));
+      const g2 = evalWaterGlint(l2Pos, float(180.0), float(1.95));
+      const g3 = evalWaterGlint(l3Pos, float(150.0), float(1.35));
+      const shimmerCol = mix(cRealgarAmber, cBoneCalcite, float(0.38))
         .mul(g1.add(g2).add(g3))
         .mul(flamePulse);
 
-      // Deep dark emerald-verdigris cistern water body + delicate flickering underwater caustics near front quay
-      const cWave = sin(pW.x.mul(5.2).add(uTime.mul(1.4))).mul(cos(pW.z.mul(4.8).sub(uTime.mul(1.1))));
-      const causticNet = pow(max(float(0.0), float(1.0).sub(abs(cWave))), 5.0);
-      const nearQuayFade = exp(tWater.mul(-0.28));
-      const underWater = mix(cAzurite.mul(0.045), cVerdigris.mul(0.145), float(0.66))
-        .add(mix(cCeladon, cRealgarAmber, float(0.45)).mul(causticNet.mul(0.11).mul(nearQuayFade)));
+      // Deep dark obsidian-jade water body + delicate subtle underwater caustics near front jade quay
+      const cWave = sin(pW.x.mul(5.2).add(uTime.mul(1.2))).mul(cos(pW.z.mul(4.8).sub(uTime.mul(0.95))));
+      const causticNet = pow(max(float(0.0), float(1.0).sub(abs(cWave))), 5.5);
+      const nearQuayFade = exp(tWater.mul(-0.32));
+      const underWater = mix(cAzurite.mul(0.032), cVerdigris.mul(0.115), float(0.72))
+        .add(mix(cCeladon, cRealgarAmber, float(0.40)).mul(causticNet.mul(0.085).mul(nearQuayFade)));
 
-      const waterFog = float(1.0).sub(exp(tWater.mul(-0.036)));
-      const waterShaded = mix(underWater, reflCol, clamp(fresnel.mul(1.18), 0.16, 0.96)).add(shimmerCol);
-      finalCol.assign(mix(waterShaded, fogFloor, clamp(waterFog, 0.0, 0.80)));
+      const waterFog = float(1.0).sub(exp(tWater.mul(-0.032)));
+      const waterShaded = mix(underWater, reflCol, clamp(fresnel.mul(1.24), 0.24, 0.98)).add(shimmerCol);
+      finalCol.assign(mix(waterShaded, fogFloor, clamp(waterFog, 0.0, 0.76)));
     }).Else(() => {
       If(hitSolid.greaterThan(0.5), () => {
         finalCol.assign(
@@ -1810,6 +2178,7 @@ export function createPortalMaterials(): PortalMaterials {
             ro.add(rd.mul(tSolid)),
             rd,
             tSolid,
+            thVec,
             l1Pos,
             l2Pos,
             l3Pos,
@@ -1819,7 +2188,7 @@ export function createPortalMaterials(): PortalMaterials {
       });
     });
 
-    // Tight atmospheric candlelight halos around all three suspended lanterns (never washes out vaults!)
+    // Tight atmospheric candlelight halos around all three swinging filigree pendulum lamps
     const evalHalo = (lPos: TslNode, sharpK: TslNode, gain: TslNode) => {
       const toRay = vec3(lPos).sub(ro);
       const tClose = clamp(dot(toRay, rd), float(0.0), tVisual);
@@ -1828,18 +2197,18 @@ export function createPortalMaterials(): PortalMaterials {
       return exp(dSq.mul(sharpK.negate())).mul(gain);
     };
 
-    const haloSum = evalHalo(l1Pos, float(4.2), float(0.32))
-      .add(evalHalo(l1Pos, float(0.85), float(0.055)))
-      .add(evalHalo(l2Pos, float(3.2), float(0.24)))
-      .add(evalHalo(l3Pos, float(2.6), float(0.18)));
+    const haloSum = evalHalo(l1Pos, float(4.6), float(0.28))
+      .add(evalHalo(l1Pos, float(0.95), float(0.048)))
+      .add(evalHalo(l2Pos, float(3.4), float(0.22)))
+      .add(evalHalo(l3Pos, float(2.8), float(0.17)));
 
-    const lanternHalo = mix(cRealgarAmber, cYellowOchre, float(0.34)).mul(haloSum.mul(flamePulse));
+    const lanternHalo = mix(cRealgarAmber, cYellowOchre, float(0.36)).mul(haloSum.mul(flamePulse));
     const nearFrameAo = mix(float(1.0), edgeAo, exp(tVisual.mul(-0.85)));
     return toneMapMineral(finalCol.add(lanternHalo).mul(nearFrameAo));
   })();
 
   // ===========================================================================
-  // PORTAL WORLD 3 — WEST (-X): CRIMSON SANDSTONE SLOT CANYON & SUNSET ARCH
+  // PORTAL WORLD 3 — WEST (-X): STRATIFIED ROSE-SANDSTONE CANYON, NATURAL BRIDGE & ROCK-HEWN DESERT SUN-SANCTUARY
   // ===========================================================================
   const portalWest = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide });
   portalWest.colorNode = Fn(() => {
@@ -1847,16 +2216,15 @@ export function createPortalMaterials(): PortalMaterials {
     const hoverW = uHoverWeights.west;
     const ptr = uPointerLocal.west;
 
-    // Dramatic golden-hour desert sun pouring down through the organic flared canyon slot & across the arch!
+    // Dramatic low golden-hour desert sun raking across the natural bridge, rock-hewn temple pylons & sand dunes
     const sunShiftX = ptr.x.mul(hoverW).mul(0.24).add(sin(uTime.mul(0.22)).mul(0.025));
     const sunShiftY = ptr.y.mul(hoverW).mul(0.10);
-    const sunDir = normalize(vec3(float(-0.32).add(sunShiftX), float(0.80).add(sunShiftY), float(0.50)));
+    const sunDir = normalize(vec3(float(-0.42).add(sunShiftX), float(0.72).add(sunShiftY), float(0.55)));
 
     const t = float(0.02).toVar();
     const hit = float(0.0).toVar();
-    const maxDist = float(28.0);
+    const maxDist = float(30.0);
 
-    // Distance-proportional cone epsilon eliminates 1px grazing-silhouette step exhaustion cleanly!
     Loop(96, () => {
       const p = ro.add(rd.mul(t));
       const d = westCanyonSdf(p);
@@ -1871,124 +2239,174 @@ export function createPortalMaterials(): PortalMaterials {
       });
     });
 
-    // Dramatic Golden-Hour / Desert Sunset Sky:
-    // Blazing Realgar-Amber & Yellow-Ochre horizon rising into rich twilight Prussian-Azurite above the arch!
+    // Dramatic Golden-Hour / Desert Sunset Sky: blazing amber-ochre horizon rising into deep twilight azurite
     const skyT = clamp(rd.y.mul(2.15).add(0.06), 0.0, 1.0);
     const sunAlign = max(float(0.0), dot(rd, sunDir));
-    const sunsetHorizon = mix(cRealgarAmber.mul(1.22), cYellowOchre.mul(1.20), float(0.45));
+    const sunsetHorizon = mix(cRealgarAmber.mul(1.22), cYellowOchre.mul(1.22), float(0.48));
     const sunsetMid = mix(cCinnabar.mul(0.80), cWarmKaolin.mul(0.84), float(0.36));
     const twilightZenith = mix(cAzurite.mul(0.76), cLapis.mul(0.68), float(0.48));
     const lowerSky = mix(sunsetHorizon, sunsetMid, smoothstep(float(0.0), float(0.40), skyT));
     const desertSky = mix(lowerSky, twilightZenith, smoothstep(float(0.28), float(0.84), skyT))
-      .add(mix(cSporeSulfur, cBoneCalcite, float(0.58)).mul(pow(sunAlign, 12.0).mul(0.92)));
+      .add(mix(cSporeSulfur, cBoneCalcite, float(0.58)).mul(pow(sunAlign, 12.0).mul(0.94)));
 
     const finalCol = desertSky.toVar();
 
     If(hit.greaterThan(0.5), () => {
       const pHit = ro.add(rd.mul(t));
       const nGeom = westCanyonNormal(pHit);
-      const grain = mineralToothFbm(pHit, float(2.6));
-      const fineSand = mineralToothFbm(pHit.add(vec3(5.2, 1.7, 8.4)), float(11.5));
+      const parts = westCanyonParts(pHit);
+      const grain = mineralToothFbm(pHit, float(2.8));
+      const fineSand = mineralToothFbm(pHit.add(vec3(5.2, 1.7, 8.4)), float(13.5));
 
-      // Rich sculpted Navajo/Antelope Canyon cross-bedded sandstone strata:
-      // Burnt Sienna, Cinnabar-Vermilion, Hematite Rust, Yellow Ochre & dark Raw-Umber desert-varnish streaks
+      const isTempleStone = invSmoothstep(0.010, 0.028, parts.z);
+      const isDesertSand = invSmoothstep(0.012, 0.032, parts.y)
+        .mul(smoothstep(float(0.62), float(0.88), nGeom.y))
+        .mul(float(1.0).sub(isTempleStone));
+
+      // 1. Crisp Cross-Bedded Navajo / Monument-Valley Sandstone Strata (canyon walls, bridge & flat-topped mesas)
       const strataCoord = pHit.y
-        .mul(4.2)
-        .add(sin(pHit.z.mul(0.42).add(pHit.x.mul(0.35))).mul(0.72))
-        .add(grain.mul(0.95));
+        .mul(4.6)
+        .add(sin(pHit.z.mul(0.38).add(pHit.x.mul(0.32))).mul(0.52))
+        .add(grain.mul(0.68));
       const layerA = sin(strataCoord).mul(0.5).add(0.5);
-      const layerB = cos(strataCoord.mul(2.15).add(1.2)).mul(0.5).add(0.5);
-      const sharpBed = smoothstep(float(0.72), float(0.94), sin(strataCoord.mul(5.2)).mul(0.5).add(0.5));
-      // Vertical manganese desert-varnish streaks down steep rock overhangs
+      const layerB = cos(strataCoord.mul(2.25).add(1.1)).mul(0.5).add(0.5);
+      const sharpBed = smoothstep(float(0.74), float(0.95), sin(strataCoord.mul(5.6)).mul(0.5).add(0.5));
       const varnishNoise = mineralToothFbm(vec3(pHit.x.mul(2.4), pHit.y.mul(0.35), pHit.z.mul(2.4)), float(1.0));
       const desertVarnish = smoothstep(float(0.64), float(0.88), varnishNoise).mul(
-        float(1.0).sub(smoothstep(float(0.45), float(0.8), abs(nGeom.y)))
+        float(1.0).sub(smoothstep(float(0.45), float(0.80), abs(nGeom.y)))
       );
 
-      const rockBase = mix(cBurntSienna.mul(0.96), cCinnabar.mul(0.86), layerA.mul(0.68));
-      const rockOchre = mix(rockBase, cYellowOchre.mul(0.94), layerB.mul(0.42));
-      const rockIron = mix(rockOchre, cHematiteRust.mul(0.66), sharpBed.mul(0.62));
+      const rockBase = mix(cBurntSienna.mul(0.96), cCinnabar.mul(0.86), layerA.mul(0.64));
+      const rockOchre = mix(rockBase, cYellowOchre.mul(0.96), layerB.mul(0.44));
+      const rockIron = mix(rockOchre, cHematiteRust.mul(0.64), sharpBed.mul(0.64));
       const rockStrata = mix(
-        rockIron.add(cWarmKaolin.mul(fineSand.mul(0.06))),
-        cRawUmber.mul(0.28),
-        desertVarnish.mul(0.56)
+        rockIron.add(cWarmKaolin.mul(fineSand.mul(0.07))),
+        cRawUmber.mul(0.26),
+        desertVarnish.mul(0.54)
       );
 
-      // Crisp wind-rippled desert sand floor winding beneath the natural rock arch
-      const isSandFloor = smoothstep(float(0.66), float(0.90), nGeom.y).mul(
-        invSmoothstep(-1.45, -0.75, pHit.y)
+      // 2. Freshly Chiseled Nabataean Rose-Sandstone Sun-Temple & Stepped Processional Causeway
+      const isCausewayTop = smoothstep(float(0.72), float(0.94), nGeom.y).mul(invSmoothstep(10.8, 11.4, pHit.z));
+      const blockU = abs(nGeom.z).greaterThan(abs(nGeom.x)).select(pHit.x, pHit.z).mul(1.25).add(1024.0);
+      const blockV = pHit.y.mul(2.25).add(1024.0);
+      const tRowShift = fract(floor(blockV).mul(0.5).add(1024.0));
+      const uTBlk = fract(blockU.add(tRowShift).add(1024.0));
+      const vTBlk = fract(blockV);
+      const templeJoint = max(
+        smoothstep(float(0.465), float(0.494), abs(uTBlk.sub(0.5))),
+        smoothstep(float(0.458), float(0.492), abs(vTBlk.sub(0.5)))
       );
-      const ripPhase = pHit.z.mul(10.5).add(sin(pHit.x.mul(1.8)).mul(1.2)).add(grain.mul(1.8));
-      const sandRipple = sin(ripPhase).mul(0.5).add(0.5);
+      // Flagstone slab courses on the processional causeway
+      const flagU = fract(pHit.x.mul(1.32).add(1024.0));
+      const flagV = fract(pHit.z.mul(0.95).add(1024.0));
+      const flagJoint = max(
+        smoothstep(float(0.468), float(0.495), abs(flagU.sub(0.5))),
+        smoothstep(float(0.468), float(0.495), abs(flagV.sub(0.5)))
+      );
+      const masonryJoint = mix(templeJoint, flagJoint, isCausewayTop);
+      const tBlkVar = fract(abs(sin(floor(blockU).mul(23.17).add(floor(blockV).mul(59.41))).mul(43758.5453)));
+      // Carved geometric recessed triglyph frieze across temple lintel (y in 0.82..1.16, z > 13.0)
+      const inLintelFrieze = smoothstep(float(0.80), float(0.84), pHit.y)
+        .mul(invSmoothstep(1.12, 1.18, pHit.y))
+        .mul(smoothstep(float(12.9), float(13.2), pHit.z));
+      const friezeFlute = smoothstep(float(0.35), float(0.85), sin(pHit.x.mul(16.0)).mul(0.5).add(0.5));
+      // Deep shadowed inner portal recess inside the sanctuary doorway for instant figure-ground readability
+      const inDarkPortal = invSmoothstep(0.62, 0.72, abs(pHit.x))
+        .mul(invSmoothstep(0.62, 0.78, pHit.y))
+        .mul(smoothstep(float(14.12), float(14.32), pHit.z));
+
+      const carvedRoseStone = mix(
+        mix(cBurntSienna.mul(0.86), cYellowOchre.mul(1.14), float(0.52).add(tBlkVar.mul(0.24))),
+        cBoneCalcite.mul(1.08),
+        float(0.24).add(fineSand.mul(0.16))
+      );
+      const withFrieze = mix(carvedRoseStone, cHematiteRust.mul(0.42), inLintelFrieze.mul(friezeFlute).mul(0.68));
+      const withJoints = mix(withFrieze, cRawUmber.mul(0.18), masonryJoint.mul(0.76));
+      const templeAlbedo = withJoints.mul(float(1.0).sub(inDarkPortal.mul(0.84)));
+
+      // 3. Sharp Asymmetric Wind-Sculpted Bagnold Sand-Dune Ripples + Quartz Sun Sparkle
+      const ripPhase = pHit.z.mul(11.5).add(sin(pHit.x.mul(2.1)).mul(1.1)).add(grain.mul(1.4));
+      const sandCrest = pow(sin(ripPhase).mul(0.5).add(0.5), 2.2);
       const sandAlbedo = mix(
-        cBurntSienna.mul(0.68),
-        mix(cYellowOchre.mul(0.96), cWarmKaolin.mul(0.90), float(0.38)),
-        sandRipple.mul(0.44).add(0.28)
+        cBurntSienna.mul(0.70),
+        mix(cYellowOchre.mul(1.02), cWarmKaolin.mul(0.96), float(0.42)),
+        sandCrest.mul(0.52).add(0.24)
       );
-      const albedo = mix(rockStrata, sandAlbedo, isSandFloor);
 
-      // High-definition sandstone strata ledge relief & crisp wind-rippled floor sand normal perturbation
-      const nMicro = applyPortalMicroNormal(nGeom, pHit, float(5.8), float(0.095));
-      const strataSlope = vec3(float(0.0), cos(strataCoord.mul(2.15)).mul(0.22), float(0.0));
-      const sandSlope = vec3(float(0.0), float(0.0), cos(ripPhase).mul(0.26));
-      const n = normalize(nMicro.add(mix(strataSlope, sandSlope, isSandFloor)));
+      const albedo = mix(mix(rockStrata, templeAlbedo, isTempleStone), sandAlbedo, isDesertSand);
 
-      // 16-step crisp golden-hour shadow march (carves dramatic natural rock-arch shadow across canyon floor!)
+      // High-definition normal relief: crisp horizontal sandstone ledges, chiseled ashlar courses & sharp Bagnold sand crests
+      const nMicro = applyPortalMicroNormal(
+        nGeom,
+        pHit,
+        mix(float(6.4), float(10.0), isTempleStone),
+        mix(float(0.085), float(0.042), isTempleStone)
+      );
+      const strataSlope = vec3(float(0.0), cos(strataCoord.mul(2.25)).mul(0.24), float(0.0));
+      const templeSlope = vec3(
+        sin(pHit.x.mul(16.0)).mul(float(inLintelFrieze)).mul(0.22),
+        sin(vTBlk.mul(float(Math.PI * 2.0))).mul(templeJoint).mul(0.24),
+        float(0.0)
+      );
+      const sandSlope = vec3(float(0.0), float(0.0), cos(ripPhase).mul(0.34));
+      const detailSlope = mix(mix(strataSlope, templeSlope, isTempleStone), sandSlope, isDesertSand);
+      const n = normalize(nMicro.add(detailSlope));
+
+      // 22-step crisp golden-hour shadow march (carves unmistakable bridge, pylon & stair cast shadows!)
       const sh = float(1.0).toVar();
-      const ts = float(0.06).toVar();
-      Loop(16, () => {
-        const hs = westCanyonSdf(pHit.add(nGeom.mul(0.020)).add(sunDir.mul(ts)));
-        sh.assign(min(sh, clamp(hs.mul(9.5).div(ts), float(0.0), float(1.0))));
-        ts.addAssign(clamp(hs, float(0.08), float(0.82)));
-        If(sh.lessThan(0.012).or(ts.greaterThan(14.5)), () => {
+      const ts = float(0.055).toVar();
+      Loop(22, () => {
+        const hs = westCanyonSdf(pHit.add(nGeom.mul(0.018)).add(sunDir.mul(ts)));
+        sh.assign(min(sh, clamp(hs.mul(10.5).div(ts), float(0.0), float(1.0))));
+        ts.addAssign(clamp(hs, float(0.065), float(0.80)));
+        If(sh.lessThan(0.012).or(ts.greaterThan(16.0)), () => {
           Break();
         });
       });
 
       const ao = clamp(
-        westCanyonSdf(pHit.add(nGeom.mul(0.22)))
-          .div(0.22)
+        westCanyonSdf(pHit.add(nGeom.mul(0.20)))
+          .div(0.20)
           .mul(0.56)
-          .add(westCanyonSdf(pHit.add(nGeom.mul(0.65))).div(0.65).mul(0.44)),
+          .add(westCanyonSdf(pHit.add(nGeom.mul(0.62))).div(0.62).mul(0.44)),
         0.18,
         1.0
       );
 
       const nDotL = max(float(0.0), dot(n, sunDir));
-      const goldenSunCol = mix(cRealgarAmber, cBoneCalcite, float(0.42)).mul(2.95);
+      const goldenSunCol = mix(cRealgarAmber, cBoneCalcite, float(0.46)).mul(3.05);
 
-      // Signature Antelope Canyon warm terracotta bounce focused on vertical walls & arch soffits
-      // (suppressed on horizontal sand floor so cast arch shadows drop into vivid cool twilight contrast!)
-      const wallRadiosityMask = float(1.0).sub(isSandFloor.mul(0.68));
-      const canyonBounce = mix(cBurntSienna, cRealgarAmber, float(0.52))
-        .mul(float(0.14).add(abs(n.x).mul(0.32)).add(max(float(0.0), n.y.negate()).mul(0.24)))
+      // Warm terracotta canyon bounce on vertical walls & bridge soffit + vivid cool twilight shadow contrast
+      const wallRadiosityMask = float(1.0).sub(isDesertSand.mul(0.68));
+      const canyonBounce = mix(cBurntSienna, cRealgarAmber, float(0.50))
+        .mul(float(0.13).add(abs(n.x).mul(0.30)).add(max(float(0.0), n.y.negate()).mul(0.24)))
         .mul(wallRadiosityMask)
         .mul(ao);
-      // Cool Prussian-Azurite twilight crevice sky-fill sharpening warm/cool cast-shadow contrast across sand & cliffs
-      const shadowCreviceBoost = float(1.0).sub(sh.mul(0.38));
-      const twilightFill = mix(cAzurite.mul(0.92), cLapis.mul(0.62), float(0.28))
+      const shadowCreviceBoost = float(1.0).sub(sh.mul(0.40));
+      const twilightFill = mix(cAzurite.mul(0.95), cLapis.mul(0.64), float(0.28))
         .mul(float(0.16).add(max(float(0.0), n.y.mul(0.5).add(0.5)).mul(0.34)))
         .mul(shadowCreviceBoost)
         .mul(ao);
 
       const halfSun = normalize(sunDir.sub(rd));
-      const sandGlint = pow(max(float(0.0), dot(n, halfSun)), float(42.0))
-        .mul(isSandFloor.mul(0.22).add(0.03))
+      const quartzSparkle = smoothstep(float(0.82), float(0.97), fineSand).mul(isDesertSand).mul(0.45);
+      const sandGlint = pow(max(float(0.0), dot(n, halfSun)), float(52.0))
+        .mul(isDesertSand.mul(0.28).add(isTempleStone.mul(0.12)).add(0.04).add(quartzSparkle))
         .mul(sh);
 
       const lit = albedo
         .mul(goldenSunCol.mul(nDotL.mul(sh)).add(canyonBounce).add(twilightFill))
-        .add(mix(cRealgarAmber, cBoneCalcite, float(0.55)).mul(sandGlint));
+        .add(mix(cRealgarAmber, cBoneCalcite, float(0.62)).mul(sandGlint));
 
-      // Golden-hour desert dust perspective haze framing the distant terraced buttes beyond the rock arch
-      const fogT = float(1.0).sub(exp(t.mul(-0.034)));
-      const hazeCol = mix(sunsetHorizon.mul(0.76), sunsetMid.mul(0.84), float(0.45));
-      finalCol.assign(mix(lit, hazeCol, clamp(fogT, 0.0, 0.78)));
+      // Restrained golden-hour desert dust perspective haze (keeps the sunlit rock-hewn temple & mesas razor-legible!)
+      const fogT = float(1.0).sub(exp(t.mul(-0.017)));
+      const hazeCol = mix(sunsetHorizon.mul(0.80), sunsetMid.mul(0.86), float(0.42));
+      finalCol.assign(mix(lit, hazeCol, clamp(fogT, 0.0, 0.54)));
     });
 
-    // Subtle 4-tap golden-hour canyon sun-shafts slanting through the narrow sky slot & arch
+    // Subtle 4-tap golden-hour canyon sun-shafts slanting beneath the natural bridge toward the temple staircase
     const dustShaft = float(0.0).toVar();
-    const maxDustT = min(t, float(14.5));
+    const maxDustT = min(t, float(15.5));
     for (let s = 0; s < 4; s++) {
       const fS = (s + 0.45) / 4.0;
       const pD = ro.add(rd.mul(maxDustT.mul(fS)));
@@ -2000,7 +2418,7 @@ export function createPortalMaterials(): PortalMaterials {
       const inCanyon = smoothstep(float(1.2), float(6.5), pD.z).mul(
         smoothstep(float(-1.7), float(0.9), pD.y)
       );
-      dustShaft.addAssign(sunClear.mul(inCanyon).mul(0.032));
+      dustShaft.addAssign(sunClear.mul(inCanyon).mul(0.028));
     }
     const canyonGlow = mix(cRealgarAmber, cYellowOchre, float(0.45)).mul(
       dustShaft.mul(float(1.0).add(hoverW.mul(0.30)))

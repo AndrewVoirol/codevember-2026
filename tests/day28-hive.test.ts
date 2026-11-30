@@ -12,6 +12,7 @@ import {
   BEZEL_INNER_CIRCUM_R,
   HONEYCOMB_WALL_TOP_Y,
   NEEDLE_HALF_LENGTH,
+  NEEDLE_HUB_OUTER_R,
   PIVOT_PIN_TOP_Y,
   buildBezelBoltGeometry,
   buildBrassInnerTrimGeometry,
@@ -308,5 +309,104 @@ describe('Day 28 - Hive: Coupled 91-Cell Magnetic Dipole Honeycomb Lattice', () 
     expect(peakNutation).toBeLessThanOrEqual(0.11 + 1e-6);
     expect(postTelem.settledCount).toBeGreaterThan(75);
     expect(postTelem.meanSpeed).toBeLessThan(0.05);
+  });
+
+  it('5. Jeweler-Loupe Manufacturing Invariants: needle tang stays inside brass hub, zero lathe seam normals, uniform notch walls', () => {
+    // A. Needle tang vertices inside |x| <= 0.0155 stay strictly inside brass collet barrel radius (zero side clipping!)
+    for (const side of [1, -1] as const) {
+      const geo = buildNeedleHalfGeometry(side);
+      const pos = geo.attributes.position;
+      let checkedRootVerts = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        if (Math.abs(x) <= 0.0165) {
+          checkedRootVerts++;
+          const rXZ = Math.hypot(x, z);
+          expect(rXZ, `side=${side} root vertex inside hub barrel`).toBeLessThan(NEEDLE_HUB_OUTER_R - 0.002);
+        }
+        // No vertex on exact x = 0 plane (zero coplanar red/blue z-fighting)
+        expect(Math.abs(x)).toBeGreaterThanOrEqual(0.0003);
+      }
+      expect(checkedRootVerts).toBeGreaterThan(8);
+      geo.dispose();
+    }
+
+    // B. Exact phi = 0 / 2*PI normal continuity across all machined lathe geometries (zero vertical seam line)
+    const assertWeldedLatheNormals = (label: string, geo: ReturnType<typeof buildPivotPinGeometry>) => {
+      const pos = geo.attributes.position;
+      const norm = geo.attributes.normal;
+      // Group vertices lying on the phi=0 seam (|x| < 1e-6, z > 1e-5) by (y, z, face-side) and confirm
+      // exact duplicate seam vertices (phi=0 and phi=2*PI) share bit-identical normals
+      const buckets = new Map<string, Array<[number, number, number]>>();
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        if (Math.abs(x) < 1e-6 && z > 1e-5) {
+          const ny = norm.getY(i);
+          const key = `${Math.round(y * 1e5)},${Math.round(z * 1e5)},${Math.round(ny * 100)}`;
+          const arr = buckets.get(key) ?? [];
+          arr.push([norm.getX(i), ny, norm.getZ(i)]);
+          buckets.set(key, arr);
+        }
+      }
+      expect(buckets.size, `${label} seam rings found`).toBeGreaterThan(0);
+      for (const [key, list] of buckets.entries()) {
+        expect(list.length, `${label} seam pair at ${key}`).toBeGreaterThanOrEqual(2);
+        const [nx0, ny0, nz0] = list[0];
+        for (let k = 1; k < list.length; k++) {
+          expect(Math.hypot(list[k][0] - nx0, list[k][1] - ny0, list[k][2] - nz0)).toBeLessThan(1e-5);
+        }
+      }
+      geo.dispose();
+    };
+
+    assertWeldedLatheNormals('PivotPin', buildPivotPinGeometry());
+    assertWeldedLatheNormals('NeedleHub', buildNeedleHubGeometry());
+    assertWeldedLatheNormals('PivotJewel', buildPivotJewelGeometry());
+    const stylus = buildLodestoneStylusGeometries();
+    assertWeldedLatheNormals('StylusBrass', stylus.brassBody);
+    stylus.dispose();
+
+    // C. Uniform 2 * WALL_HALF_THICKNESS exterior honeycomb walls across concave perimeter notches
+    //    Check a known outer-ring cell with both exterior and interior adjacent edges (q = 5, r = -1)
+    const honeycombGeo = buildHoneycombMatrixGeometry(layout);
+    const hPos = honeycombGeo.attributes.position;
+    const targetCell = layout.cells.find((c) => c.q === 5 && c.r === -1)!;
+    expect(targetCell).toBeDefined();
+    // Edge d = 5 (+X outward normal (1, 0)) is exterior; its adjacent edge d = 0 (60°) is exterior or interior?
+    // Find any exterior edge of targetCell that meets an interior edge at one endpoint (concave notch!)
+    let notchEdgeChecked = false;
+    for (let d = 0; d < 6; d++) {
+      if (targetCell.neighborByDir[d] >= 0) continue;
+      const adjAInt = targetCell.neighborByDir[(d + 1) % 6] >= 0;
+      const adjBInt = targetCell.neighborByDir[(d + 5) % 6] >= 0;
+      if (!adjAInt && !adjBInt) continue;
+      const outAng = (d + 1) * (Math.PI / 3); // edge d outward normal angle: d=0 -> 60°, d=5 -> 360°=0°
+      const nx = Math.cos(outAng);
+      const nz = Math.sin(outAng);
+      // Measure perpendicular distance along (nx, nz) from cell center to all exterior-wall vertices at y = HONEYCOMB_BEVEL_Y
+      let maxOutProj = -Infinity;
+      let minOutProj = Infinity;
+      for (let i = 0; i < hPos.count; i++) {
+        const y = hPos.getY(i);
+        if (Math.abs(y - 0.088) > 1e-4) continue;
+        const dx = hPos.getX(i) - targetCell.x;
+        const dz = hPos.getZ(i) - targetCell.z;
+        const rad = Math.hypot(dx, dz);
+        if (rad > layout.cellCircumradius * 1.25) continue;
+        const proj = dx * nx + dz * nz;
+        if (proj > CELL_INRADIUS + WALL_HALF_THICKNESS * 0.5) {
+          if (proj > maxOutProj) maxOutProj = proj;
+          if (proj < minOutProj) minOutProj = proj;
+        }
+      }
+      expect(maxOutProj).toBeCloseTo(CELL_INRADIUS + WALL_HALF_THICKNESS, 4);
+      expect(minOutProj).toBeCloseTo(CELL_INRADIUS + WALL_HALF_THICKNESS, 4);
+      notchEdgeChecked = true;
+    }
+    expect(notchEdgeChecked).toBe(true);
+    honeycombGeo.dispose();
   });
 });

@@ -231,6 +231,13 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
   beakerBackInnerMesh.renderOrder = 2;
   beakerGroup.add(beakerBackInnerMesh);
 
+  // 2B. Focused Floor Caustic Filaments & Rim Ring (`renderOrder = 2`, seated on inner glass floor BEHIND plumes/water!)
+  const causticDiscGeom = buildBaseCausticDiscGeometry();
+  const causticDiscMesh = new THREE.Mesh(causticDiscGeom, mats.causticDiscMat);
+  causticDiscMesh.name = 'BeakerBaseCausticDisc';
+  causticDiscMesh.renderOrder = 2;
+  beakerGroup.add(causticDiscMesh);
+
   // 3. 16,384-Particle WebGPU TSL-Compute Descending Schlieren & Marbled Pigment Plumes (`renderOrder = 3`)
   const plumes = createDissolvePlumesSystem();
   beakerGroup.add(plumes.sprite);
@@ -261,13 +268,6 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
   waterCylinder.mesh.renderOrder = 6;
   waterCylinder.updateFromSim(sim);
   beakerGroup.add(waterCylinder.mesh);
-
-  // 7. Focused Floor Caustic Filaments & Rim Ring (`renderOrder = 7`, zero milky haze)
-  const causticDiscGeom = buildBaseCausticDiscGeometry();
-  const causticDiscMesh = new THREE.Mesh(causticDiscGeom, mats.causticDiscMat);
-  causticDiscMesh.name = 'BeakerBaseCausticDisc';
-  causticDiscMesh.renderOrder = 7;
-  beakerGroup.add(causticDiscMesh);
 
   // 8. Near Inner Glass Wall Interface (`renderOrder = 8`, double-wall thickness line)
   const beakerNearInnerMesh = new THREE.Mesh(beakerGeom, mats.beakerNearInnerMat);
@@ -508,7 +508,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     }
   };
 
-  // Sync all 2,000 rising bubble instances without heap allocations
+  // Sync all 2,000 rising & meniscus-riding effervescent bubble instances without heap allocations
   const syncBubbleInstances = () => {
     _instQuat.identity();
     for (let i = 0; i < BUBBLE_COUNT; i++) {
@@ -517,9 +517,14 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
         _instScale.set(0, 0, 0);
       } else {
         const r = sim.bubbleRadius[i];
-        const oblate = 1.0 - Math.min(0.22, r * 12.0);
         _instPos.set(sim.bubblePosX[i], sim.bubblePosY[i], sim.bubblePosZ[i]);
-        _instScale.set(r, r * oblate, r);
+        if (sim.bubbleState[i] === 2) {
+          // Hemispherical meniscus-riding surface bubble nestled flush in the surface film
+          _instScale.set(r * 1.18, r * 0.58, r * 1.18);
+        } else {
+          const oblate = 1.0 - Math.min(0.22, r * 14.0);
+          _instScale.set(r, r * oblate, r);
+        }
       }
       _instMat.compose(_instPos, _instQuat, _instScale);
       bubbleInstancedMesh.setMatrixAt(i, _instMat);

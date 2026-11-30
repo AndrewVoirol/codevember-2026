@@ -10,6 +10,7 @@ import {
   MAX_CRUMB_EMITTERS,
   MAX_SWIRL_OMEGA,
   WATER_RADIUS,
+  WATER_REST_Y,
   BeakerDissolveSim,
   evalCrystalErosionMetrics,
   evalCrystalPitActivity,
@@ -643,6 +644,52 @@ describe('Day 30 - Dissolve: Effervescent Mineral Cubes in a Borosilicate Glass 
     expect(sim.floorCrumbBubbleCount).toBeGreaterThan(0);
     expect(observedPinpointRadius).toBe(true);
 
+    sim.dispose();
+  });
+
+  it('9. Meniscus-Riding Surface Bubble Crown: rising bubbles linger flush on the curved meniscus film before popping cleanly', () => {
+    const sim = new BeakerDissolveSim(true);
+    let peakSurfaceBubbles = sim.surfaceBubbleCount;
+
+    for (let s = 0; s < 240; s++) {
+      sim.step(1 / 60);
+      if (sim.surfaceBubbleCount > peakSurfaceBubbles) {
+        peakSurfaceBubbles = sim.surfaceBubbleCount;
+      }
+
+      if (s % 20 === 0) {
+        let verifiedSurface = 0;
+        for (let i = 0; i < sim.bubbleAlive.length; i++) {
+          if (sim.bubbleAlive[i] === 1 && sim.bubbleState[i] === 2) {
+            const x = sim.bubblePosX[i];
+            const y = sim.bubblePosY[i];
+            const z = sim.bubblePosZ[i];
+            const expectedY = WATER_REST_Y + sim.sampleMeniscusOffsetY(x, z) - sim.bubbleRadius[i] * 0.32;
+            expect(Math.abs(y - expectedY)).toBeLessThan(0.012);
+            expect(Math.hypot(x, z)).toBeLessThan(WATER_RADIUS);
+            expect(sim.bubbleSurfTimer[i]).toBeGreaterThan(0);
+            verifiedSurface++;
+          }
+        }
+        expect(verifiedSurface).toBe(sim.surfaceBubbleCount);
+      }
+    }
+
+    // Active dissolution continuously feeds a sparkling meniscus-riding effervescent bubble crown
+    expect(peakSurfaceBubbles).toBeGreaterThan(25);
+    expect(sim.getTelemetry().surfaceBubbles).toBe(sim.surfaceBubbleCount);
+
+    // Multi-cube load (3 concurrent cubes) must NEVER starve meniscus-riding surface bubbles!
+    sim.dropCube(-0.18, 0.14);
+    sim.dropCube(0.16, -0.18);
+    for (let s = 0; s < 360; s++) {
+      sim.step(1 / 60);
+    }
+    expect(sim.surfaceBubbleCount).toBeGreaterThan(35);
+
+    // Flush clears meniscus bubble state cleanly
+    sim.flushBeaker(false);
+    expect(sim.surfaceBubbleCount).toBe(0);
     sim.dispose();
   });
 });

@@ -8,14 +8,14 @@
     "drawerCount": 30
   },
   "telemetry": {
-    "frameCount": 365,
+    "frameCount": 364,
     "avgFrameMs": 8.33,
-    "p95FrameMs": 9.1,
+    "p95FrameMs": 10.2,
     "sceneState": {
       "day": 28,
       "slug": "28-hive",
       "headerLabel": "Day 28 - Hive",
-      "frameCount": 365,
+      "frameCount": 364,
       "cameraPos": [
         0,
         3.6800000000000006,
@@ -27,13 +27,13 @@
         0.2422329155147258
       ],
       "pointerSpeed": 0,
-      "pointerDwellSec": 0.5815,
+      "pointerDwellSec": 0.585,
       "pointerImpulse": 0
     }
   },
   "metrics": {
     "specimenCoverageRatio": 0.3592,
-    "interactionMad": 1.832
+    "interactionMad": 2.266
   },
   "gpuErrors": [],
   "gateFailures": [],

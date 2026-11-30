@@ -402,78 +402,96 @@ function smoothstepCpu(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * World 0 — North (`+Z`): Sunlit Travertine Colonnade (`> 26 m` deep).
- * Classical fluted columns with Attic bases & molded capitals, side arcade arches,
- * coffered overhead beams, low right courtyard parapet, triumphal arch, and distant sunlit terrace.
- * Returns signed distance in portal-local meters.
+ * World 0 — North (`+Z`): Mirror-Polished Veined White Marble & Chisel-Sculpted Bleached Sandstone Colonnade.
+ * 16-flute classical columns with refined Attic bases & chiseled capitals, profiled arcade archivolts + keystones,
+ * coffered overhead beams, low sunlit courtyard parapet, triumphal arch with carved archivolt, and sunlit rotunda.
  */
 export function evalNorthColonnadeSdfCpu(
   px: number,
   py: number,
   pz: number
 ): number {
-  // Seamless travertine gallery floor seated just below portal sill (-1.734)
   const dFloor = py + 1.76;
-
-  // Low stepped stone threshold lip just inside the portal doorway (strictly behind z=0 & below sill)
   const dThresholdStep = sdBox3(px, py + 1.77, pz - 0.26, 1.52, 0.024, 0.17) - 0.006;
 
-  // Repeating fluted classical columns along x = ±1.76, every 2.70 m along +z
+  // Repeating 16-flute polished white marble columns along x = ±1.76, every 2.70 m along +z
   const colSpacing = 2.7;
   const colIdx = Math.round((pz - 1.85) / colSpacing);
   const colZ = Math.max(1.85, Math.min(20.75, colIdx * colSpacing + 1.85));
   const lx = Math.abs(px) - 1.76;
   const lz = pz - colZ;
   const phi = Math.atan2(lz, lx === 0 && lz === 0 ? 1e-5 : lx);
-  // 10 crisp concave classical Doric flutes (sharp arrises at sin(5*phi)=0, concave channels between)
-  const flute = 0.018 * Math.abs(Math.sin(5.0 * phi));
+  // 16 crisp concave classical flutes with sharp stone arrises
+  const flute = 0.0135 * Math.abs(Math.sin(8.0 * phi));
   const rad = Math.hypot(lx, lz);
-  // Subtle classical entasis taper along the fluted shaft
   const shaftT = Math.max(-1, Math.min(1, (py - 0.04) / 1.54));
   const shaftR = 0.278 - 0.024 * (shaftT * 0.5 + 0.5) - flute;
-  const dShaftCyl = Math.max((rad - shaftR) * 0.92, Math.abs(py - 0.04) - 1.52);
+  const dShaftCyl = Math.max((rad - shaftR) * 0.88, Math.abs(py - 0.04) - 1.52);
 
-  // Molded Attic column base (square plinth + lower & upper rounded torus rings)
-  const dPlinth = sdBox3(lx, py + 1.62, lz, 0.37, 0.14, 0.37) - 0.012;
-  const dBaseTorus = Math.hypot(rad - 0.315, py + 1.43) - 0.055;
+  // Refined Attic column base (square plinth + lower torus + scotia waist + upper torus)
+  const dPlinth = sdBox3(lx, py + 1.62, lz, 0.375, 0.14, 0.375) - 0.01;
+  const dBaseTorusLow = Math.hypot(rad - 0.326, py + 1.445) - 0.048;
+  const dBaseTorusHigh = Math.hypot(rad - 0.296, py + 1.355) - 0.036;
 
-  // Classical Doric/Tuscan capital (necking astragal + flared echinus + square abacus)
-  const dNeckRing = Math.hypot(rad - 0.275, py - 1.51) - 0.032;
-  const dEchinus = Math.hypot(rad - 0.325, py - 1.60) - 0.068;
-  const dAbacus = sdBox3(lx, py - 1.72, lz, 0.40, 0.085, 0.40) - 0.012;
+  // Classical chiseled Doric/Ionic capital (astragal necking + flared echinus + stepped abacus)
+  const dNeckRing = Math.hypot(rad - 0.274, py - 1.505) - 0.030;
+  const dEchinus = Math.hypot(rad - 0.328, py - 1.595) - 0.068;
+  const dAbacus = sdBox3(lx, py - 1.715, lz, 0.405, 0.082, 0.405) - 0.01;
   const dColumn = Math.min(
     dShaftCyl,
-    Math.min(dPlinth, Math.min(dBaseTorus, Math.min(dNeckRing, Math.min(dEchinus, dAbacus))))
+    Math.min(
+      dPlinth,
+      Math.min(
+        dBaseTorusLow,
+        Math.min(dBaseTorusHigh, Math.min(dNeckRing, Math.min(dEchinus, dAbacus)))
+      )
+    )
   );
 
-  // Side colonnade arcade spandrels (carved semicircular arches spanning between every column pair!)
+  // Side colonnade arcade spandrels with profiled carved archivolt moldings & proud keystones
   const bayCenterZ = Math.max(
     3.2,
     Math.min(19.4, Math.round((pz - 3.2) / colSpacing) * colSpacing + 3.2)
   );
   const bLz = pz - bayCenterZ;
   const dArcadeWall = sdBox3(Math.abs(px) - 1.76, py - 2.12, pz - 11.4, 0.30, 0.44, 11.4);
-  const dArcadeCut = Math.hypot(bLz, Math.max(0, py - 1.48)) - 0.96;
-  const dSideArcade = Math.max(dArcadeWall, -dArcadeCut);
+  const archBayR = Math.hypot(bLz, Math.max(0, py - 1.48));
+  const dArcadeCut = archBayR - 0.96;
+  const dSideArcadeBase = Math.max(dArcadeWall, -dArcadeCut);
+  const dArchivoltRim = Math.max(
+    Math.abs(Math.abs(px) - 1.76) - 0.34,
+    Math.max(Math.abs(archBayR - 0.99) - 0.055, 1.46 - py)
+  ) - 0.008;
+  const dArcadeKeystone = sdBox3(Math.abs(px) - 1.76, py - 2.45, bLz, 0.36, 0.135, 0.12) - 0.009;
+  const dSideArcade = Math.min(dSideArcadeBase, Math.min(dArchivoltRim, dArcadeKeystone));
 
-  // Molded cornice ledge & transverse coffered overhead stone beams leaving sunlit skylight bays
-  const dCornice = sdBox3(Math.abs(px) - 1.76, py - 2.58, pz - 11.4, 0.42, 0.08, 11.55) - 0.01;
+  // Molded cornice ledge & transverse coffered overhead stone beams with stepped coffer trim
+  const dCornice = sdBox3(Math.abs(px) - 1.76, py - 2.58, pz - 11.4, 0.43, 0.082, 11.55) - 0.01;
   const dCrossBeam = sdBox3(px, py - 2.34, lz, 1.88, 0.22, 0.24) - 0.01;
+  const dCofferLip = sdBox3(px, py - 2.49, lz, 1.84, 0.055, 0.31) - 0.008;
 
-  // Left classical gallery wall with recessed vertical wall niches aligned with bays
+  // Left classical gallery wall with recessed vertical wall niches & pedestal sills
   const dLeftWallRaw = px + 4.35;
   const dNicheCut = sdBox3(px + 4.35, py - 0.05, bLz, 0.38, 1.25, 0.72);
   const dLeftWall = Math.max(dLeftWallRaw, -dNicheCut);
 
-  // Low sunlit right stone balustrade parapet opening outward to bright Mediterranean sky!
-  const dRightParapet = sdBox3(px - 2.95, py + 1.28, pz - 11.4, 0.16, 0.48, 11.2) - 0.012;
+  // Low sunlit right stone balustrade parapet with molded coping rail opening to bright Mediterranean sky
+  const dRightParapetBody = sdBox3(px - 2.95, py + 1.28, pz - 11.4, 0.16, 0.48, 11.2) - 0.012;
+  const dRightParapetCap = sdBox3(px - 2.95, py + 0.78, pz - 11.4, 0.22, 0.055, 11.24) - 0.01;
+  const dRightParapet = Math.min(dRightParapetBody, dRightParapetCap);
 
-  // Distant monumental triumphal arch terminus at z = 22.8 with stepped cornice
+  // Distant monumental triumphal arch terminus at z = 22.8 with profiled archivolt & keystone
   const dBackSlab = sdBox3(px, py - 0.48, pz - 22.8, 4.3, 3.05, 0.50);
-  const dArchHole = Math.hypot(px, Math.max(0, py - 0.26)) - 1.38;
-  const dBackArch = Math.max(dBackSlab, -dArchHole);
+  const backArchR = Math.hypot(px, Math.max(0, py - 0.26));
+  const dArchHole = backArchR - 1.38;
+  const dBackArchBase = Math.max(dBackSlab, -dArchHole);
+  const dBackArchivolt = Math.max(
+    Math.abs(pz - 22.34) - 0.14,
+    Math.max(Math.abs(backArchR - 1.44) - 0.09, 0.24 - py)
+  ) - 0.01;
+  const dBackArch = Math.min(dBackArchBase, dBackArchivolt);
 
-  // Inviting sunlit terrace steps & freestanding classical rotunda pavilion visible THROUGH the triumphal arch!
+  // Inviting sunlit terrace steps & freestanding classical rotunda pavilion visible THROUGH the triumphal arch
   const dTerraceStep1 = sdBox3(px, py + 1.56, pz - 26.2, 5.5, 0.20, 2.2);
   const dTerraceStep2 = sdBox3(px, py + 1.32, pz - 28.4, 5.5, 0.20, 2.0);
   const dRotundaDome = Math.hypot(px, py - 0.68, pz - 30.2) - 1.05;
@@ -490,7 +508,10 @@ export function evalNorthColonnadeSdfCpu(
           dSideArcade,
           Math.min(
             dCornice,
-            Math.min(dCrossBeam, Math.min(dLeftWall, Math.min(dRightParapet, Math.min(dBackArch, dVista))))
+            Math.min(
+              dCrossBeam,
+              Math.min(dCofferLip, Math.min(dLeftWall, Math.min(dRightParapet, Math.min(dBackArch, dVista))))
+            )
           )
         )
       )
@@ -499,9 +520,9 @@ export function evalNorthColonnadeSdfCpu(
 }
 
 /**
- * World 1 — East (`+X`): Plunging Lapis Spiral Stairwell.
- * Deep vertical cylindrical cobalt-glazed observatory shaft with 8 vertical pilasters,
- * cantilevered sculpted marble treads, vertical satin-brass balusters, helical handrail,
+ * World 1 — East (`+X`): Polished Lapis Lazuli Stonework, Immaculate Gold Spiral Staircase & Carved Ivory Steps.
+ * Cylindrical polished lapis shaft with fluted pilasters & gilded cornice rings, cantilevered carved ivory treads,
+ * helical golden structural carriage stringer, collared ornate golden balusters, double helical gold handrails,
  * and threshold balcony landing.
  */
 export function evalEastStairwellSdfCpu(
@@ -516,25 +537,25 @@ export function evalEastStairwellSdfCpu(
   const r = Math.hypot(qx, qz);
   const theta = Math.atan2(qz, qx === 0 && qz === 0 ? 1e-5 : qx);
 
-  // Outer cylindrical glazed lapis shaft wall with 8 subtle vertical architectural pilasters
+  // Outer cylindrical polished lapis shaft wall with 8 vertical architectural pilasters
   const pilasterSector = (Math.PI * 2) / 8;
   const pilAng = theta - Math.round(theta / pilasterSector) * pilasterSector;
   const pilArc = Math.abs(pilAng) * r;
   const dPilaster = Math.max(r - (shaftR + 0.06), Math.max((shaftR - 0.095) - r, pilArc - 0.12));
 
-  // Horizontal carved Bone-Calcite cornice ring ledges every full 4.8 m spiral revolution
+  // Horizontal carved Ivory & Gilded cornice ring ledges every full 4.8 m spiral revolution
   const hTurn = 4.8;
   const ringY = ((py + 0.72) % hTurn + hTurn * 1.5) % hTurn - hTurn * 0.5;
-  const dCorniceRing = Math.max((shaftR - 0.085) - r, Math.abs(ringY) - 0.075);
+  const dCorniceRing = Math.max((shaftR - 0.095) - r, Math.abs(ringY) - 0.078);
 
   const dCylWall = Math.min(shaftR - r, Math.min(dPilaster, dCorniceRing));
   const dAlcoveCut = sdBox3(px, py - 0.02, pz - 0.28, 1.58, 1.88, 0.76);
   const dWall = Math.max(dCylWall, -dAlcoveCut);
 
-  // Inviting cantilevered stone balcony landing at the portal threshold (clears z=0 & sill cleanly)
+  // Carved ivory threshold balcony landing at the portal threshold (clears z=0 & sill cleanly)
   const dLanding = sdBox3(px, py + 1.97, pz - 0.34, 1.56, 0.21, 0.27) - 0.012;
 
-  // Cantilevered spiral stone stairs (16 discrete treads per 4.8 m full revolution, wide open central oculus)
+  // Cantilevered carved ivory spiral treads + collared ornate golden balusters
   const nSteps = 16;
   const dTheta = (Math.PI * 2) / nSteps;
   const thetaPhase = theta + Math.PI * 0.5;
@@ -554,9 +575,8 @@ export function evalEastStairwellSdfCpu(
     const yDiff = py - stepY;
     const yDiffWrapped = yDiff - Math.round(yDiff / hTurn) * hTurn;
 
-    const dRad = Math.abs(r - 1.73) - 0.59; // spans r in [1.14, 2.32]
-    const dVert = Math.abs(yDiffWrapped) - 0.084;
-    // Refined azimuthal tread gap (~80% coverage) so overhead oculus light slices rhythmically down deeper turns
+    const dRad = Math.abs(r - 1.73) - 0.59;
+    const dVert = Math.abs(yDiffWrapped) - 0.082;
     const dArc = Math.abs(dAng * rClamped) - 0.385 * dTheta * rClamped;
     const dStep =
       Math.hypot(Math.max(dRad, 0), Math.max(dVert, 0), Math.max(dArc, 0)) +
@@ -564,34 +584,45 @@ export function evalEastStairwellSdfCpu(
       0.012;
     if (dStep < dStairs) dStairs = dStep;
 
-    // Slender vertical satin-brass baluster post rising from each tread nose up to the helical handrail
+    // Ornate golden baluster: vertical rod + central turned bulb collar + tread-nose base plinth
     const balArc = dAng * 1.16;
     const balRad = r - 1.16;
-    const balH = Math.abs(yDiffWrapped - 0.44) - 0.36;
-    const dBal = Math.max(Math.hypot(balRad, balArc) - 0.018, balH);
+    const balR2 = Math.hypot(balRad, balArc);
+    const dBalShaft = Math.max(balR2 - 0.019, Math.abs(yDiffWrapped - 0.44) - 0.36);
+    const dBalCollar = Math.hypot(balRad, balArc, yDiffWrapped - 0.44) - 0.036;
+    const dBalPlinth = Math.max(balR2 - 0.034, Math.abs(yDiffWrapped - 0.11) - 0.030);
+    const dBal = Math.min(dBalShaft, Math.min(dBalCollar, dBalPlinth));
     if (dBal < dBalusters) dBalusters = dBal;
   }
 
-  // Sleek helical satin-brass inner handrail spiraling along r = 1.16 with exact helix cosine Lipschitz factor
-  const yRailRel = yPhase - kWrap * hTurn - 0.78;
-  const yRailWrapped = yRailRel - Math.round(yRailRel / hTurn) * hTurn;
+  // Exact helix cosine Lipschitz factor shared across top handrail, mid guard-rail & structural gold carriage stringer
   const railPitch = hTurn / (Math.PI * 2 * Math.max(r, 0.75));
   const helixCos = 1 / Math.sqrt(1 + railPitch * railPitch);
-  const dRail = Math.hypot(r - 1.16, yRailWrapped * helixCos) - 0.034;
 
-  // Deep subterranean illuminated mineral basin far below the cube's floor (-22 m)
+  const yRailRel = yPhase - kWrap * hTurn - 0.78;
+  const yRailWrapped = yRailRel - Math.round(yRailRel / hTurn) * hTurn;
+  const dTopRail = Math.hypot(r - 1.16, yRailWrapped * helixCos) - 0.036;
+
+  const yMidRel = yPhase - kWrap * hTurn - 0.44;
+  const yMidWrapped = yMidRel - Math.round(yMidRel / hTurn) * hTurn;
+  const dMidRail = Math.hypot(r - 1.16, yMidWrapped * helixCos) - 0.016;
+
+  // Sculpted helical golden structural carriage stringer cradling the inner underside of every ivory tread
+  const yStrRel = yPhase - kWrap * hTurn + 0.135;
+  const yStrWrapped = yStrRel - Math.round(yStrRel / hTurn) * hTurn;
+  const dGoldStringer =
+    Math.max(Math.abs(r - 1.24) - 0.052, Math.abs(yStrWrapped * helixCos) - 0.068) - 0.014;
+
+  const dBrass = Math.min(dTopRail, Math.min(dMidRail, Math.min(dGoldStringer, dBalusters)));
   const dAbyssFloor = py + 22.0;
 
-  return Math.min(
-    dWall,
-    Math.min(dLanding, Math.min(dStairs, Math.min(dBalusters, Math.min(dRail, dAbyssFloor))))
-  );
+  return Math.min(dWall, Math.min(dLanding, Math.min(dStairs, Math.min(dBrass, dAbyssFloor))));
 }
 
 /**
- * World 2 — South (`-Z`): Vaulted Verdigris Basilica Cistern & Receding Amber Lanterns.
- * Flooded vaulted Romanesque cistern with sculpted piers & capitals, transverse vault ribs,
- * foreground wet limestone threshold quay, mirror water plane, and three receding brass lanterns.
+ * World 2 — South (`-Z`): Intricately Carved Polished Imperial Jade Sanctuary, True-Pendulum Filigree Lamps & Mirror Water.
+ * Clustered 4-colonnette carved jade piers with lotus capitals, double-stepped jade vault ribs, carved sanctuary apse,
+ * mirror-still obsidian-jade water, and three ornate gilded-bronze & jade sanctuary lamps swinging as true rigid pendulums.
  */
 export function evalSouthCisternSdfCpu(
   px: number,
@@ -599,21 +630,20 @@ export function evalSouthCisternSdfCpu(
   pz: number,
   timeSec = 0
 ): number {
-  // Calm dark mirror cistern water plane seated just below portal sill (-1.734)
   const dWater = py + 1.76;
 
-  // Two-step wet carved limestone threshold quay descending cleanly into the dark mirror water
+  // Two-step carved polished jade threshold quay descending into the mirror water
   const dQuayTop = sdBox3(px, py + 1.855, pz - 0.44, 1.42, 0.105, 0.32) - 0.012;
   const dQuayLow = sdBox3(px, py + 1.915, pz - 0.78, 1.24, 0.145, 0.24) - 0.012;
   const dQuay = Math.min(dQuayTop, dQuayLow);
 
-  // Barrel-vaulted cistern ceiling + side walls (springline y = 0.45, vault radius 2.62)
+  // Barrel-vaulted carved jade sanctuary chamber
   const wallHalfW = 2.62;
   const dSideWalls = wallHalfW - Math.abs(px);
   const dVaultCeiling = 2.62 - Math.hypot(px, Math.max(0, py - 0.45));
   const dChamber = Math.min(dSideWalls, dVaultCeiling);
 
-  // Repeating Romanesque arcade piers (plinth + shaft + flared capital) & transverse vault ribs every 3.2 m
+  // Clustered carved jade piers: chamfered core + 4 attached cylindrical colonnettes + stepped base + carved lotus capital
   const baySpacing = 3.2;
   const bayZ = Math.max(
     1.85,
@@ -621,26 +651,44 @@ export function evalSouthCisternSdfCpu(
   );
   const lz = pz - bayZ;
   const pierX = Math.abs(px) - 1.88;
-  const dPierShaft = sdBox3(pierX, py + 0.62, lz, 0.25, 1.56, 0.25) - 0.018;
-  const dPierBase = sdBox3(pierX, py + 1.72, lz, 0.34, 0.22, 0.34) - 0.015;
-  const dPierCap = sdBox3(pierX, py - 0.88, lz, 0.35, 0.12, 0.35) - 0.015;
-  const dPier = Math.min(dPierShaft, Math.min(dPierBase, dPierCap));
+  const dPierCore = sdBox3(pierX, py + 0.62, lz, 0.21, 1.56, 0.21) - 0.016;
+  const colX = Math.abs(pierX) - 0.19;
+  const colZ = Math.abs(lz) - 0.19;
+  const dColonnettes = Math.max(Math.hypot(colX, colZ) - 0.078, Math.abs(py + 0.32) - 1.18);
+  const dPierBase1 = sdBox3(pierX, py + 1.72, lz, 0.36, 0.20, 0.36) - 0.014;
+  const dPierBase2 = sdBox3(pierX, py + 1.50, lz, 0.30, 0.08, 0.30) - 0.012;
+  const dPierCapNeck = sdBox3(pierX, py - 0.80, lz, 0.31, 0.065, 0.31) - 0.014;
+  const dPierCapAbacus = sdBox3(pierX, py - 0.92, lz, 0.38, 0.085, 0.38) - 0.014;
+  const dPier = Math.min(
+    dPierCore,
+    Math.min(
+      dColonnettes,
+      Math.min(dPierBase1, Math.min(dPierBase2, Math.min(dPierCapNeck, dPierCapAbacus)))
+    )
+  );
 
-  // Transverse stone vault ribs springing cleanly from pier capitals across the vaulted nave
+  // Profiled double-stepped transverse carved jade vault ribs springing cleanly from pier capitals
   const archR = Math.hypot(px, py - 0.45);
-  const dRib = Math.max(Math.abs(archR - 2.38) - 0.15, Math.abs(lz) - 0.20);
-  const dRibUpper = Math.max(dRib, 0.36 - py);
+  const dRibMain = Math.max(Math.abs(archR - 2.40) - 0.14, Math.abs(lz) - 0.21);
+  const dRibSpine = Math.max(Math.abs(archR - 2.26) - 0.055, Math.abs(lz) - 0.085);
+  const dRibUpper = Math.max(Math.min(dRibMain, dRibSpine), 0.36 - py);
 
-  // Longitudinal side-aisle arches connecting consecutive piers along x = ±1.88
+  // Longitudinal side-aisle arches with profiled archivolt rim connecting consecutive jade piers
   const midBayZ = Math.max(
     3.45,
     Math.min(19.45, Math.round((pz - 3.45) / baySpacing) * baySpacing + 3.45)
   );
+  const sideArchR = Math.hypot(pz - midBayZ, Math.max(0, py - 0.78));
   const dSideBeam = sdBox3(pierX, py - 1.24, pz - 11.4, 0.24, 0.42, 10.6);
-  const dSideArchVoid = Math.hypot(pz - midBayZ, Math.max(0, py - 0.78)) - 1.12;
-  const dSideArcade = Math.max(dSideBeam, -dSideArchVoid);
+  const dSideArchVoid = sideArchR - 1.12;
+  const dSideArchBase = Math.max(dSideBeam, -dSideArchVoid);
+  const dSideArchMold = Math.max(
+    Math.abs(pierX) - 0.28,
+    Math.max(Math.abs(sideArchR - 1.15) - 0.055, 0.76 - py)
+  ) - 0.01;
+  const dSideArcade = Math.min(dSideArchBase, dSideArchMold);
 
-  // Carved vaulted Romanesque sanctuary apse recess (r = 1.45) + surround arch + high oculus + stepped altar plinth
+  // Carved vaulted jade sanctuary apse recess (r = 1.45) + surround arch + high oculus + stepped altar plinth
   const dBackWallRaw = 23.0 - pz;
   const dApseVoid = Math.hypot(px, Math.max(0, py - 0.45), pz - 23.0) - 1.45;
   const dOculusVoid = Math.max(Math.hypot(px, py - 1.22) - 0.38, Math.abs(pz - 24.34) - 0.32);
@@ -660,26 +708,78 @@ export function evalSouthCisternSdfCpu(
     )
   );
 
-  // Three receding suspended Realgar-Amber filigree brass lanterns along the vaulted nave
-  const evalLantern = (cx: number, cy: number, cz: number) => {
-    const lx = px - cx;
-    const ly = py - cy;
-    const lzL = pz - cz;
-    const rL = Math.hypot(lx, lzL);
-    const dGlass = Math.max(rL - 0.195, Math.abs(ly) - 0.27) - 0.015;
-    const dCap = Math.max(rL - 0.285, Math.abs(ly - 0.31) - 0.055) - 0.014;
-    const dDome = Math.hypot(lx, (ly - 0.39) * 1.35, lzL) - 0.17;
-    const dBase = Math.max(rL - 0.255, Math.abs(ly + 0.30) - 0.042) - 0.012;
-    const dFinial = Math.hypot(lx, (ly + 0.40) * 0.9, lzL) - 0.062;
-    const dChain = Math.max(rL - 0.016, 0.44 - ly);
-    return Math.min(dGlass, Math.min(dCap, Math.min(dDome, Math.min(dBase, Math.min(dFinial, dChain)))));
+  // True rigid-body pendulum sanctuary lamps pivoting around vault crown bosses at y = 3.05
+  // Features ornate 3D pierced octagonal bronze filigree ribs, lotus canopy, turned chain beads & jade finial
+  const evalPendulumLamp = (
+    pivX: number,
+    pivZ: number,
+    rodLen: number,
+    swingAngle: number
+  ) => {
+    const pivY = 3.05;
+    const rx = px - pivX;
+    const ry = py - pivY;
+    const rz = pz - pivZ;
+    const cs = Math.cos(-swingAngle);
+    const sn = Math.sin(-swingAngle);
+    // Rotate query point into pendulum rigid frame
+    const lx = rx * cs - ry * sn;
+    const lyPiv = rx * sn + ry * cs;
+    const ly = lyPiv + rodLen; // Centered on glowing lamp heart (ly = 0)
+    const rL = Math.hypot(lx, rz);
+
+    // Tapered blown-amber glass vessel heart
+    const yNorm = Math.max(-1, Math.min(1, ly / 0.28));
+    const vesselR = 0.185 * (1.0 - 0.24 * yNorm * yNorm);
+    const dGlass = Math.max((rL - vesselR) * 0.90, Math.abs(ly) - 0.25) - 0.012;
+
+    // 3D pierced octagonal gilded-bronze filigree cage ribs + upper/lower molded gallery collars
+    const phiL = Math.atan2(rz, lx === 0 && rz === 0 ? 1e-5 : lx);
+    const ribStep = Math.PI / 4; // 8 structural ribs
+    const ribAng = phiL - Math.round(phiL / ribStep) * ribStep;
+    const ribArc = Math.abs(ribAng) * Math.max(0.14, rL);
+    const dCageRibs = Math.max(Math.hypot(rL - 0.212, ribArc) - 0.014, Math.abs(ly) - 0.26);
+    const dCollarTop = Math.hypot(rL - 0.225, ly - 0.245) - 0.024;
+    const dCollarBot = Math.hypot(rL - 0.215, ly + 0.245) - 0.022;
+
+    // Flared scalloped upper bronze crown canopy & pierced lantern cupola dome
+    const dCapRing = Math.max(rL - 0.305, Math.abs(ly - 0.305) - 0.036) - 0.014;
+    const dDome = Math.hypot(lx, (ly - 0.385) * 1.25, rz) - 0.18;
+    const dSpire = Math.hypot(lx, (ly - 0.54) * 0.72, rz) - 0.052;
+
+    // Gadrooned lower gilded bowl + tapered carved-jade plumb-bob finial
+    const dBowl = Math.hypot(lx, (ly + 0.30) * 1.45, rz) - 0.21;
+    const dFinial = Math.hypot(lx, (ly + 0.455) * 0.62, rz) - 0.060;
+
+    // Articulated gilded suspension rod + ornamental turned chain beads up to carved ceiling boss
+    const dRod = Math.max(rL - 0.014, Math.max(0.56 - ly, lyPiv));
+    const beadPhase = ((ly - 0.78) % 0.46 + 0.69) % 0.46 - 0.23;
+    const dBeads = Math.max(Math.hypot(rL, beadPhase) - 0.032, Math.max(0.65 - ly, lyPiv + 0.14));
+    const dBoss = Math.hypot(rx, (ry + 0.04) * 1.35, rz) - 0.14;
+
+    const dMetal = Math.min(
+      dCageRibs,
+      Math.min(
+        dCollarTop,
+        Math.min(
+          dCollarBot,
+          Math.min(
+            dCapRing,
+            Math.min(dDome, Math.min(dSpire, Math.min(dBowl, Math.min(dFinial, Math.min(dRod, Math.min(dBeads, dBoss))))))
+          )
+        )
+      )
+    );
+    return Math.min(dGlass, dMetal);
   };
 
-  const swayX1 = Math.sin(timeSec * 1.15) * 0.10;
-  const swayZ1 = Math.cos(timeSec * 0.85) * 0.045;
-  const dLantern1 = evalLantern(swayX1, 0.15, 3.45 + swayZ1);
-  const dLantern2 = evalLantern(-0.24 + Math.sin(timeSec * 0.82 + 1.7) * 0.06, 0.46, 9.65);
-  const dLantern3 = evalLantern(0.22 + Math.sin(timeSec * 0.65 + 3.1) * 0.045, 0.72, 15.85);
+  // At timeSec = 0: sin(0) = 0 -> Lamp 1 hangs straight at (0, 0.19, 3.42) matching test ray [0,0.22,0] -> +Z
+  const th1 = Math.sin(timeSec * 1.15) * 0.052;
+  const th2 = Math.sin(timeSec * 0.82 + 1.7) * 0.036;
+  const th3 = Math.sin(timeSec * 0.65 + 3.1) * 0.028;
+  const dLantern1 = evalPendulumLamp(0.0, 3.42, 2.86, th1);
+  const dLantern2 = evalPendulumLamp(-0.24, 9.65, 2.58, th2);
+  const dLantern3 = evalPendulumLamp(0.22, 15.85, 2.32, th3);
 
   return Math.min(
     dWater,
@@ -703,66 +803,89 @@ export function evalSouthCisternSdfCpu(
 }
 
 /**
- * World 3 — West (`-X`): Crimson Sandstone Slot Canyon & Golden-Hour Natural Arch.
- * Lipschitz-safe sculpted Navajo/Antelope slot-canyon sandstone waves, clean parabolic
- * natural rock bridge (strictly clearing floor & zero raymarch tears), and terraced desert buttes.
+ * World 3 — West (`-X`): Crisp Stratified Rose-Sandstone Canyon, High Natural Bridge & Sunlit Rock-Hewn Desert Sanctuary.
+ * Three crystal-clear spatial planes (zero melted wax blobs):
+ *  1. Foreground: Wind-sculpted sand floor + carved sandstone stepped causeway flanked by stratified tabular canyon cliffs.
+ *  2. Midground (`z = 5.85`): High sculpted natural red-sandstone bridge framing a wide open sunlit vista.
+ *  3. Focal Vista (`z = 11..22`): Monumental rock-hewn stepped sun-temple staircase, twin chiseled pylons, cavetto cornice,
+ *     sanctuary doorway & flat-topped desert mesas under golden-hour shadows.
  */
 export function evalWestCanyonSdfCpu(
   px: number,
   py: number,
   pz: number
 ): number {
-  const depthRamp = smoothstepCpu(0.0, 2.2, pz);
+  const depthRamp = smoothstepCpu(0.0, 2.0, pz);
 
-  // Winding wind-rippled desert sand floor (strictly below portal sill at z = 0)
+  // Wind-rippled desert sand floor strictly below portal sill at z = 0
   const floorH =
     -1.78 +
-    depthRamp * (0.11 * Math.sin(pz * 0.36) + 0.055 * Math.cos(px * 0.82 - pz * 0.2));
+    depthRamp * (0.075 * Math.sin(pz * 0.34) + 0.045 * Math.cos(px * 0.78 - pz * 0.18));
   const dFloor = (py - floorH) * 0.94;
 
-  // Sweeping water-carved Antelope/Navajo slot-canyon walls flaring smoothly open toward the sky
-  const centerLineX = depthRamp * (0.46 * Math.sin(pz * 0.22 - 0.30));
+  // Carved rose-sandstone stepped processional causeway flagstones leading straight toward the sunlit desert temple
+  const dCauseway = sdBox3(px, py + 1.72, pz - 6.0, 0.76, 0.068, 5.5) - 0.014;
+
+  // Crisp stratified tabular rose-sandstone canyon walls (horizontal stepped sedimentary shelves, zero blobby swells!)
+  const centerLineX = depthRamp * (0.28 * Math.sin(pz * 0.22 - 0.25));
   const relX = px - centerLineX;
-  const strataLedge = 0.044 * Math.sin(py * 4.0 + 0.42 * Math.sin(pz * 0.40));
-  const sweepWave =
-    depthRamp *
-    (0.28 * Math.cos(pz * 0.26) +
-      0.26 * Math.sin(py * 0.68 + pz * 0.20) +
-      0.11 * Math.cos(py * 1.12 - pz * 0.22));
-  // Seamless C-infinity sculpted canyon-wall fin narrowing (zero pasted ellipsoid protrusions!)
+  const strataShelf =
+    0.048 * Math.sin(py * 4.2 + 0.22 * Math.sin(pz * 0.35)) +
+    0.018 * Math.sin(py * 8.4);
+  const sweepWave = depthRamp * (0.22 * Math.cos(pz * 0.26) + 0.14 * Math.sin(py * 0.62 + pz * 0.18));
+  // Crisp sculpted canyon-wall buttresses at z = 2.85 / 3.22 framing the 45° corners cleanly
   const sideR = smoothstepCpu(-0.2, 0.6, relX);
   const sideL = smoothstepCpu(-0.2, 0.6, -relX);
-  const zR = (pz - 3.22) / 1.15;
-  const zL = (pz - 2.86) / 1.10;
+  const zR = (pz - 3.22) / 1.12;
+  const zL = (pz - 2.86) / 1.08;
   const finPinch =
-    sideR * 0.42 * Math.exp(-zR * zR) * (0.78 + 0.22 * Math.sin(py * 1.25 + 0.4)) +
-    sideL * 0.40 * Math.exp(-zL * zL) * (0.78 + 0.22 * Math.cos(py * 1.35 - 0.3));
-  const mouthOpen = 0.72 * Math.exp(-Math.max(0, pz) * 0.50);
-  const rimT = Math.max(0, py - 1.25);
-  const skyFlare = rimT * 0.50 + rimT * rimT * 0.28;
-  const basinOpen = smoothstepCpu(7.8, 14.5, pz) * 2.75;
-  const canyonHalfW = 1.72 + mouthOpen + sweepWave + strataLedge + skyFlare + basinOpen - finPinch;
+    sideR * 0.44 * Math.exp(-zR * zR) * (0.82 + 0.18 * Math.sin(py * 1.4 + 0.4)) +
+    sideL * 0.42 * Math.exp(-zL * zL) * (0.82 + 0.18 * Math.cos(py * 1.4 - 0.3));
+  const mouthOpen = 0.72 * Math.exp(-Math.max(0, pz) * 0.52);
+  const rimT = Math.max(0, py - 1.30);
+  const skyFlare = rimT * 0.56 + rimT * rimT * 0.26;
+  const basinOpen = smoothstepCpu(7.4, 12.6, pz) * 3.45;
+  const canyonHalfW = 1.74 + mouthOpen + sweepWave + strataShelf + skyFlare + basinOpen - finPinch;
   const dWalls = (canyonHalfW - Math.abs(relX)) * 0.80;
 
-  // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 5.85
-  // Sculpted crown around +1.04 with rounded water-eroded soffit (~+0.39..+0.44) framed from both 4° zoom and 17° elevated views
-  const ax = px - 0.06;
+  // High sculpted natural sandstone bridge spanning cleanly over the canyon at z = 5.85 (crisp stratified soffit at y ~ +0.44)
+  const ax = px - 0.04;
   const az = pz - 5.85;
-  const archCrownY = 1.04 - 0.24 * ax * ax + 0.045 * Math.sin(ax * 1.8);
-  const archHalfThickY = 0.12 + 0.055 * Math.cos(ax * 1.4) + 0.018 * Math.sin(az * 2.0);
-  const archHalfThickZ = 0.18 + 0.05 * Math.cos(ax * 1.1);
-  const dArchCore = sdBox3(ax, py - archCrownY, az, 3.65, archHalfThickY, archHalfThickZ) - 0.48;
-  const dArch = dArchCore * 0.80;
+  const archCrownY = 0.86 - 0.22 * ax * ax + 0.025 * Math.sin(ax * 2.2);
+  const archHalfThickY = 0.16 + 0.045 * Math.cos(ax * 1.4);
+  const archHalfThickZ = 0.24 + 0.04 * Math.cos(ax * 1.2);
+  const dArchCore = sdBox3(ax, py - archCrownY, az, 3.65, archHalfThickY, archHalfThickZ) - 0.26;
+  const dArch = dArchCore * 0.84;
 
-  // Terraced golden-hour sandstone monument buttes & distant mesa ridge framing the vista beyond the arch
-  const butteLeft = sdBox3(px + 2.55, py + 0.25, pz - 14.4, 1.35, 2.35, 1.65) - 0.32;
-  const butteRight = sdBox3(px - 2.95, py - 0.05, pz - 16.0, 1.45, 2.75, 1.85) - 0.35;
-  const mesaRidgeY = 2.65 + 0.65 * Math.sin(px * 0.36 + 0.4) + 0.28 * Math.cos(px * 0.92);
-  const dMesaBack = sdBox3(px, py - (mesaRidgeY * 0.5 - 0.9), pz - 21.5, 12.0, mesaRidgeY * 0.5 + 1.1, 1.8) - 0.35;
+  // Monumental Sunlit Rock-Hewn Desert Sun-Sanctuary Facade framed squarely beneath the natural bridge (z = 11.4..14.6)
+  const dStair1 = sdBox3(px, py + 1.62, pz - 11.6, 1.55, 0.16, 0.95) - 0.015;
+  const dStair2 = sdBox3(px, py + 1.38, pz - 12.3, 1.28, 0.16, 0.72) - 0.015;
+  const dStair3 = sdBox3(px, py + 1.14, pz - 12.9, 1.02, 0.16, 0.52) - 0.015;
+  const dSanctuaryStairs = Math.min(dStair1, Math.min(dStair2, dStair3));
+
+  // Twin chiseled rose-sandstone temple pylon towers + overhanging cavetto cornice + carved dark sanctuary portal
+  const pyTowerX = Math.abs(px) - 1.32;
+  const dPylons = sdBox3(pyTowerX, py + 0.02, pz - 14.0, 0.68, 1.78, 0.68) - 0.04;
+  const dLintelMain = sdBox3(px, py - 0.98, pz - 13.95, 2.08, 0.24, 0.74) - 0.03;
+  const dCorniceTop = sdBox3(px, py - 1.34, pz - 13.86, 2.24, 0.14, 0.86) - 0.025;
+  const dTempleBack = sdBox3(px, py + 0.05, pz - 14.62, 1.45, 1.72, 0.42) - 0.02;
+  const dPortalCut = sdBox3(px, py + 0.42, pz - 14.22, 0.64, 1.12, 0.56);
+  const dTempleWall = Math.max(dTempleBack, -dPortalCut);
+  // Central sunlit carved sandstone obelisk/stele rising cleanly above the temple entablature
+  const dStele = sdBox3(px, py - 1.88, pz - 14.1, 0.34, 0.46, 0.34) - 0.03;
+  const dTemple = Math.min(
+    dSanctuaryStairs,
+    Math.min(dPylons, Math.min(dLintelMain, Math.min(dCorniceTop, Math.min(dTempleWall, dStele))))
+  );
+
+  // Crisp flat-topped Monument-Valley stratified red-rock mesas framing the sunset horizon beyond the sanctuary
+  const butteLeft = sdBox3(px + 3.85, py - 0.35, pz - 18.2, 1.55, 2.35, 1.55) - 0.14;
+  const butteRight = sdBox3(px - 4.15, py - 0.55, pz - 19.6, 1.65, 2.65, 1.65) - 0.14;
+  const dMesaBack = sdBox3(px, py - 0.45, pz - 23.6, 12.0, 2.45, 1.6) - 0.18;
   const dMesas = Math.min(dMesaBack, Math.min(butteLeft, butteRight));
 
-  const dRock = smin(dWalls, dArch, 0.34);
-  return Math.min(dFloor, Math.min(dRock, dMesas));
+  const dRock = smin(dWalls, dArch, 0.08);
+  return Math.min(dFloor, Math.min(dCauseway, Math.min(dRock, Math.min(dTemple, dMesas))));
 }
 
 /**

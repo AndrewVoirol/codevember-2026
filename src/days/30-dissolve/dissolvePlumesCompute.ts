@@ -362,25 +362,33 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
         ).mul(shellScale);
         const nLoc = normalize(scaledLoc.add(vec3(1e-5, 0.0, 0.0)));
 
-        // Rotate into live 3D crystal world orientation and bias toward lower convective boundary layer
+        // Rotate into live 3D crystal world orientation:
+        // ~16% of freshly dissolved dye rises gently inside the buoyant bubble column,
+        // while ~84% peels off as heavy descending brine curtains toward the glass floor!
         const wOffRaw = rotateVecByQuat(scaledLoc, chosenQuat);
         const wNormRaw = rotateVecByQuat(nLoc, chosenQuat);
-        const flipToLower = wOffRaw.y.greaterThan(0.0).and(h3.lessThan(0.52));
-        const wOff = select(flipToLower, wOffRaw.negate(), wOffRaw);
-        const wNorm = select(flipToLower, wNormRaw.negate(), wNormRaw);
+        const isUpdraftEntrained = h3.lessThan(0.16);
+        const flipToLower = isUpdraftEntrained.not().and(wOffRaw.y.greaterThan(0.0)).and(h3.lessThan(0.64));
+        const flipToUpper = isUpdraftEntrained.and(wOffRaw.y.lessThan(0.0));
+        const wOff = select(flipToLower.or(flipToUpper), wOffRaw.negate(), wOffRaw);
+        const wNorm = select(flipToLower.or(flipToUpper), wNormRaw.negate(), wNormRaw);
 
         pos.assign(chosenPosRad.xyz.add(wOff));
-        // Clamp safely inside liquid bounds
         pos.y.assign(clamp(pos.y, float(FLOOR_LIMIT), float(TOP_LIMIT)));
 
-        // Heavy dissolved pigment brine peels off rotated corners/edges and streams decisively down to floor
-        const sinkSpeed = float(0.15).add(h2.mul(0.16)).add(chosenColRate.w.mul(0.95));
-        const peelOut = float(0.048).add(h3.mul(0.062));
+        const sinkSpeed = float(0.14).add(h2.mul(0.15)).add(chosenColRate.w.mul(0.85));
+        const riseSpeed = float(0.11).add(h2.mul(0.11)).add(chosenColRate.w.mul(0.40));
+        const peelOut = float(0.042).add(h3.mul(0.050));
         vel.assign(
-          vec3(wNorm.x.mul(peelOut), sinkSpeed.negate().add(wNorm.y.mul(0.032)), wNorm.z.mul(peelOut))
+          vec3(
+            wNorm.x.mul(peelOut),
+            select(isUpdraftEntrained, riseSpeed, sinkSpeed.negate().add(wNorm.y.mul(0.030))),
+            wNorm.z.mul(peelOut)
+          )
         );
 
         pigment.assign(chosenColRate.xyz);
+        // Pack updraft flag into low seed range (< 0.28) while keeping 94% silky liquid filaments (< 0.94)
         seed.assign(h3);
         age.assign(float(0.0));
         life.assign(float(1.0));
@@ -402,17 +410,34 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       // Right-handed +Y vortex tangential velocity: omega x r = (+omega * z, 0, -omega * x)
       const swirlVel = vec3(omegaLocal.mul(pos.z), float(0.0), omegaLocal.mul(pos.x).negate());
 
-      // Height above borosilicate glass floor [0..1]
+      // Height above borosilicate glass floor & proximity to top meniscus
       const heightAboveFloor = max(float(0.0), pos.y.sub(FLOOR_LIMIT));
       const floorLayer = exp(heightAboveFloor.negate().mul(12.0));
+      const distBelowTop = max(float(0.0), float(TOP_LIMIT).sub(pos.y));
+      const topLayer = exp(distBelowTop.negate().mul(10.5));
 
-      // Heavy brine gravity sinking when freshly peeled, relaxing into convective lift as it diffuses
-      const heavySink = float(-0.22).mul(exp(age.negate().mul(0.62))).mul(float(1.0).sub(floorLayer.mul(0.85)));
-      const convectiveLift = smoothstep(1.2, 4.8, age).mul(float(0.052).add(seed.mul(0.042)));
+      // Coupled convective cell:
+      //  - Bubble-entrained filaments (seed < 0.16) rise gently inside the central bubble fountain, spread out radially under the meniscus, then overturn along the outer wall
+      //  - Heavy brine filaments (seed >= 0.16) sink directly to the floor, spread in a bottom gravity current, then curl into marbled ribbons
+      const isUpdraft = seed.lessThan(0.16);
+      const updraftRise = float(0.14)
+        .mul(exp(age.negate().mul(0.75)))
+        .mul(float(1.0).sub(topLayer.mul(0.92)));
+      const wallOverturnSink = smoothstep(0.52, 0.94, rNorm).mul(float(-0.11));
+      const heavySink = float(-0.22)
+        .mul(exp(age.negate().mul(0.62)))
+        .mul(float(1.0).sub(floorLayer.mul(0.85)));
+      const convectiveLift = smoothstep(1.2, 4.8, age).mul(float(0.048).add(seed.mul(0.038)));
+      const verticalBuoyancy = select(
+        isUpdraft,
+        updraftRise.add(wallOverturnSink),
+        heavySink.add(convectiveLift)
+      );
 
-      // Gravity current radial spread across the beaker bottom when heavy solute hits the floor
+      // Radial outflow under meniscus (bubble fountain crown) + gravity current radial spread along glass floor
       const radDir = pos.xz.div(max(rHoriz, float(1e-4)));
-      const gravitySpread = radDir.mul(floorLayer.mul(exp(age.negate().mul(0.45))).mul(0.16));
+      const topFountainSpread = radDir.mul(topLayer.mul(select(isUpdraft, float(0.22), float(0.05))));
+      const gravitySpread = radDir.mul(floorLayer.mul(exp(age.negate().mul(0.45))).mul(0.16)).add(topFountainSpread);
 
       // Secondary Ekman tea-leaf spiral circulation when stirred:
       // pulls floor-pooled pigment inward & lifts tight marbled ribbons up the center axis!
@@ -421,7 +446,7 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       const ekmanDownWall = smoothstep(0.55, 0.96, rNorm).mul(ekman).mul(-0.14);
 
       // 3D divergence-free convective curl marbling (grows smoothly with age & swirl energy)
-      const curlGain = mix(float(0.055), float(0.18), smoothstep(0.5, 4.2, age)).add(ekman.mul(0.10));
+      const curlGain = mix(float(0.052), float(0.17), smoothstep(0.5, 4.2, age)).add(ekman.mul(0.10));
       const curlVel = sampleBeakerCurl3D(pos, uTime).mul(curlGain);
 
       // Direct local hydrodynamic shear wake around the dipped borosilicate glass stirring rod
@@ -437,7 +462,13 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
       const targetVel = swirlVel
         .add(curlVel)
-        .add(vec3(gravitySpread.x.add(ekmanInward.x), heavySink.add(convectiveLift).add(ekmanUpCore).add(ekmanDownWall), gravitySpread.y.add(ekmanInward.y)))
+        .add(
+          vec3(
+            gravitySpread.x.add(ekmanInward.x),
+            verticalBuoyancy.add(ekmanUpCore).add(ekmanDownWall),
+            gravitySpread.y.add(ekmanInward.y)
+          )
+        )
         .add(rodForce);
 
       const dragRate = float(2.8).add(seed.mul(1.1));
@@ -522,15 +553,15 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   const vWorldPos = pWorld.toVarying();
   const vSpeed = length(pVel).toVarying();
 
-  // 76% silky elongated refractive schlieren ribbons, 24% pinpoint suspended micro-crystal flecks
-  const isWisp = smoothstep(0.78, 0.74, pSeed);
+  // 94% silky elongated refractive liquid dye filaments, 6% delicate micro-specks (eliminates dusty static!)
+  const isWisp = float(1.0).sub(smoothstep(0.92, 0.96, pSeed));
   const aliveGate = smoothstep(0.003, 0.018, pLife);
-  const spawnRamp = smoothstep(0.0, 0.25, pAge);
+  const spawnRamp = smoothstep(0.0, 0.24, pAge);
 
-  const wispSize = mix(float(0.020), float(0.078), smoothstep(0.0, 5.2, pAge))
-    .mul(float(0.72).add(fractSimple(pSeed.mul(7.31)).mul(0.55)));
-  const stretchFactor = clamp(float(1.18).add(length(pVel).mul(1.45)), 1.15, 2.75);
-  const grainSize = mix(float(0.0042), float(0.0095), fractSimple(pSeed.mul(13.7)));
+  const wispSize = mix(float(0.024), float(0.074), smoothstep(0.0, 5.4, pAge))
+    .mul(float(0.76).add(fractSimple(pSeed.mul(7.31)).mul(0.48)));
+  const stretchFactor = clamp(float(1.18).add(length(pVel).mul(1.25)), 1.15, 2.05);
+  const grainSize = mix(float(0.0032), float(0.0060), fractSimple(pSeed.mul(13.7)));
 
   const scaleX = mix(grainSize, wispSize.mul(stretchFactor), isWisp)
     .mul(aliveGate)
@@ -541,38 +572,37 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
   plumeMaterial.positionNode = pWorld;
   plumeMaterial.scaleNode = vec2(scaleX, scaleY);
-  // Orient stretched schlieren ribbons along flow angle + gentle tumble
+  // Orient stretched schlieren dye ribbons cleanly along velocity flow angle
   const velAngle = atan(pVel.y, pVel.x.add(1e-4));
   plumeMaterial.rotationNode = select(
-    pSeed.lessThan(0.76),
-    velAngle.add(pSeed.sub(0.38).mul(0.45)),
-    pSeed.mul(6.2831853).add(pAge.mul(1.2))
+    pSeed.lessThan(0.94),
+    velAngle.add(pSeed.sub(0.47).mul(0.32)),
+    pSeed.mul(6.2831853).add(pAge.mul(1.0))
   );
 
-  // Fragment shading: mineral pigment + refractive schlieren edge shimmer + studio lighting
+  // Fragment shading: rich transparent Beer-Lambert liquid dye filaments (zero chalky smoke or static dots!)
   const quadUv = uv().sub(0.5).mul(2.0);
   const r2 = dot(quadUv, quadUv);
   const rDist = sqrt(max(r2, float(1e-6)));
 
-  const wispDetail = valueNoise3DTsl(vec3(quadUv.mul(2.1), vSeed.mul(23.0).add(vAge.mul(0.18))));
-  const softBell = exp(r2.negate().mul(2.75))
-    .mul(float(1.0).sub(smoothstep(0.50, 0.98, rDist)))
-    .mul(float(0.72).add(wispDetail.mul(0.42)));
+  const wispDetail = valueNoise3DTsl(vec3(quadUv.mul(2.0), vSeed.mul(23.0).add(vAge.mul(0.16))));
+  const softBell = exp(r2.negate().mul(2.85))
+    .mul(float(1.0).sub(smoothstep(0.48, 0.98, rDist)))
+    .mul(float(0.75).add(wispDetail.mul(0.38)));
 
-  // Thin bright refractive schlieren caustic halo on fresh concentrated solute tendrils!
-  const schlierenRing = exp(abs(rDist.sub(0.42)).negate().mul(9.5))
-    .mul(smoothstep(3.2, 0.15, vAge))
-    .mul(float(0.35).add(vSpeed.mul(0.45)));
+  // Delicate pigment-tinted refractive schlieren edge sheen on freshly peeled concentrated tendrils
+  const schlierenRing = exp(abs(rDist.sub(0.40)).negate().mul(10.5))
+    .mul(float(1.0).sub(smoothstep(0.15, 3.0, vAge)))
+    .mul(float(0.28).add(vSpeed.mul(0.40)));
 
-  const grainMask = float(1.0).sub(smoothstep(0.24, 0.86, rDist));
+  const grainMask = float(1.0).sub(smoothstep(0.22, 0.84, rDist));
 
   // Studio 3-point softbox illumination across the cylindrical water column
-  const colCalcite = vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear);
   const keyDir = normalize(vec3(2.8, 4.2, 3.2));
   const rimDir = normalize(vec3(-1.5, 3.2, -3.6));
   const macroNorm = normalize(
     vec3(vWorldPos.x.mul(1.3), vWorldPos.y.add(0.15).mul(0.9), vWorldPos.z.mul(1.3))
-      .add(vec3(quadUv.x.mul(0.28), quadUv.y.mul(0.28), 0.25))
+      .add(vec3(quadUv.x.mul(0.24), quadUv.y.mul(0.24), 0.25))
   );
   const keyLit = clamp(dot(macroNorm, keyDir).mul(0.5).add(0.5), 0.0, 1.0);
   const rimLit = clamp(dot(macroNorm, rimDir).mul(0.5).add(0.5), 0.0, 1.0);
@@ -580,35 +610,35 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   const viewDir = normalize(cameraPosition.sub(vWorldPos));
   const backScatter = clamp(dot(viewDir.negate(), rimDir).mul(0.5).add(0.5), 0.0, 1.0);
 
-  // Rich saturated mineral pigment ribbons (deep dense core when freshly peeled, luminous studio edge)
-  const freshRichness = smoothstep(3.6, 0.1, vAge);
-  const corePigment = mix(vPigment, vPigment.mul(vPigment.mul(0.45).add(0.68)), freshRichness.mul(0.55));
+  // Pure saturated jewel-clear mineral dye ribbons (NO white calcite smoke wash!)
+  const freshRichness = float(1.0).sub(smoothstep(0.1, 3.6, vAge));
+  const corePigment = mix(vPigment, vPigment.mul(vPigment.mul(0.42).add(0.72)), freshRichness.mul(0.58));
   const shadedPigment = corePigment
-    .mul(float(0.62).add(keyLit.mul(0.64)).add(backScatter.mul(0.28)))
-    .add(colCalcite.mul(rimLit.mul(0.11).add(schlierenRing.mul(0.22))));
+    .mul(float(0.58).add(keyLit.mul(0.62)).add(backScatter.mul(0.34)).add(rimLit.mul(0.14)))
+    .add(vPigment.mul(schlierenRing.mul(0.35)));
 
-  const fragIsWisp = smoothstep(0.78, 0.74, vSeed);
+  const fragIsWisp = float(1.0).sub(smoothstep(0.92, 0.96, vSeed));
   const grainSparkle = smoothstep(
-    0.80,
+    0.84,
     0.99,
-    sin(vAge.mul(6.8).add(vSeed.mul(53.0))).mul(0.5).add(0.5)
+    sin(vAge.mul(5.8).add(vSeed.mul(53.0))).mul(0.5).add(0.5)
   );
-  const grainCol = mix(vPigment.mul(1.18), colCalcite, float(0.26).add(grainSparkle.mul(0.42)));
+  const grainCol = vPigment.mul(float(1.05).add(grainSparkle.mul(0.35)));
 
   const finalColor = mix(grainCol, shadedPigment, fragIsWisp);
 
-  const fadeIn = smoothstep(0.0, 0.14, vAge);
-  const fadeOut = smoothstep(0.0, 0.34, vLife);
-  // Freshly peeled ink-like descending pigment curtains read clearly while keeping late-stage eroded cores legible
-  const concentrationAlpha = mix(float(0.215), float(0.042), smoothstep(0.35, 5.5, vAge));
-  const wispAlpha = softBell.mul(concentrationAlpha).add(schlierenRing.mul(0.042));
-  const grainAlpha = grainMask.mul(float(0.68).add(grainSparkle.mul(0.28)));
+  const fadeIn = smoothstep(0.0, 0.16, vAge);
+  const fadeOut = smoothstep(0.0, 0.36, vLife);
+  // Silky translucent liquid dye filaments (zero brush-stroke dashes; keeps submerged crystals & rising bubbles razor-clear!)
+  const concentrationAlpha = mix(float(0.135), float(0.028), smoothstep(0.35, 5.4, vAge));
+  const wispAlpha = softBell.mul(concentrationAlpha).add(schlierenRing.mul(0.022));
+  const grainAlpha = grainMask.mul(float(0.16).add(grainSparkle.mul(0.14)));
 
   plumeMaterial.colorNode = finalColor;
   plumeMaterial.opacityNode = clamp(
     mix(grainAlpha, wispAlpha, fragIsWisp).mul(fadeIn).mul(fadeOut),
     0.0,
-    0.92
+    0.68
   );
 
   const sprite = new THREE.Sprite(plumeMaterial);

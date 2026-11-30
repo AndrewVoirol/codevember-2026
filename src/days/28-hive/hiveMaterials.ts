@@ -5,6 +5,7 @@ import {
   clamp,
   dot,
   float,
+  length,
   max,
   mix,
   normalLocal,
@@ -12,6 +13,7 @@ import {
   positionGeometry,
   positionLocal,
   positionWorld,
+  sin,
   smoothstep,
   sqrt,
   transformNormalToView,
@@ -37,7 +39,7 @@ export interface HiveMaterials {
   limestone: THREE.MeshStandardNodeMaterial;
   darkBronze: THREE.MeshStandardNodeMaterial;
   satinBrass: THREE.MeshStandardNodeMaterial;
-  pivotJewel: THREE.MeshStandardNodeMaterial;
+  pivotJewel: THREE.MeshPhysicalNodeMaterial;
   needleNorthCinnabar: THREE.MeshStandardNodeMaterial;
   needleSouthPrussian: THREE.MeshStandardNodeMaterial;
   lodestone: THREE.MeshStandardNodeMaterial;
@@ -254,44 +256,39 @@ export function createHiveMaterials(): HiveMaterials {
     const kaolinBase = kubelkaMunkGlaze(
       pKaolin.K,
       pKaolin.S,
-      float(0.85).add(strata.mul(0.35)),
-      boneRgb.mul(0.88)
+      float(0.88).add(strata.mul(0.26)),
+      boneRgb.mul(0.90)
     );
-    // Whisper-subtle raw-umber mineral limestone grain + trace warm travertine tone
+    // Clean honed mineral limestone grain (zero yellow ochre smudges on cell floors)
     const mineralWash = kubelkaMunkGlaze(
       pUmber.K,
       pUmber.S,
-      smoothstep(float(0.42), float(0.88), strata).mul(0.055),
+      smoothstep(float(0.46), float(0.90), strata).mul(0.042),
       kaolinBase
     );
-    const warmStone = kubelkaMunkGlaze(
-      pOchre.K,
-      pOchre.S,
-      smoothstep(float(0.55), float(0.92), finePores).mul(0.022),
-      mineralWash
-    );
+    const warmStone = mix(mineralWash, boneRgb.mul(0.93), smoothstep(float(0.50), float(0.90), finePores).mul(0.16));
 
     // Crisp honed micro-tooth + subtle recessed-well depth + cool-pale edge polish on 45° chamfers
-    const poreDim = float(0.90).add(finePores.mul(0.09)).add(microTooth.sub(0.5).mul(0.045));
-    const deckSoftShade = mix(float(0.91), float(0.98), smoothstep(float(-0.02), float(0.055), positionLocal.y));
-    const baseCol = mix(warmStone.mul(poreDim).mul(deckSoftShade), boneRgb.mul(0.94), chamfer.mul(0.22));
-    // Subtle warm reflected brass bounce on the limestone deck beneath the hovering stylus (<= 8% lift)
+    const poreDim = float(0.92).add(finePores.mul(0.06)).add(microTooth.sub(0.5).mul(0.04));
+    const deckSoftShade = mix(float(0.90), float(0.97), smoothstep(float(-0.02), float(0.055), positionLocal.y));
+    const baseCol = mix(warmStone.mul(poreDim).mul(deckSoftShade), boneRgb.mul(0.95), chamfer.mul(0.22));
+    // Subtle warm reflected brass bounce on the limestone deck beneath the hovering stylus (<= 6% lift)
     const stylusProx = computeStylusProximity(positionWorld, uStylusLocalPos, uStylusEngaged);
     const col = baseCol
-      .mul(float(1.0).add(stylusProx.mul(0.062)))
-      .add(ochreRgb.mul(stylusProx.mul(0.012)));
+      .mul(float(1.0).add(stylusProx.mul(0.055)))
+      .add(ochreRgb.mul(stylusProx.mul(0.008)));
 
     limestone.colorNode = clamp(col, 0.0, 1.0);
     limestone.roughnessNode = clamp(
-      float(0.78).sub(chamfer.mul(0.14)).sub(stylusProx.mul(0.04)).add(finePores.sub(0.5).mul(0.12)),
+      float(0.76).sub(chamfer.mul(0.14)).sub(stylusProx.mul(0.04)).add(finePores.sub(0.5).mul(0.10)),
       0.54,
-      0.92
+      0.90
     );
     limestone.normalNode = perturbNormalAniso(
       nObj,
       positionLocal,
-      vec3(28.0, 36.0, 28.0),
-      float(0.075)
+      vec3(34.0, 42.0, 34.0),
+      float(0.062)
     );
   }
 
@@ -340,87 +337,108 @@ export function createHiveMaterials(): HiveMaterials {
   // 3. Machined Satin-Brass Honeycomb Matrix, Pivot Pins, Bolts & Stylus Barrel
   // ---------------------------------------------------------------------------
   const satinBrass = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.80,
+    metalness: 0.84,
     roughness: 0.28,
-    envMapIntensity: 1.38,
+    envMapIntensity: 1.12,
   });
   {
     const nObj = normalize(normalLocal);
     const chamfer = computeChamferMask(nObj);
     const topLip = smoothstep(float(0.75), float(0.98), nObj.y);
 
-    const brush = mineralToothFbm(positionLocal.mul(vec3(62.0, 30.0, 62.0)), float(1.2));
+    const brush = mineralToothFbm(positionLocal.mul(vec3(68.0, 34.0, 68.0)), float(1.2));
     const toneVar = mineralToothFbm(positionLocal.mul(vec3(5.5, 5.5, 5.5)), float(1.15));
 
-    // Luminous antique satin brass anchored in yellowOchre + boneCalcite
-    const baseBrass = mix(ochreRgb.mul(1.16), boneRgb.mul(0.98), float(0.36));
-    const shadedBrass = mix(baseBrass.mul(0.88), baseBrass.mul(1.08), toneVar);
-    // Warm gilded catchlight along top hexagonal crests & 45° bevel chamfers
+    // Concentric lathe-turned micro-grooves on small horological parts (hubs, spindles, bolts, stylus; r < 0.05)
+    const localRadXZ = length(positionGeometry.xz);
+    const isSmallTurnedPart = float(1.0).sub(smoothstep(float(0.045), float(0.065), localRadXZ));
+    const latheRing = sin(localRadXZ.mul(920.0).add(positionGeometry.y.mul(520.0)))
+      .mul(0.5)
+      .add(0.5);
+    const latheGrain = mix(float(1.0), float(0.955).add(latheRing.mul(0.085)), isSmallTurnedPart);
+
+    // Subtle recessed antique umber patina where honeycomb walls & spindles meet the limestone floor
+    const baseContact = float(1.0).sub(smoothstep(float(-0.002), float(0.018), positionWorld.y));
+    const wallBasePatina = baseContact.mul(float(1.0).sub(topLip)).mul(0.32);
+
+    // Energy-conserving antique satin brass (linear reflectance strictly in [0.46, 0.78] -> zero #FFFFFF crest clipping!)
+    const baseBrass = mix(ochreRgb.mul(0.90), boneRgb.mul(0.74), float(0.30));
+    const shadedBrass = mix(baseBrass.mul(0.88), baseBrass.mul(1.04), toneVar);
+    const patinatedBrass = mix(shadedBrass, umberRgb.mul(0.36), wallBasePatina);
+
+    // Restrained warm catchlight along top hexagonal crests & 45° bevel chamfers
     const rimBright = mix(
-      shadedBrass,
-      mix(ochreRgb.mul(1.10), boneRgb.mul(1.02), float(0.54)),
-      chamfer.mul(0.36).add(topLip.mul(0.22))
+      patinatedBrass,
+      mix(ochreRgb.mul(0.94), boneRgb.mul(0.84), float(0.42)),
+      chamfer.mul(0.32).add(topLip.mul(0.16))
     );
-    // Subtle studio proximity sheen & warm brass bounce on comb walls under the stylus (<= 9% lift)
+    // Subtle studio proximity sheen & warm brass bounce on comb walls under the stylus (<= 7% lift)
     const stylusProx = computeStylusProximity(positionWorld, uStylusLocalPos, uStylusEngaged);
     const brassWithProx = rimBright
-      .mul(float(0.94).add(brush.mul(0.12)))
-      .mul(float(1.0).add(stylusProx.mul(0.085)));
+      .mul(float(0.95).add(brush.mul(0.10)))
+      .mul(latheGrain)
+      .mul(float(1.0).add(stylusProx.mul(0.068)));
 
-    satinBrass.colorNode = clamp(brassWithProx, 0.0, 1.0);
+    satinBrass.colorNode = clamp(brassWithProx, 0.0, 0.88);
     satinBrass.roughnessNode = clamp(
-      float(0.31)
-        .sub(chamfer.mul(0.09))
-        .sub(topLip.mul(0.05))
-        .sub(stylusProx.mul(0.05))
-        .add(brush.sub(0.5).mul(0.08)),
-      0.14,
-      0.42
+      float(0.30)
+        .sub(chamfer.mul(0.08))
+        .sub(topLip.mul(0.03))
+        .sub(stylusProx.mul(0.04))
+        .add(wallBasePatina.mul(0.22))
+        .add(brush.sub(0.5).mul(0.07))
+        .add(isSmallTurnedPart.mul(latheRing.sub(0.5).mul(0.055))),
+      0.16,
+      0.48
     );
     satinBrass.normalNode = perturbNormalAniso(
       nObj,
       positionLocal,
-      vec3(68.0, 32.0, 68.0),
-      float(0.036)
+      vec3(72.0, 34.0, 72.0),
+      float(0.028)
     );
   }
 
   // ---------------------------------------------------------------------------
   // 3b. Synthetic Ruby / Garnet Corundum Pivot Endstone Jewel (Instanced 91x)
   // ---------------------------------------------------------------------------
-  const pivotJewel = new THREE.MeshStandardNodeMaterial({
-    metalness: 0.06,
-    roughness: 0.14,
-    envMapIntensity: 0.92,
+  const pivotJewel = new THREE.MeshPhysicalNodeMaterial({
+    metalness: 0.02,
+    roughness: 0.09,
+    ior: 1.77, // Natural corundum / synthetic watch-jewel ruby refractive index
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.035,
+    envMapIntensity: 1.35,
   });
   {
-    // Anchor cabochon depth gradient strictly to un-instanced `positionGeometry.y` (`0.0175..0.0230`)
-    const domeHeight = smoothstep(float(0.0176), float(0.0228), positionGeometry.y);
-    const crystalStriae = mineralToothFbm(positionLocal.mul(vec3(95.0, 95.0, 95.0)), float(1.15));
+    // Anchor cabochon depth gradient strictly to un-instanced `positionGeometry.y` (`0.0174..0.0232`)
+    const domeHeight = smoothstep(float(0.0176), float(0.0230), positionGeometry.y);
+    const crystalStriae = mineralToothFbm(positionLocal.mul(vec3(110.0, 110.0, 110.0)), float(1.15));
 
-    // 2-flux Kubelka-Munk mineral corundum: cinnabar-ruby core veiled by deep hematite-garnet rim
+    // 2-flux Kubelka-Munk mineral corundum: deep blood-ruby core framed by dark garnet chaton shadow
     const rubyCore = kubelkaMunkGlaze(
       pCinnabar.K,
       pCinnabar.S,
-      float(0.82).add(domeHeight.mul(0.55)),
-      hematiteRgb.mul(0.32)
+      float(0.75).add(domeHeight.mul(0.62)),
+      hematiteRgb.mul(0.24)
     );
     const corundumCol = kubelkaMunkGlaze(
       pHematite.K,
       pHematite.S,
-      float(0.42).add(float(1.0).sub(domeHeight).mul(1.18)).add(crystalStriae.mul(0.16)),
+      float(0.36).add(float(1.0).sub(domeHeight).mul(1.25)).add(crystalStriae.mul(0.12)),
       rubyCore
     );
 
     pivotJewel.colorNode = clamp(
-      corundumCol.mul(float(0.92).add(domeHeight.mul(0.16))),
+      corundumCol.mul(float(0.86).add(domeHeight.mul(0.28))),
       0.0,
       1.0
     );
+    pivotJewel.emissiveNode = cinnabarRgb.mul(domeHeight.mul(domeHeight).mul(0.085));
     pivotJewel.roughnessNode = clamp(
-      float(0.14).sub(domeHeight.mul(0.018)).add(crystalStriae.sub(0.5).mul(0.024)),
-      0.11,
-      0.18
+      float(0.095).sub(domeHeight.mul(0.025)).add(crystalStriae.sub(0.5).mul(0.018)),
+      0.055,
+      0.13
     );
   }
 
@@ -556,8 +574,9 @@ export function createHiveMaterials(): HiveMaterials {
     );
   }
 
-  // Keep unused pigment pack references clean (boneCalcite used in KM backing)
+  // Keep unused pigment pack references clean (boneCalcite/yellowOchre used in linear RGB brass/stone)
   void pBone;
+  void pOchre;
 
   return {
     limestone,

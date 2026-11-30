@@ -50,6 +50,48 @@ function pushTri(
   b.uvs.push(0, 0, 1, 0, 0, 1);
 }
 
+function pushTriSmooth(
+  b: MeshBuilder,
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  p2: THREE.Vector3,
+  n0: THREE.Vector3,
+  n1: THREE.Vector3,
+  n2: THREE.Vector3
+): void {
+  b.positions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
+  b.normals.push(n0.x, n0.y, n0.z, n1.x, n1.y, n1.z, n2.x, n2.y, n2.z);
+  b.uvs.push(0, 0, 1, 0, 0, 1);
+}
+
+/**
+ * Emits a smooth-normal curved quad guaranteed to wind strictly outward CCW around `expectedOutNormal`.
+ * Eliminates polygonal faceting bands across semicircular brass arch moldings, stone archivolts & compass rings.
+ */
+function pushSmoothQuad(
+  b: MeshBuilder,
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  p2: THREE.Vector3,
+  p3: THREE.Vector3,
+  n0: THREE.Vector3,
+  n1: THREE.Vector3,
+  n2: THREE.Vector3,
+  n3: THREE.Vector3,
+  expectedOutNormal: THREE.Vector3
+): void {
+  const e1 = p1.clone().sub(p0);
+  const e2 = p2.clone().sub(p0);
+  const cross = new THREE.Vector3().crossVectors(e1, e2);
+  if (cross.dot(expectedOutNormal) >= 0) {
+    pushTriSmooth(b, p0, p1, p2, n0, n1, n2);
+    pushTriSmooth(b, p0, p2, p3, n0, n2, n3);
+  } else {
+    pushTriSmooth(b, p0, p3, p2, n0, n3, n2);
+    pushTriSmooth(b, p0, p2, p1, n0, n2, n1);
+  }
+}
+
 /**
  * Emits a convex polygon sorted counter-clockwise around `outwardNormal`,
  * ensuring exact outward winding (`inwardTri === 0`) and flat architectural bevel normals.
@@ -477,6 +519,18 @@ function appendContinuousBasaltSpandrel(
     outFront.push(toWorld(ou, ov, dFront));
   }
 
+  const radInVerts: THREE.Vector3[] = [];
+  const bevInVerts: THREE.Vector3[] = [];
+  for (let i = 0; i < angles.length; i++) {
+    const th = angles[i];
+    const rIn = new THREE.Vector3()
+      .addScaledVector(rVec, -Math.cos(th))
+      .addScaledVector(uVec, -Math.sin(th))
+      .normalize();
+    radInVerts.push(rIn);
+    bevInVerts.push(rIn.clone().add(nVec).normalize());
+  }
+
   for (let i = 0; i < angles.length - 1; i++) {
     const thMid = (angles[i] + angles[i + 1]) * 0.5;
     const radialIn = new THREE.Vector3()
@@ -484,18 +538,36 @@ function appendContinuousBasaltSpandrel(
       .addScaledVector(uVec, -Math.sin(thMid))
       .normalize();
 
-    // Seamless front flat basalt spandrel face
+    // Seamless front flat stone spandrel face
     pushConvexFace(b, [inFront[i], outFront[i], outFront[i + 1], inFront[i + 1]], nVec);
     // Seamless back face
     pushConvexFace(b, [inBack[i], inBack[i + 1], outBack[i + 1], outBack[i]], negN);
-    // Continuous 45° stone inner-arch reveal chamfer
-    pushConvexFace(
+    // Smooth analytical-normal 45° stone inner-arch reveal chamfer (zero polygonal faceting!)
+    pushSmoothQuad(
       b,
-      [inShoulder[i], inFront[i], inFront[i + 1], inShoulder[i + 1]],
+      inShoulder[i],
+      inFront[i],
+      inFront[i + 1],
+      inShoulder[i + 1],
+      bevInVerts[i],
+      bevInVerts[i],
+      bevInVerts[i + 1],
+      bevInVerts[i + 1],
       radialIn.clone().add(nVec).normalize()
     );
-    // Continuous inner cylindrical stone arch intrados
-    pushConvexFace(b, [inBack[i], inShoulder[i], inShoulder[i + 1], inBack[i + 1]], radialIn);
+    // Smooth analytical-normal cylindrical stone arch intrados
+    pushSmoothQuad(
+      b,
+      inBack[i],
+      inShoulder[i],
+      inShoulder[i + 1],
+      inBack[i + 1],
+      radInVerts[i],
+      radInVerts[i],
+      radInVerts[i + 1],
+      radInVerts[i + 1],
+      radialIn
+    );
 
     // Outer rectangular perimeter wall (east pier edge, top lintel edge, or west pier edge)
     const edgeVec = outBack[i + 1].clone().sub(outBack[i]);
@@ -561,6 +633,24 @@ function appendContinuousBrassArchMolding(
     outBack.push(toWorld(c * outerR, ARCH_SPRING_Y + s * outerR, dBack));
   }
 
+  const radOutVerts: THREE.Vector3[] = [];
+  const radInVerts: THREE.Vector3[] = [];
+  const bevOutVerts: THREE.Vector3[] = [];
+  const bevInVerts: THREE.Vector3[] = [];
+
+  for (let i = 0; i < angles.length; i++) {
+    const th = angles[i];
+    const rOut = new THREE.Vector3()
+      .addScaledVector(rVec, Math.cos(th))
+      .addScaledVector(uVec, Math.sin(th))
+      .normalize();
+    const rIn = rOut.clone().negate();
+    radOutVerts.push(rOut);
+    radInVerts.push(rIn);
+    bevOutVerts.push(rOut.clone().add(nVec).normalize());
+    bevInVerts.push(rIn.clone().add(nVec).normalize());
+  }
+
   for (let i = 0; i < angles.length - 1; i++) {
     const thMid = (angles[i] + angles[i + 1]) * 0.5;
     const radOut = new THREE.Vector3()
@@ -569,24 +659,60 @@ function appendContinuousBrassArchMolding(
       .normalize();
     const radIn = radOut.clone().negate();
 
-    // Front brushed-brass plateau
+    // Front brushed-brass plateau (flat face normal along portal normal)
     pushConvexFace(b, [inCap[i], outCap[i], outCap[i + 1], inCap[i + 1]], nVec);
-    // Inner 45° beveled rim
-    pushConvexFace(
+    // Smooth analytical-normal inner 45° beveled rim (zero polygonal highlight bands!)
+    pushSmoothQuad(
       b,
-      [inSh[i], inCap[i], inCap[i + 1], inSh[i + 1]],
+      inSh[i],
+      inCap[i],
+      inCap[i + 1],
+      inSh[i + 1],
+      bevInVerts[i],
+      bevInVerts[i],
+      bevInVerts[i + 1],
+      bevInVerts[i + 1],
       radIn.clone().add(nVec).normalize()
     );
-    // Outer 45° beveled rim
-    pushConvexFace(
+    // Smooth analytical-normal outer 45° beveled rim
+    pushSmoothQuad(
       b,
-      [outCap[i], outSh[i], outSh[i + 1], outCap[i + 1]],
+      outCap[i],
+      outSh[i],
+      outSh[i + 1],
+      outCap[i + 1],
+      bevOutVerts[i],
+      bevOutVerts[i],
+      bevOutVerts[i + 1],
+      bevOutVerts[i + 1],
       radOut.clone().add(nVec).normalize()
     );
-    // Inner aperture bore wall
-    pushConvexFace(b, [inBack[i], inSh[i], inSh[i + 1], inBack[i + 1]], radIn);
-    // Outer cylindrical seating wall
-    pushConvexFace(b, [outSh[i], outBack[i], outBack[i + 1], outSh[i + 1]], radOut);
+    // Smooth analytical-normal inner aperture bore wall
+    pushSmoothQuad(
+      b,
+      inBack[i],
+      inSh[i],
+      inSh[i + 1],
+      inBack[i + 1],
+      radInVerts[i],
+      radInVerts[i],
+      radInVerts[i + 1],
+      radInVerts[i + 1],
+      radIn
+    );
+    // Smooth analytical-normal outer cylindrical seating wall
+    pushSmoothQuad(
+      b,
+      outSh[i],
+      outBack[i],
+      outBack[i + 1],
+      outSh[i + 1],
+      radOutVerts[i],
+      radOutVerts[i],
+      radOutVerts[i + 1],
+      radOutVerts[i + 1],
+      radOut
+    );
     // Back face
     pushConvexFace(b, [outBack[i], inBack[i], inBack[i + 1], outBack[i + 1]], negN);
   }
@@ -650,6 +776,20 @@ function appendContinuousHorizontalRing(
     outFlat.push(pt(a, rOut, yFlat));
   }
 
+  const radOutV: THREE.Vector3[] = [];
+  const radInV: THREE.Vector3[] = [];
+  const bevOutV: THREE.Vector3[] = [];
+  const bevInV: THREE.Vector3[] = [];
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const rOut = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).normalize();
+    const rIn = rOut.clone().negate();
+    radOutV.push(rOut);
+    radInV.push(rIn);
+    bevOutV.push(rOut.clone().add(capN).normalize());
+    bevInV.push(rIn.clone().add(capN).normalize());
+  }
+
   for (let i = 0; i < segments; i++) {
     const j = (i + 1) % segments;
     const midA = ((i + 0.5) / segments) * Math.PI * 2;
@@ -658,18 +798,32 @@ function appendContinuousHorizontalRing(
 
     pushConvexFace(b, [inCap[i], outCap[i], outCap[j], inCap[j]], capN);
     pushConvexFace(b, [inFlat[i], inFlat[j], outFlat[j], outFlat[i]], flatN);
-    pushConvexFace(
+    pushSmoothQuad(
       b,
-      [inSh[i], inCap[i], inCap[j], inSh[j]],
+      inSh[i],
+      inCap[i],
+      inCap[j],
+      inSh[j],
+      bevInV[i],
+      bevInV[i],
+      bevInV[j],
+      bevInV[j],
       radIn.clone().add(capN).normalize()
     );
-    pushConvexFace(
+    pushSmoothQuad(
       b,
-      [outCap[i], outSh[i], outSh[j], outCap[j]],
+      outCap[i],
+      outSh[i],
+      outSh[j],
+      outCap[j],
+      bevOutV[i],
+      bevOutV[i],
+      bevOutV[j],
+      bevOutV[j],
       radOut.clone().add(capN).normalize()
     );
-    pushConvexFace(b, [inFlat[i], inSh[i], inSh[j], inFlat[j]], radIn);
-    pushConvexFace(b, [outSh[i], outFlat[i], outFlat[j], outSh[j]], radOut);
+    pushSmoothQuad(b, inFlat[i], inSh[i], inSh[j], inFlat[j], radInV[i], radInV[i], radInV[j], radInV[j], radIn);
+    pushSmoothQuad(b, outSh[i], outFlat[i], outFlat[j], outSh[j], radOutV[i], radOutV[i], radOutV[j], radOutV[j], radOut);
   }
 }
 
@@ -1112,87 +1266,96 @@ export function buildPortalCubeAssembly(
     const sy = cy > 0 ? 1 : -1;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        // Arm wrapping along X on ±Z face
+        // Closed mitered arm wrapping along X on ±Z face (extends flush to outer corner CUBE_HALF + 0.014)
+        const armOuterX = CUBE_HALF + bracketThick - 0.002; // 0.774
+        const armInnerX = CUBE_HALF - bracketArmLen + 0.006;
+        const armCenterX = (armOuterX + armInnerX) * 0.5;
+        const armHalfX = (armOuterX - armInnerX) * 0.5;
+
         appendChamferedBlock(
           brassBrackets,
-          sx * (CUBE_HALF - bracketArmLen * 0.5 + 0.006),
+          sx * armCenterX,
           cy,
           sz * bracketFaceOut,
-          bracketArmLen * 0.5,
+          armHalfX,
           bracketBandH * 0.5,
           bracketThick * 0.5,
-          0.004
+          0.0038
         );
-        // Arm wrapping along Z on ±X face
+        // Closed mitered arm wrapping along Z on ±X face
         appendChamferedBlock(
           brassBrackets,
           sx * bracketFaceOut,
           cy,
-          sz * (CUBE_HALF - bracketArmLen * 0.5 + 0.006),
+          sz * armCenterX,
           bracketThick * 0.5,
           bracketBandH * 0.5,
-          bracketArmLen * 0.5,
-          0.004
+          armHalfX,
+          0.0038
+        );
+        // Solid cast corner clasp spine fusing both arms seamlessly around the 90° cube corner
+        appendChamferedBlock(
+          brassBrackets,
+          sx * bracketFaceOut,
+          cy - sy * 0.052,
+          sz * bracketFaceOut,
+          bracketThick * 0.52,
+          0.080,
+          bracketThick * 0.52,
+          0.0035
         );
         // Vertical corner return clasping the stone corner pier right below/above cornice joint
         appendChamferedBlock(
           brassBrackets,
-          sx * (CUBE_HALF - 0.022),
+          sx * (CUBE_HALF - 0.018),
           cy - sy * 0.105,
           sz * bracketFaceOut,
-          0.032,
+          0.036,
           0.088,
           bracketThick * 0.5,
-          0.004
+          0.0038
         );
         appendChamferedBlock(
           brassBrackets,
           sx * bracketFaceOut,
           cy - sy * 0.105,
-          sz * (CUBE_HALF - 0.022),
+          sz * (CUBE_HALF - 0.018),
           bracketThick * 0.5,
           0.088,
-          0.032,
-          0.004
+          0.036,
+          0.0038
         );
 
-        // Countersunk dark-brass rivets on each joinery bracket arm
-        const rivetOut = CUBE_HALF + bracketThick - 0.001;
-        appendChamferedCylinder(
-          brassFasteners,
+        // Machined countersunk collar washers + dark-brass rivets on each joinery bracket arm
+        const washerOut = CUBE_HALF + bracketThick - 0.0025;
+        const rivetOut = CUBE_HALF + bracketThick - 0.0005;
+        const addRivetedBoss = (pW: THREE.Vector3, pR: THREE.Vector3, dir: THREE.Vector3, rRiv: number) => {
+          appendChamferedCylinder(brassBrackets, pW, dir, rRiv + 0.0055, 0.004, 14, 0.0014);
+          appendChamferedCylinder(brassFasteners, pR, dir, rRiv, 0.0085, 14, 0.0022);
+        };
+        addRivetedBoss(
+          new THREE.Vector3(sx * (CUBE_HALF - 0.145), cy, sz * washerOut),
           new THREE.Vector3(sx * (CUBE_HALF - 0.145), cy, sz * rivetOut),
           new THREE.Vector3(0, 0, sz),
-          0.012,
-          0.008,
-          10,
-          0.002
+          0.0115
         );
-        appendChamferedCylinder(
-          brassFasteners,
+        addRivetedBoss(
+          new THREE.Vector3(sx * washerOut, cy, sz * (CUBE_HALF - 0.145)),
           new THREE.Vector3(sx * rivetOut, cy, sz * (CUBE_HALF - 0.145)),
           new THREE.Vector3(sx, 0, 0),
-          0.012,
-          0.008,
-          10,
-          0.002
+          0.0115
         );
-        appendChamferedCylinder(
-          brassFasteners,
+        addRivetedBoss(
+          new THREE.Vector3(sx * (CUBE_HALF - 0.022), cy - sy * 0.148, sz * washerOut),
           new THREE.Vector3(sx * (CUBE_HALF - 0.022), cy - sy * 0.148, sz * rivetOut),
           new THREE.Vector3(0, 0, sz),
-          0.011,
-          0.008,
-          10,
-          0.002
+          0.0105
         );
-        appendChamferedCylinder(
-          brassFasteners,
+        addRivetedBoss(
+          new THREE.Vector3(sx * washerOut, cy - sy * 0.148, sz * (CUBE_HALF - 0.022)),
           new THREE.Vector3(sx * rivetOut, cy - sy * 0.148, sz * (CUBE_HALF - 0.022)),
           new THREE.Vector3(sx, 0, 0),
-          0.011,
-          0.008,
-          10,
-          0.002
+          0.0105
         );
       }
     }
