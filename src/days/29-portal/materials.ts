@@ -1419,64 +1419,63 @@ export function createPortalMaterials(): PortalMaterials {
     // Proud 45° chamfers, semicircular arch moldings, barrel hinges & compass rings
     const bevelEdge = smoothstep(float(0.035), float(0.3), float(1.0).sub(maxAxis));
 
-    // Triplanar-aware silky directional brushed grain (clean vertical/arch brush + smooth horizontal dial satin)
+    // High-anisotropy horological satin-brushed grain (~18:1 streak ratio across flat plates & dials,
+    // eliminating mid-frequency dappled mottling while preserving silky directional machined sheen)
     const isHorizontalCap = smoothstep(float(0.55), float(0.86), nAbs.y);
     const brushVert = mineralToothFbm(
-      vec3(positionLocal.x.mul(175.0), positionLocal.y.mul(38.0), positionLocal.z.mul(175.0)),
+      vec3(positionLocal.x.mul(520.0), positionLocal.y.mul(26.0), positionLocal.z.mul(520.0)),
       float(1.0)
     );
     const brushHoriz = mineralToothFbm(
-      vec3(positionLocal.x.mul(150.0), positionLocal.y.mul(150.0), positionLocal.z.mul(48.0)),
+      vec3(positionLocal.x.mul(460.0), positionLocal.y.mul(460.0), positionLocal.z.mul(28.0)),
       float(1.0)
     );
     const fineBrush = mix(brushVert, brushHoriz, isHorizontalCap);
-    const microSatin = mineralToothFbm(positionLocal.add(vec3(4.3, 2.1, 6.7)), float(165.0));
+    const microSatin = mineralToothFbm(positionLocal.add(vec3(4.3, 2.1, 6.7)), float(380.0));
     const patinaField = mineralToothFbm(positionLocal.add(vec3(9.1, 3.7, 2.3)), float(14.0));
 
-    // Restrained warm antique-bronze oxidation tucked strictly into deep corner & cap seam pockets
-    // (zero blotchy green verdigris patches!)
-    const nearCornerSeam = smoothstep(float(0.69), float(0.765), abs(positionLocal.x)).mul(
-      smoothstep(float(0.69), float(0.765), abs(positionLocal.z))
+    // Restrained warm antique-bronze oxidation tucked tightly into outer corner & cap seam pockets
+    // (zero blotchy mottling across flat hinge leaves, escutcheons, or corner clasp plates!)
+    const nearCornerSeam = smoothstep(float(0.725), float(0.772), abs(positionLocal.x)).mul(
+      smoothstep(float(0.725), float(0.772), abs(positionLocal.z))
     );
-    const nearTopOrBotCap = smoothstep(float(0.735), float(0.772), abs(positionLocal.y));
-    const seamPocket = max(nearCornerSeam, nearTopOrBotCap.mul(0.45)).mul(
+    const nearTopOrBotCap = smoothstep(float(0.742), float(0.774), abs(positionLocal.y));
+    const seamPocket = max(nearCornerSeam, nearTopOrBotCap.mul(0.4)).mul(
       float(1.0).sub(bevelEdge.mul(0.92))
     );
-    const oxidationMask = smoothstep(float(0.48), float(0.88), patinaField).mul(seamPocket).mul(0.34);
+    const oxidationMask = smoothstep(float(0.52), float(0.9), patinaField).mul(seamPocket).mul(0.22);
 
-    // Physical architectural satin-brass metallic F0 (100% MINERAL_PALETTE — rich warm gold, zero lemon-white blowout!)
-    const satinBrassLow = mix(cYellowOchre.mul(0.62), cRawUmber.mul(0.82), float(0.22));
+    // Narrow, cohesive horological satin-brass metallic F0 (~50% tighter contrast across flat brushed plates,
+    // keeping proud burnished champagne-gold chamfers & oil-rubbed dark-bronze hardware contrast unchanged)
+    const satinBrassLow = mix(cYellowOchre.mul(0.75), cRawUmber.mul(0.92), float(0.11));
     const satinBrassHigh = mix(
-      mix(cYellowOchre.mul(0.86), cSporeSulfur.mul(0.74), float(0.18)),
-      cBoneCalcite.mul(0.82),
-      float(0.18)
+      mix(cYellowOchre.mul(0.87), cSporeSulfur.mul(0.76), float(0.16)),
+      cBoneCalcite.mul(0.84),
+      float(0.15)
     );
     const burnishedChampagne = mix(cYellowOchre.mul(1.02), cBoneCalcite.mul(0.94), float(0.38));
-    const antiqueBronzePocket = mix(cRawUmber.mul(0.42), cYellowOchre.mul(0.34), float(0.38));
+    const antiqueBronzePocket = mix(cRawUmber.mul(0.45), cYellowOchre.mul(0.38), float(0.4));
 
-    const brushedSurface = mix(
-      satinBrassLow,
-      satinBrassHigh,
-      smoothstep(float(0.22), float(0.78), fineBrush.mul(0.58).add(microSatin.mul(0.42)))
-    );
+    const brushMix = smoothstep(float(0.26), float(0.74), fineBrush.mul(0.84).add(microSatin.mul(0.16)));
+    const brushedSurface = mix(satinBrassLow, satinBrassHigh, brushMix);
     const withBurnish = mix(brushedSurface, burnishedChampagne, bevelEdge.mul(0.76));
 
-    const brushFreq = mix(vec3(175.0, 38.0, 175.0), vec3(150.0, 150.0, 48.0), isHorizontalCap);
+    const brushFreq = mix(vec3(520.0, 26.0, 520.0), vec3(460.0, 460.0, 28.0), isHorizontalCap);
     satinBrass.colorNode = mix(withBurnish, antiqueBronzePocket, oxidationMask);
-    satinBrass.metalnessNode = mix(float(0.96), float(0.82), oxidationMask);
+    satinBrass.metalnessNode = mix(float(0.96), float(0.84), oxidationMask);
     satinBrass.normalNode = perturbNormalAniso3DFbm(
       normalLocal,
       positionLocal,
       brushFreq,
-      mix(float(0.0056), float(0.0018), bevelEdge)
+      mix(float(0.0042), float(0.0014), bevelEdge)
     );
     satinBrass.roughnessNode = clamp(
-      float(0.23)
-        .add(fineBrush.sub(0.5).mul(0.045))
-        .sub(bevelEdge.mul(0.11))
-        .add(oxidationMask.mul(0.16)),
+      float(0.225)
+        .add(fineBrush.sub(0.5).mul(0.036))
+        .sub(bevelEdge.mul(0.105))
+        .add(oxidationMask.mul(0.14)),
       0.105,
-      0.38
+      0.36
     );
     // Rich physically-grounded portal bounce kissing inner brass bezel cheeks & threshold sill bar
     satinBrass.emissiveNode = computeRecessedPortalSpill(positionLocal, normalLocal, uTime, float(0.22));
