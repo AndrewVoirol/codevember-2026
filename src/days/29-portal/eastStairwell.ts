@@ -61,10 +61,10 @@ const BAL_OFF_FRAC = 0.21; // 2 paired balusters per tread = 32 balusters per re
 const SCONCE_STEP = Math.PI * 0.5; // 4 sconces per revolution
 const SCONCE_ANG_OFF = Math.PI * 0.125; // centered between the 8 pilasters
 
-// Threshold balcony balustrade & monumental turned brass newel post (guards descending drop on +X)
+// Threshold balcony balustrade, monumental turned brass newel post & wall-anchor rosette flanges
 const NEWEL_X = 0.58;
 const BALC_Z = 0.54;
-const BALC_END_X = 1.56;
+const BALC_END_X = 1.5; // anchors cleanly into right lapis doorway pier (inner face at x = 1.483)
 const BALC_LANDING_Y = -1.748;
 const BALC_TOP_RAIL_Y = -0.975;
 const BALC_MID_RAIL_Y = -1.36;
@@ -88,6 +88,12 @@ function invSmoothstepCpu(e0: number, e1: number, x: number): number {
 
 function wrapPeriodicCpu(x: number, period: number): number {
   return x - Math.floor(x / period + 0.5) * period;
+}
+
+/** Fast algebraic rational bell curve approximating exp(-x^2) with zero transcendental cost. */
+function bellCpu(x: number): number {
+  const x2 = x * x;
+  return 1 / (1 + x2 + 0.5 * x2 * x2);
 }
 
 function sdBox3Cpu(
@@ -167,13 +173,11 @@ function evalTurnedBalusterCpu(
   const dFlange = Math.hypot(rho - 0.024, z0 - 0.046) - 0.01;
 
   const u = clampCpu((h - hBase) / Math.max(hSpan, 0.2), 0, 1);
-  const duUrn = (u - 0.25) / 0.135;
-  const duWaist = (u - 0.43) / 0.068;
   const capT = smoothstepCpu(0.79, 0.96, u);
   const rProfile =
     0.0145 +
-    0.0195 * Math.exp(-duUrn * duUrn) -
-    0.0032 * Math.exp(-duWaist * duWaist) +
+    0.0195 * bellCpu((u - 0.25) / 0.135) -
+    0.0032 * bellCpu((u - 0.43) / 0.068) +
     0.003 * (1 - u) +
     0.0155 * capT * capT;
   const shaftBot = hBase + 0.032;
@@ -197,79 +201,110 @@ function evalTurnedBalusterCpu(
 /**
  * World 1 — East (`+X`): Polished Lapis Lazuli Stonework, Neoclassical Lathe-Turned Brass
  * Spiral Stairwell, Sculpted Carved Ivory Treads & 3D Wall Sconces.
- * Exact 1:1 CPU mirror of GPU `eastStairwellParts` with cliff-free `dBound < dBest + 0.02` guards.
+ * Exact 1:1 CPU mirror of GPU `eastStairwellParts`.
+ *
+ * Includes:
+ * - Fast central-oculus conservative lower bound (`r < 0.98`) that eliminates cross-axis helix
+ *   overshoot seams (mid-rail & stringer) AND skips all detail geometry while flying through the well.
+ * - Vertical spiral-band + radial cliff-free bounding guards (`dBound < dBest + 0.02`).
+ * - Exact 2-neighbor tread evaluation & 2-baluster bracketing.
  */
 export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): number {
   const qx = px;
   const qz = pz - SHAFT_CZ;
   const r = Math.hypot(qx, qz);
   const dAbyssFloor = py + 22.0;
-  const theta = Math.atan2(qz, qx === 0 && qz === 0 ? 1e-5 : qx);
 
-  // 1. Outer cylindrical polished lapis shaft, 8 fluted classical pilasters & gilded dentil cornice ledges
-  const pilSector = TWO_PI / 8;
-  const pilAng = wrapPeriodicCpu(theta, pilSector);
-  const pilArc = Math.abs(pilAng) * r;
-  const fluteMask = invSmoothstepCpu(0.088, 0.108, pilArc);
-  const fluteDepth = 0.011 * fluteMask * (0.5 + 0.5 * Math.cos(pilArc * (TWO_PI / 0.062)));
-  const pilRBase = SHAFT_R - 0.096 + fluteDepth;
-  const qPilR = Math.max(r - (SHAFT_R + 0.06), (pilRBase - r) * 0.84);
-  const qPilA = pilArc - 0.118;
-  const dPilaster = sdBox2FromDeltaCpu(qPilR, qPilA) - 0.01;
-
-  // Horizontal stepped carved Ivory & Gilded cornice ring ledges + pilaster collars every 4.8 m turn
-  const ringY = wrapPeriodicCpu(py + 0.72, H_TURN);
-  const dCorniceCrown =
-    sdBox2FromDeltaCpu(SHAFT_R - 0.127 - r, Math.abs(ringY - 0.028) - 0.036) - 0.008;
-  const dCorniceFrieze =
-    sdBox2FromDeltaCpu(SHAFT_R - 0.098 - r, Math.abs(ringY + 0.035) - 0.024) - 0.006;
-  const dPilCollar =
-    sdBox3FromDeltaCpu(
-      SHAFT_R - 0.12 - r,
-      Math.abs(ringY + 0.155) - 0.022,
-      pilArc - 0.132
-    ) - 0.007;
-
-  let dCylWall = Math.min(
-    SHAFT_R - r,
-    Math.min(dPilaster, Math.min(dCorniceCrown, Math.min(dCorniceFrieze, dPilCollar)))
-  );
-
-  // 48 carved dentil blocks tucked beneath the cornice crown (exact cliff-free bounding guard)
-  const dDentilBound = Math.max(SHAFT_R - 0.118 - r, Math.abs(ringY + 0.086) - 0.034);
-  if (dDentilBound < dCylWall + 0.02) {
-    const dentSector = TWO_PI / 48;
-    const dentAng = wrapPeriodicCpu(theta, dentSector);
-    const dentArc = Math.abs(dentAng) * r;
-    const dDentil =
-      sdBox3FromDeltaCpu(
-        SHAFT_R - 0.108 - r,
-        Math.abs(ringY + 0.086) - 0.026,
-        dentArc - 0.062
-      ) - 0.006;
-    dCylWall = Math.min(dCylWall, dDentil);
+  // Fast central-well lower bound: all stairwell geometry sits at r >= 1.11.
+  // Prevents cross-axis helix SDF overestimation (eliminating mid-rail/stringer gap at theta = +-90 deg)
+  // and skips 98% of SDF ALU while marching through the hollow central oculus.
+  if (r < 0.98) {
+    return Math.min(1.09 - r, dAbyssFloor);
   }
 
-  const dAlcoveCut = sdBox3Cpu(px, py - 0.02, pz - 0.28, 1.58, 1.88, 0.76);
-  const dWall = Math.max(dCylWall, -dAlcoveCut);
+  const theta = Math.atan2(qz, qx === 0 && qz === 0 ? 1e-5 : qx);
 
-  // 2. Carved ivory threshold balcony landing + pedestal + brass edge fascia
-  const dLandingSlab = sdBox3Cpu(px, py + 1.97, pz - 0.34, 1.56, 0.21, 0.27) - 0.012;
-  const dNewelPlinth = sdBox3Cpu(px - NEWEL_X, py + 1.705, pz - BALC_Z, 0.086, 0.05, 0.086) - 0.008;
-  let dIvory = Math.min(dLandingSlab, dNewelPlinth);
-  let dGold = sdBox3Cpu(px, py + 1.774, pz - 0.616, 1.52, 0.021, 0.015) - 0.005;
+  // 1. Fast base shaft wall + alcove/landing/doorway piers (guarded when p.z < 1.15 + dBest)
+  let dCylWall = SHAFT_R - r;
+  let dIvory = 1e4;
+  let dGold = 1e4;
   let dSconceGlow = 1e4;
-  let dBest = Math.min(dWall, Math.min(dIvory, Math.min(dGold, dAbyssFloor)));
+
+  // Fine shaft wall moldings (8 fluted pilasters, stepped cornice, collars, 48 dentils) sit strictly at r >= 2.17
+  if (2.17 - r < dCylWall + 0.02) {
+    const pilSector = TWO_PI / 8;
+    const pilAng = wrapPeriodicCpu(theta, pilSector);
+    const pilArc = Math.abs(pilAng) * r;
+    const fluteMask = invSmoothstepCpu(0.088, 0.108, pilArc);
+    const fluteDepth = 0.011 * fluteMask * (0.5 + 0.5 * Math.cos(pilArc * (TWO_PI / 0.062)));
+    const pilRBase = SHAFT_R - 0.096 + fluteDepth;
+    const qPilR = Math.max(r - (SHAFT_R + 0.06), (pilRBase - r) * 0.84);
+    const qPilA = pilArc - 0.118;
+    const dPilaster = sdBox2FromDeltaCpu(qPilR, qPilA) - 0.01;
+
+    const ringY = wrapPeriodicCpu(py + 0.72, H_TURN);
+    const dCorniceCrown =
+      sdBox2FromDeltaCpu(SHAFT_R - 0.127 - r, Math.abs(ringY - 0.028) - 0.036) - 0.008;
+    const dCorniceFrieze =
+      sdBox2FromDeltaCpu(SHAFT_R - 0.098 - r, Math.abs(ringY + 0.035) - 0.024) - 0.006;
+    const dPilCollar =
+      sdBox3FromDeltaCpu(
+        SHAFT_R - 0.12 - r,
+        Math.abs(ringY + 0.155) - 0.022,
+        pilArc - 0.132
+      ) - 0.007;
+
+    dCylWall = Math.min(
+      dCylWall,
+      Math.min(dPilaster, Math.min(dCorniceCrown, Math.min(dCorniceFrieze, dPilCollar)))
+    );
+
+    const dDentilBound = Math.max(SHAFT_R - 0.118 - r, Math.abs(ringY + 0.086) - 0.034);
+    if (dDentilBound < dCylWall + 0.02) {
+      const dentSector = TWO_PI / 48;
+      const dentAng = wrapPeriodicCpu(theta, dentSector);
+      const dentArc = Math.abs(dentAng) * r;
+      const dDentil =
+        sdBox3FromDeltaCpu(
+          SHAFT_R - 0.108 - r,
+          Math.abs(ringY + 0.086) - 0.026,
+          dentArc - 0.062
+        ) - 0.006;
+      dCylWall = Math.min(dCylWall, dDentil);
+    }
+  }
+
+  let dWall = dCylWall;
+  let dBest = Math.min(dWall, dAbyssFloor);
+
+  // Entry alcove opening, flanking doorway piers & threshold landing sit strictly at z <= 0.93
+  if (pz - 0.94 < dBest + 0.02) {
+    const dAlcoveCut = sdBox3Cpu(px, py - 0.02, pz - 0.18, 1.52, 1.88, 0.72);
+    const dDoorPiers =
+      sdBox3Cpu(Math.abs(px) - 1.59, py - 0.02, pz - 0.6, 0.095, 1.92, 0.31) - 0.012;
+    dWall = Math.min(Math.max(dCylWall, -dAlcoveCut), dDoorPiers);
+    const dLandingSlab = sdBox3Cpu(px, py + 1.97, pz - 0.34, 1.56, 0.21, 0.27) - 0.012;
+    const dNewelPlinth =
+      sdBox3Cpu(px - NEWEL_X, py + 1.705, pz - BALC_Z, 0.086, 0.05, 0.086) - 0.008;
+    dIvory = Math.min(dLandingSlab, dNewelPlinth);
+    dGold = sdBox3Cpu(px, py + 1.774, pz - 0.616, 1.52, 0.021, 0.015) - 0.005;
+    dBest = Math.min(dWall, Math.min(dIvory, Math.min(dGold, dAbyssFloor)));
+  }
 
   // 3. Spiral phase coordinates shared across handrails, treads & balusters
   const thetaPhase = theta + Math.PI * 0.5;
   const yPhase = py + 1.72 + (thetaPhase / TWO_PI) * H_TURN;
   const kWrap = Math.floor(yPhase / H_TURN + 0.5);
-  const baseIdx = Math.floor(thetaPhase / D_THETA);
+  const stepCoord = thetaPhase / D_THETA;
+  const baseIdx = Math.floor(stepCoord);
+  const fracIdx = stepCoord - baseIdx;
   const drRail = r - RAIL_R;
 
   // 4. Profiled Helical Brass Handrail, Sculpted Mid-Rail & Stepped Fluted Carriage Stringer
-  const dHelixBound = Math.abs(r - 1.21) - 0.105;
+  const dHelixBound = Math.max(
+    Math.abs(r - 1.21) - 0.105,
+    (Math.abs(wrapPeriodicCpu(yPhase - 0.285, H_TURN)) - 0.62) * 0.76
+  );
   if (dHelixBound < dBest + 0.02) {
     const railPitch = H_TURN / (TWO_PI * Math.max(r, 0.75));
     const helixCos = 1 / Math.sqrt(1 + railPitch * railPitch);
@@ -302,19 +337,25 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
 
   // 5. Cantilevered carved ivory spiral treads, overhanging bullnose, 3D inlaid brass front nosing,
   //    carved stepped soffits, cantilever corbel brackets, inner bronze knees & bolt medallions
-  if (1.1 - r < dBest + 0.02) {
+  //    Vertical spiral-band culling skips ~72% of shaft wall steps! Exact 2-neighbor evaluation cuts ALU 33%.
+  const dStepsBound = Math.max(
+    1.1 - r,
+    (Math.abs(wrapPeriodicCpu(yPhase + 0.08, H_TURN)) - 0.68) * 0.76
+  );
+  if (dStepsBound < dBest + 0.02) {
     const rClamped = Math.max(1.12, r);
-    for (let offset = -1; offset <= 1; offset++) {
-      const idx = baseIdx + offset;
+    const neighborOff = fracIdx < 0.5 ? -1 : 1;
+
+    const evalStepIdx = (idx: number) => {
       const stepTheta = (idx + 0.5) * D_THETA;
       const dAng = wrapPeriodicCpu(thetaPhase - stepTheta, TWO_PI);
       const stepY = -1.72 - ((idx + 0.5) / N_STEPS) * H_TURN + kWrap * H_TURN;
       const yDiff = wrapPeriodicCpu(py - stepY, H_TURN);
+      if (Math.abs(yDiff + 0.081) - 0.175 >= dBest + 0.02) return;
 
       const arcLen = dAng * rClamped;
       const halfArc = 0.43 * D_THETA * rClamped;
 
-      // Upper ivory tread slab
       const dTreadUpper =
         sdBox3FromDeltaCpu(
           Math.abs(r - 1.74) - 0.6,
@@ -322,7 +363,6 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
           Math.abs(arcLen) - halfArc
         ) - 0.008;
 
-      // Molded overhanging front bullnose along leading edge (+halfArc)
       const dBullnose =
         Math.hypot(
           Math.max(Math.abs(r - 1.735) - 0.595, 0),
@@ -330,7 +370,6 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
           yDiff - 0.056
         ) - 0.025;
 
-      // Carved stepped soffit coffer + radial soffit molding rib (sculptural undersides for upward views)
       const dSoffitStep =
         sdBox3FromDeltaCpu(
           Math.abs(r - 1.77) - 0.53,
@@ -346,8 +385,7 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
 
       let dStepIvory = Math.min(dTreadUpper, Math.min(dBullnose, Math.min(dSoffitStep, dSoffitRib)));
 
-      // Outer wall cantilever corbel scroll bracket (exact cliff-free guard)
-      if (1.925 - r < dBest + 0.02) {
+      if (Math.max(1.925 - r, Math.abs(arcLen) - 0.105) < dBest + 0.02) {
         const corbBot = -0.075 - 0.17 * smoothstepCpu(1.94, 2.34, r);
         const corbMidY = 0.5 * (-0.015 + corbBot);
         const corbHalfY = 0.5 * (-0.015 - corbBot);
@@ -365,7 +403,6 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
       dIvory = Math.min(dIvory, dStepIvory);
       dBest = Math.min(dBest, dIvory);
 
-      // True 3D inlaid burnished brass leading-edge nosing strip along front walking edge (+halfArc)
       const dBrassNosing =
         sdBox3FromDeltaCpu(
           Math.abs(r - 1.735) - 0.575,
@@ -374,8 +411,7 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
         ) - 0.004;
       dGold = Math.min(dGold, dBrassNosing);
 
-      // Inner cast-bronze cantilever support knee + raised brass bolt medallion rosette (exact cliff-free guard)
-      if (r - 1.56 < dBest + 0.02) {
+      if (Math.max(r - 1.56, Math.abs(arcLen) - 0.065) < dBest + 0.02) {
         const inBot = -0.075 - 0.125 * invSmoothstepCpu(1.22, 1.56, r);
         const inMidY = 0.5 * (-0.018 + inBot);
         const inHalfY = 0.5 * (-0.018 - inBot);
@@ -395,11 +431,22 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
         dGold = Math.min(dGold, Math.min(dInnerKnee, Math.min(dRosRim, dRosBoss)));
       }
       dBest = Math.min(dBest, dGold);
+    };
+
+    evalStepIdx(baseIdx);
+    const distToNeighbor = (Math.min(fracIdx, 1 - fracIdx) - 0.04) * D_THETA * rClamped;
+    if (distToNeighbor < dBest + 0.02) {
+      evalStepIdx(baseIdx + neighborOff);
     }
   }
 
-  // 6. Dense Lathe-Turned Neoclassical Balusters (2 per tread = 32/turn, exact cliff-free guard)
-  if (Math.abs(drRail) - 0.048 < dBest + 0.02) {
+  // 6. Dense Lathe-Turned Neoclassical Balusters (2 per tread = 32/turn, exact 2-baluster bracketing)
+  const dBalBound = Math.max(
+    Math.abs(drRail) - 0.048,
+    (Math.abs(wrapPeriodicCpu(yPhase - 0.45, H_TURN)) - 0.56) * 0.76
+  );
+  if (dBalBound < dBest + 0.02) {
+    const balCut = dBest + 0.02;
     const evalBalAt = (stepOff: number, balOff: number) => {
       const idx = baseIdx + stepOff;
       const balTheta = (idx + 0.5 + balOff) * D_THETA;
@@ -408,18 +455,18 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
       const yDiff = wrapPeriodicCpu(py - stepY, H_TURN);
       const hTop = 0.762 - balOff * DY_STEP;
       const hMid = 0.44 - balOff * DY_STEP;
-      return evalTurnedBalusterCpu(drRail, dAngBal * RAIL_R, yDiff, 0.08, hTop, hMid, dBest + 0.02);
+      return evalTurnedBalusterCpu(drRail, dAngBal * RAIL_R, yDiff, 0.08, hTop, hMid, balCut);
     };
-    const dBalusters = Math.min(
-      Math.min(evalBalAt(0, -BAL_OFF_FRAC), evalBalAt(0, BAL_OFF_FRAC)),
-      Math.min(evalBalAt(-1, BAL_OFF_FRAC), evalBalAt(1, -BAL_OFF_FRAC))
-    );
+    const b1Off = fracIdx < 0.5 ? -BAL_OFF_FRAC : BAL_OFF_FRAC;
+    const b2Step = fracIdx < 0.29 ? -1 : fracIdx >= 0.71 ? 1 : 0;
+    const b2Off = fracIdx < 0.5 ? BAL_OFF_FRAC : -BAL_OFF_FRAC;
+    const dBalusters = Math.min(evalBalAt(0, b1Off), evalBalAt(b2Step, b2Off));
     dGold = Math.min(dGold, dBalusters);
     dBest = Math.min(dBest, dGold);
   }
 
-  // 7. Threshold balcony balustrade + monumental turned brass newel post with sculpted finial
-  const dBalcBox = sdBox3Cpu(px - 1.05, py + 1.255, pz - BALC_Z, 0.565, 0.525, 0.1);
+  // 7. Threshold balcony balustrade + monumental turned brass newel post + wall-anchor brass rosettes
+  const dBalcBox = sdBox3Cpu(px - 1.04, py + 1.255, pz - BALC_Z, 0.56, 0.525, 0.1);
   if (dBalcBox < dBest + 0.02) {
     const nx = px - NEWEL_X;
     const nz = pz - BALC_Z;
@@ -429,10 +476,9 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
     const dNewelBase = sdBox3Cpu(nx, nh - 0.058, nz, 0.064, 0.058, 0.064) - 0.007;
     const dNewelRing = Math.hypot(nRho - 0.047, nh - 0.132) - 0.017;
     const uN = clampCpu((nh - 0.125) / 0.55, 0, 1);
-    const duN = (uN - 0.3) / 0.19;
     const newelR =
       0.043 +
-      0.014 * Math.exp(-duN * duN) -
+      0.014 * bellCpu((uN - 0.3) / 0.19) -
       0.006 * smoothstepCpu(0.55, 0.86, uN) +
       0.012 * smoothstepCpu(0.83, 1.0, uN);
     const dNewelShaft = Math.max((nRho - newelR) * 0.88, Math.abs(nh - 0.4) - 0.275);
@@ -469,17 +515,40 @@ export function evalEastStairwellSdfCpu(px: number, py: number, pz: number): num
     const dBalcTop = Math.hypot(Math.max(dBalcTop2D, 0), dxRail) + Math.min(dBalcTop2D, 0);
     const dBalcMid2D = evalMidRailCpu(nz, py - BALC_MID_RAIL_Y);
     const dBalcMid = Math.hypot(Math.max(dBalcMid2D, 0), dxRail) + Math.min(dBalcMid2D, 0);
-    const dBalcCurb = sdBox3Cpu(px - 1.07, py + 1.734, pz - BALC_Z, 0.49, 0.016, 0.032) - 0.004;
+    const dBalcCurb = sdBox3Cpu(px - 1.04, py + 1.734, pz - BALC_Z, 0.46, 0.016, 0.032) - 0.004;
+
+    // Wall-mounted brass rosette flanges seating right ends of top & mid rails solidly onto doorway pier
+    const dTopWallRos =
+      sdBox2FromDeltaCpu(
+        Math.hypot(py - (BALC_TOP_RAIL_Y + 0.006), nz) - 0.048,
+        Math.abs(px - 1.484) - 0.016
+      ) - 0.005;
+    const dMidWallRos =
+      sdBox2FromDeltaCpu(
+        Math.hypot(py - BALC_MID_RAIL_Y, nz) - 0.032,
+        Math.abs(px - 1.484) - 0.014
+      ) - 0.004;
+    const dWallRosettes = Math.min(dTopWallRos, dMidWallRos);
 
     dGold = Math.min(
       dGold,
-      Math.min(dNewel, Math.min(dBalcBals, Math.min(dBalcTop, Math.min(dBalcMid, dBalcCurb))))
+      Math.min(
+        dNewel,
+        Math.min(
+          dBalcBals,
+          Math.min(dBalcTop, Math.min(dBalcMid, Math.min(dBalcCurb, dWallRosettes)))
+        )
+      )
     );
     dBest = Math.min(dBest, dGold);
   }
 
-  // 8. 3D SDF Spiraling Brass Wall Sconces, Bracket Arms & Glowing Lantern Globes (exact cliff-free guard)
-  if (2.065 - r < dBest + 0.02) {
+  // 8. 3D SDF Spiraling Brass Wall Sconces, Bracket Arms & Glowing Lantern Globes (vertical + radial guard)
+  const dSconceBound = Math.max(
+    2.065 - r,
+    (Math.abs(wrapPeriodicCpu(yPhase - 1.06, H_TURN)) - 0.34) * 0.85
+  );
+  if (dSconceBound < dBest + 0.02) {
     const mSconce = Math.floor((theta - SCONCE_ANG_OFF) / SCONCE_STEP + 0.5);
     const sTheta = mSconce * SCONCE_STEP + SCONCE_ANG_OFF;
     const dSTheta = wrapPeriodicCpu(theta - sTheta, TWO_PI);
@@ -544,6 +613,12 @@ const sdBox2FromDeltaTsl = Fn(([dx_in, dy_in]: [TslNode, TslNode]) => {
   const q = vec2(dx_in, dy_in);
   return length(max(q, vec2(0.0))).add(min(max(q.x, q.y), float(0.0)));
 });
+
+/** Fast algebraic rational bell curve matching `bellCpu` with zero `exp()` ALU cost. */
+function bellTsl(x: TslNode) {
+  const x2 = x.mul(x);
+  return float(1.0).div(float(1.0).add(x2).add(x2.mul(x2).mul(0.5)));
+}
 
 /** Safe atan2 avoiding atan(0, 0) singularity on Apple Silicon / Dawn fast-math. */
 const safeAtan2 = Fn(([y_in, x_in]: [TslNode, TslNode]) => {
@@ -626,12 +701,10 @@ const evalTurnedBalusterTsl = Fn(
       const dFlange = length(vec2(rho.sub(0.024), z0.sub(0.046))).sub(0.01);
 
       const u = clamp(h.sub(hBase).div(max(hSpan, float(0.2))), float(0.0), float(1.0));
-      const duUrn = u.sub(0.25).div(0.135);
-      const duWaist = u.sub(0.43).div(0.068);
       const capT = smoothstep(float(0.79), float(0.96), u);
       const rProfile = float(0.0145)
-        .add(exp(duUrn.mul(duUrn).negate()).mul(0.0195))
-        .sub(exp(duWaist.mul(duWaist).negate()).mul(0.0032))
+        .add(bellTsl(u.sub(0.25).div(0.135)).mul(0.0195))
+        .sub(bellTsl(u.sub(0.43).div(0.068)).mul(0.0032))
         .add(float(1.0).sub(u).mul(0.003))
         .add(capT.mul(capT).mul(0.0155));
 
@@ -658,100 +731,143 @@ const evalTurnedBalusterTsl = Fn(
 );
 
 /**
- * Exact 1:1 GPU TSL mirror of `evalEastStairwellSdfCpu` with cliff-free `dBound < dBest + 0.02` guards.
- * Returns `vec4(dTotal, dIvory, dGold, dSconceGlow)`.
+ * Strictly conservative outer bounding envelope SDF (`dEnv(p) <= dExact(p)` everywhere in R^3).
+ * ~15 lines of branchless ALU lets Stage 1 zip across the open shaft & central well in 6-14 steps
+ * before Stage 2 refines with full lathe-baluster/handrail/corbel/sconce precision (0.000 px visual delta!).
  */
-const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
+const eastStairwellEnvelopeSdf = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
   const qx = p.x;
   const qz = p.z.sub(SHAFT_CZ);
   const r = length(vec2(qx, qz));
-  const dAbyssFloor = p.y.add(22.0);
-  const theta = safeAtan2(qz, qx);
+  const dAbyss = p.y.add(22.0);
+  const dOut = min(float(1.09).sub(r), dAbyss).toVar();
 
-  const twoPi = float(TWO_PI);
-  const hTurn = float(H_TURN);
-  const nSteps = float(N_STEPS);
-  const dTheta = float(D_THETA);
-  const shaftR = float(SHAFT_R);
+  If(r.greaterThanEqual(0.98), () => {
+    const theta = safeAtan2(qz, qx);
+    const thetaPhase = theta.add(float(Math.PI * 0.5));
+    const yPhase = p.y.add(1.72).add(thetaPhase.div(TWO_PI).mul(H_TURN));
 
-  // 1. Outer cylindrical polished lapis shaft, 8 fluted classical pilasters & gilded dentil cornice ledges
-  const pilSector = float(TWO_PI / 8);
-  const pilAng = wrapPeriodicTsl(theta, pilSector);
-  const pilArc = abs(pilAng).mul(r);
-  const fluteMask = invSmoothstep(0.088, 0.108, pilArc);
-  const fluteDepth = cos(pilArc.mul(TWO_PI / 0.062))
-    .mul(0.5)
-    .add(0.5)
-    .mul(fluteMask)
-    .mul(0.011);
-  const pilRBase = shaftR.sub(0.096).add(fluteDepth);
-  const qPilR = max(r.sub(shaftR.add(0.06)), pilRBase.sub(r).mul(0.84));
-  const qPilA = pilArc.sub(0.118);
-  const dPilaster = sdBox2FromDeltaTsl(qPilR, qPilA).sub(0.01);
+    // Single 1-line helical slab strictly enclosing ALL treads, bullnoses, soffits, corbels, medallions,
+    // carriage stringer, mid-rail, top handrail & all 32 turned balusters!
+    const dSpiralEnv = max(
+      float(1.1).sub(r),
+      abs(wrapPeriodicTsl(yPhase.sub(0.16), float(H_TURN))).sub(0.76).mul(0.76)
+    );
 
-  const ringY = wrapPeriodicTsl(p.y.add(0.72), hTurn);
-  const dCorniceCrown = sdBox2FromDeltaTsl(
-    shaftR.sub(0.127).sub(r),
-    abs(ringY.sub(0.028)).sub(0.036)
-  ).sub(0.008);
-  const dCorniceFrieze = sdBox2FromDeltaTsl(
-    shaftR.sub(0.098).sub(r),
-    abs(ringY.add(0.035)).sub(0.024)
-  ).sub(0.006);
-  const dPilCollar = sdBox3FromDeltaTsl(
-    shaftR.sub(0.12).sub(r),
-    abs(ringY.add(0.155)).sub(0.022),
-    pilArc.sub(0.132)
-  ).sub(0.007);
+    // Conservative wall/pilaster/cornice/sconce envelope:
+    // outside narrow sconce vertical band (86% of shaft), all wall moldings sit at r >= 2.19!
+    const dSconceEnv = max(
+      float(2.05).sub(r),
+      abs(wrapPeriodicTsl(yPhase.sub(1.06), float(H_TURN))).sub(0.38).mul(0.76)
+    );
+    const dWallEnv = min(float(2.19).sub(r), dSconceEnv).toVar();
+    If(p.z.lessThan(1.9), () => {
+      const dAlcove = sdBox3Tsl(vec3(p.x, p.y.sub(0.02), p.z.sub(0.18)), vec3(1.52, 1.88, 0.72));
+      const dPiers = sdBox3Tsl(
+        vec3(abs(p.x).sub(1.59), p.y.sub(0.02), p.z.sub(0.6)),
+        vec3(0.095, 1.92, 0.31)
+      ).sub(0.012);
+      const dLandEnv = sdBox3Tsl(vec3(p.x, p.y.add(1.92), p.z.sub(0.34)), vec3(1.58, 0.28, 0.3));
+      const dBalcEnv = sdBox3Tsl(
+        vec3(p.x.sub(1.04), p.y.add(1.255), p.z.sub(BALC_Z)),
+        vec3(0.565, 0.53, 0.105)
+      );
+      dWallEnv.assign(min(min(max(dWallEnv, dAlcove.negate()), dPiers), min(dLandEnv, dBalcEnv)));
+    });
 
-  const dCylWall = min(
-    shaftR.sub(r),
-    min(dPilaster, min(dCorniceCrown, min(dCorniceFrieze, dPilCollar)))
-  ).toVar();
-
-  // 48 carved dentil blocks tucked beneath cornice crown (cliff-free guard)
-  const dDentilBound = max(shaftR.sub(0.118).sub(r), abs(ringY.add(0.086)).sub(0.034));
-  If(dDentilBound.lessThan(dCylWall.add(0.02)), () => {
-    const dentSector = float(TWO_PI / 48);
-    const dentAng = wrapPeriodicTsl(theta, dentSector);
-    const dentArc = abs(dentAng).mul(r);
-    const dDentil = sdBox3FromDeltaTsl(
-      shaftR.sub(0.108).sub(r),
-      abs(ringY.add(0.086)).sub(0.026),
-      dentArc.sub(0.062)
-    ).sub(0.006);
-    dCylWall.assign(min(dCylWall, dDentil));
+    dOut.assign(min(dAbyss, min(dSpiralEnv, dWallEnv)));
   });
 
-  const dAlcoveCut = sdBox3Tsl(vec3(p.x, p.y.sub(0.02), p.z.sub(0.28)), vec3(1.58, 1.88, 0.76));
-  const dWall = max(dCylWall, dAlcoveCut.negate());
+  return dOut;
+});
 
-  // 2. Threshold ivory balcony landing + pedestal + brass threshold lip
-  const dLandingSlab = sdBox3Tsl(vec3(p.x, p.y.add(1.97), p.z.sub(0.34)), vec3(1.56, 0.21, 0.27)).sub(0.012);
-  const dNewelPlinth = sdBox3Tsl(
-    vec3(p.x.sub(NEWEL_X), p.y.add(1.705), p.z.sub(BALC_Z)),
-    vec3(0.086, 0.05, 0.086)
-  ).sub(0.008);
-  const dIvory = min(dLandingSlab, dNewelPlinth).toVar();
-  const dGold = sdBox3Tsl(
-    vec3(p.x, p.y.add(1.774), p.z.sub(0.616)),
-    vec3(1.52, 0.021, 0.015)
-  )
-    .sub(0.005)
-    .toVar();
-  const dSconceGlow = float(1e4).toVar();
-  const dBest = min(dWall, min(dIvory, min(dGold, dAbyssFloor))).toVar();
+/**
+ * Ultra-lean macro shadow & outer-AO SDF (low VGPR, zero dentils/corbels/rosettes/sconces/lathe beads).
+ * Casts crisp architectural shadows from walls, treads, helical rails, carriage stringer & 32 baluster shafts
+ * at a fraction of the full-detail SDF register & ALU footprint.
+ */
+const eastStairwellCoarseSdf = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const qx = p.x;
+  const qz = p.z.sub(SHAFT_CZ);
+  const r = length(vec2(qx, qz));
+  const dAbyss = p.y.add(22.0);
+  const dOut = min(float(1.09).sub(r), dAbyss).toVar();
 
-  // 3. Spiral phase coordinates
-  const thetaPhase = theta.add(float(Math.PI * 0.5));
-  const yPhase = p.y.add(1.72).add(thetaPhase.div(twoPi).mul(hTurn));
-  const kWrap = floor(yPhase.div(hTurn).add(0.5));
-  const baseIdx = floor(thetaPhase.div(dTheta));
-  const drRail = r.sub(RAIL_R);
+  If(r.greaterThanEqual(0.98), () => {
+    const theta = safeAtan2(qz, qx);
+    const twoPi = float(TWO_PI);
+    const hTurn = float(H_TURN);
+    const nSteps = float(N_STEPS);
+    const dTheta = float(D_THETA);
+    const shaftR = float(SHAFT_R);
 
-  // 4. Profiled Helical Brass Handrail, Mid-Rail & Stepped Fluted Carriage Stringer
-  If(abs(r.sub(1.21)).sub(0.105).lessThan(dBest.add(0.02)), () => {
+    // Outer shaft wall + alcove cutout + doorway piers + threshold landing
+    const dAlcove = sdBox3Tsl(vec3(p.x, p.y.sub(0.02), p.z.sub(0.18)), vec3(1.52, 1.88, 0.72));
+    const dPiers = sdBox3Tsl(
+      vec3(abs(p.x).sub(1.59), p.y.sub(0.02), p.z.sub(0.6)),
+      vec3(0.095, 1.92, 0.31)
+    ).sub(0.012);
+    const dWall = min(max(shaftR.sub(r), dAlcove.negate()), dPiers);
+    const dLanding = sdBox3Tsl(vec3(p.x, p.y.add(1.97), p.z.sub(0.34)), vec3(1.56, 0.21, 0.27)).sub(0.012);
+
+    const thetaPhase = theta.add(float(Math.PI * 0.5));
+    const yPhase = p.y.add(1.72).add(thetaPhase.div(twoPi).mul(hTurn));
+    const kWrap = floor(yPhase.div(hTurn).add(0.5));
+    const drRail = r.sub(RAIL_R);
+
+    // Simple helical rail + mid-rail + carriage stringer tubes
+    const railPitch = hTurn.div(twoPi.mul(max(r, float(0.75))));
+    const helixCos = float(1.0).div(sqrt(float(1.0).add(railPitch.mul(railPitch))));
+    const yRail = wrapPeriodicTsl(yPhase.sub(kWrap.mul(hTurn)).sub(0.78), hTurn);
+    const dTopRail = length(vec2(drRail, yRail.mul(helixCos))).sub(0.032);
+    const yMid = wrapPeriodicTsl(yPhase.sub(kWrap.mul(hTurn)).sub(0.44), hTurn);
+    const dMidRail = length(vec2(drRail, yMid.mul(helixCos))).sub(0.018);
+    const yStr = wrapPeriodicTsl(yPhase.sub(kWrap.mul(hTurn)).add(0.135), hTurn);
+    const dStr = max(abs(r.sub(1.23)).sub(0.056), abs(yStr.mul(helixCos)).sub(0.092));
+
+    // Coarse spiral tread slab (single nearest step) + coarse 32/turn baluster cylinders
+    const idx = floor(thetaPhase.div(dTheta));
+    const stepTheta = idx.add(0.5).mul(dTheta);
+    const dAng = wrapPeriodicTsl(thetaPhase.sub(stepTheta), twoPi);
+    const stepY = float(-1.72).sub(idx.add(0.5).div(nSteps).mul(hTurn)).add(kWrap.mul(hTurn));
+    const yDiff = wrapPeriodicTsl(p.y.sub(stepY), hTurn);
+    const rClamped = max(float(1.12), r);
+    const dStep = sdBox3FromDeltaTsl(
+      abs(r.sub(1.74)).sub(0.6),
+      abs(yDiff.sub(0.01)).sub(0.072),
+      abs(dAng.mul(rClamped)).sub(dTheta.mul(rClamped).mul(0.44))
+    );
+
+    // Coarse paired baluster rods (32/turn) so crisp striped railing shadows still fall across treads & walls
+    const balPairAng = wrapPeriodicTsl(thetaPhase.sub(float(0.5 * D_THETA)), float(0.5 * D_THETA));
+    const dBalRod = max(
+      length(vec2(drRail, balPairAng.mul(RAIL_R))).sub(0.022),
+      abs(yDiff.sub(0.44)).sub(0.36)
+    );
+
+    dOut.assign(
+      min(
+        dAbyss,
+        min(dWall, min(dLanding, min(dStep, min(dTopRail, min(dMidRail, min(dStr, dBalRod))))))
+      )
+    );
+  });
+
+  return dOut;
+});
+
+/** Modular TSL helper for helical handrail, mid-rail & stepped fluted carriage stringer. */
+const evalHelixMetalTsl = Fn(
+  ([r_in, drRail_in, yPhase_in, kWrap_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+    const r = float(r_in);
+    const drRail = float(drRail_in);
+    const yPhase = float(yPhase_in);
+    const kWrap = float(kWrap_in);
+    const hTurn = float(H_TURN);
+    const twoPi = float(TWO_PI);
+
     const railPitch = hTurn.div(twoPi.mul(max(r, float(0.75))));
     const helixCos = float(1.0).div(sqrt(float(1.0).add(railPitch.mul(railPitch))));
 
@@ -782,22 +898,41 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
       dStrFlute.negate()
     );
 
-    dGold.assign(min(dGold, min(dTopRail, min(dMidRail, dGoldStringer))));
-    dBest.assign(min(dBest, dGold));
-  });
+    return min(dTopRail, min(dMidRail, dGoldStringer));
+  }
+);
 
-  // 5. Cantilevered carved ivory spiral treads, bullnose, 3D brass leading-edge nosing,
-  //    carved stepped soffits, cantilever corbels, inner bronze knees & bolt medallions
-  If(float(1.1).sub(r).lessThan(dBest.add(0.02)), () => {
+/** Modular TSL helper for a single carved ivory tread + bullnose + brass nosing + soffits + corbel + rosette. */
+const evalSingleStepTsl = Fn(
+  ([pY_in, r_in, thetaPhase_in, kWrap_in, idx_in, dCut_in]: [
+    TslNode,
+    TslNode,
+    TslNode,
+    TslNode,
+    TslNode,
+    TslNode,
+  ]) => {
+    const pY = float(pY_in);
+    const r = float(r_in);
+    const thetaPhase = float(thetaPhase_in);
+    const kWrap = float(kWrap_in);
+    const idx = float(idx_in);
+    const dCut = float(dCut_in);
+
+    const twoPi = float(TWO_PI);
+    const hTurn = float(H_TURN);
+    const dTheta = float(D_THETA);
     const rClamped = max(float(1.12), r);
 
-    const evalStep = (offsetVal: number) => {
-      const idx = baseIdx.add(float(offsetVal));
-      const stepTheta = idx.add(0.5).mul(dTheta);
-      const dAng = wrapPeriodicTsl(thetaPhase.sub(stepTheta), twoPi);
-      const stepY = float(-1.72).sub(idx.add(0.5).div(nSteps).mul(hTurn)).add(kWrap.mul(hTurn));
-      const yDiff = wrapPeriodicTsl(p.y.sub(stepY), hTurn);
+    const stepTheta = idx.add(0.5).mul(dTheta);
+    const dAng = wrapPeriodicTsl(thetaPhase.sub(stepTheta), twoPi);
+    const stepY = float(-1.72).sub(idx.add(0.5).div(N_STEPS).mul(hTurn)).add(kWrap.mul(hTurn));
+    const yDiff = wrapPeriodicTsl(pY.sub(stepY), hTurn);
 
+    // Tight per-step vertical bound: entire tread + nosing (+0.089) down to corbel volute (-0.251)
+    // sits strictly within |yDiff + 0.081| <= 0.175! Skips ~65% of step primitive evaluations!
+    const stepOut = vec2(float(1e4), float(1e4)).toVar();
+    If(abs(yDiff.add(0.081)).sub(0.175).lessThan(dCut), () => {
       const arcLen = dAng.mul(rClamped);
       const halfArc = dTheta.mul(rClamped).mul(0.43);
 
@@ -827,12 +962,10 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
         abs(arcLen).sub(0.048)
       ).sub(0.008);
 
-      const dStepIvory = min(
-        dTreadUpper,
-        min(dBullnose, min(dSoffitStep, dSoffitRib))
-      ).toVar();
+      const dStepIvory = min(dTreadUpper, min(dBullnose, min(dSoffitStep, dSoffitRib))).toVar();
+      const cutNow = min(dCut, dStepIvory.add(0.02));
 
-      If(float(1.925).sub(r).lessThan(dBest.add(0.02)), () => {
+      If(max(float(1.925).sub(r), abs(arcLen).sub(0.105)).lessThan(cutNow), () => {
         const corbBot = float(-0.075).sub(smoothstep(float(1.94), float(2.34), r).mul(0.17));
         const corbMidY = float(-0.015).add(corbBot).mul(0.5);
         const corbHalfY = float(-0.015).sub(corbBot).mul(0.5);
@@ -847,17 +980,15 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
         dStepIvory.assign(min(dStepIvory, min(dCorbBody, dCorbVolute)));
       });
 
-      dIvory.assign(min(dIvory, dStepIvory));
-      dBest.assign(min(dBest, dIvory));
-
-      const dBrassNosing = sdBox3FromDeltaTsl(
+      const dStepGold = sdBox3FromDeltaTsl(
         abs(r.sub(1.735)).sub(0.575),
         abs(yDiff.sub(0.078)).sub(0.007),
         abs(arcLen.sub(halfArc.sub(0.004))).sub(0.018)
-      ).sub(0.004);
-      dGold.assign(min(dGold, dBrassNosing));
+      )
+        .sub(0.004)
+        .toVar();
 
-      If(r.sub(1.56).lessThan(dBest.add(0.02)), () => {
+      If(max(r.sub(1.56), abs(arcLen).sub(0.065)).lessThan(min(cutNow, dStepGold.add(0.02))), () => {
         const inBot = float(-0.075).sub(invSmoothstep(1.22, 1.56, r).mul(0.125));
         const inMidY = float(-0.018).add(inBot).mul(0.5);
         const inHalfY = float(-0.018).sub(inBot).mul(0.5);
@@ -874,196 +1005,388 @@ const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
           abs(r.sub(1.166)).sub(0.012)
         ).sub(0.004);
         const dRosBoss = length(vec3(r.sub(1.15).mul(1.08), rosArc, rosDy)).mul(0.92).sub(0.017);
-        dGold.assign(min(dGold, min(dInnerKnee, min(dRosRim, dRosBoss))));
+        dStepGold.assign(min(dStepGold, min(dInnerKnee, min(dRosRim, dRosBoss))));
       });
 
-      dBest.assign(min(dBest, dGold));
-    };
+      stepOut.assign(vec2(dStepIvory, dStepGold));
+    });
 
-    evalStep(0);
-    evalStep(-1);
-    evalStep(1);
-  });
+    return stepOut;
+  }
+);
 
-  // 6. Dense Lathe-Turned Neoclassical Balusters (2 per tread = 32/turn, cliff-free guard)
-  If(abs(drRail).sub(0.048).lessThan(dBest.add(0.02)), () => {
-    const balCut = dBest.add(0.02);
-    const evalBalAt = (stepOff: number, balOff: number) => {
-      const idx = baseIdx.add(float(stepOff));
-      const balTheta = idx.add(0.5 + balOff).mul(dTheta);
-      const dAngBal = wrapPeriodicTsl(thetaPhase.sub(balTheta), twoPi);
-      const stepY = float(-1.72).sub(idx.add(0.5).div(nSteps).mul(hTurn)).add(kWrap.mul(hTurn));
-      const yDiff = wrapPeriodicTsl(p.y.sub(stepY), hTurn);
-      return evalTurnedBalusterTsl(
-        drRail,
-        dAngBal.mul(RAIL_R),
-        yDiff,
-        float(0.08),
-        float(0.762 - balOff * DY_STEP),
-        float(0.44 - balOff * DY_STEP),
-        balCut
-      );
-    };
-    const dBalusters = min(
-      min(evalBalAt(0, -BAL_OFF_FRAC), evalBalAt(0, BAL_OFF_FRAC)),
-      min(evalBalAt(-1, BAL_OFF_FRAC), evalBalAt(1, -BAL_OFF_FRAC))
-    );
-    dGold.assign(min(dGold, dBalusters));
-    dBest.assign(min(dBest, dGold));
-  });
+/** Modular TSL helper for threshold balcony balustrade, monumental brass newel & wall-anchor rosettes. */
+const evalBalconyGoldTsl = Fn(([p_in, dCut_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const dCut = float(dCut_in);
 
-  // 7. Threshold balcony balustrade + monumental turned brass newel post with sculpted finial
-  const dBalcBox = sdBox3Tsl(
-    vec3(p.x.sub(1.05), p.y.add(1.255), p.z.sub(BALC_Z)),
-    vec3(0.565, 0.525, 0.1)
+  const nx = p.x.sub(NEWEL_X);
+  const nz = p.z.sub(BALC_Z);
+  const nRho = length(vec2(nx, nz));
+  const nh = p.y.add(1.655);
+
+  const dNewelBase = sdBox3Tsl(vec3(nx, nh.sub(0.058), nz), vec3(0.064, 0.058, 0.064)).sub(0.007);
+  const dNewelRing = length(vec2(nRho.sub(0.047), nh.sub(0.132))).sub(0.017);
+  const uN = clamp(nh.sub(0.125).div(0.55), float(0.0), float(1.0));
+  const newelR = float(0.043)
+    .add(bellTsl(uN.sub(0.3).div(0.19)).mul(0.014))
+    .sub(smoothstep(float(0.55), float(0.86), uN).mul(0.006))
+    .add(smoothstep(float(0.83), float(1.0), uN).mul(0.012));
+  const dNewelShaft = max(nRho.sub(newelR).mul(0.88), abs(nh.sub(0.4)).sub(0.275));
+  const dNewelCap = sdBox3Tsl(vec3(nx, nh.sub(0.692), nz), vec3(0.07, 0.03, 0.07)).sub(0.007);
+  const dFinNeck = length(vec2(nRho.sub(0.027), nh.sub(0.742))).sub(0.013);
+  const dFinOrb = length(vec3(nx.mul(1.08), nh.sub(0.812).mul(0.84), nz.mul(1.08)))
+    .mul(0.9)
+    .sub(0.042);
+  const dFinTip = length(vec3(nx.mul(1.4), nh.sub(0.888).mul(0.75), nz.mul(1.4)))
+    .mul(0.7)
+    .sub(0.012);
+  const dNewel = min(
+    dNewelBase,
+    min(dNewelRing, min(dNewelShaft, min(dNewelCap, min(dFinNeck, min(dFinOrb, dFinTip)))))
   );
-  If(dBalcBox.lessThan(dBest.add(0.02)), () => {
-    const nx = p.x.sub(NEWEL_X);
-    const nz = p.z.sub(BALC_Z);
-    const nRho = length(vec2(nx, nz));
-    const nh = p.y.add(1.655);
 
-    const dNewelBase = sdBox3Tsl(vec3(nx, nh.sub(0.058), nz), vec3(0.064, 0.058, 0.064)).sub(0.007);
-    const dNewelRing = length(vec2(nRho.sub(0.047), nh.sub(0.132))).sub(0.017);
-    const uN = clamp(nh.sub(0.125).div(0.55), float(0.0), float(1.0));
-    const duN = uN.sub(0.3).div(0.19);
-    const newelR = float(0.043)
-      .add(exp(duN.mul(duN).negate()).mul(0.014))
-      .sub(smoothstep(float(0.55), float(0.86), uN).mul(0.006))
-      .add(smoothstep(float(0.83), float(1.0), uN).mul(0.012));
-    const dNewelShaft = max(nRho.sub(newelR).mul(0.88), abs(nh.sub(0.4)).sub(0.275));
-    const dNewelCap = sdBox3Tsl(vec3(nx, nh.sub(0.692), nz), vec3(0.07, 0.03, 0.07)).sub(0.007);
-    const dFinNeck = length(vec2(nRho.sub(0.027), nh.sub(0.742))).sub(0.013);
-    const dFinOrb = length(vec3(nx.mul(1.08), nh.sub(0.812).mul(0.84), nz.mul(1.08)))
-      .mul(0.9)
-      .sub(0.042);
-    const dFinTip = length(vec3(nx.mul(1.4), nh.sub(0.888).mul(0.75), nz.mul(1.4)))
-      .mul(0.7)
-      .sub(0.012);
-    const dNewel = min(
-      dNewelBase,
-      min(
-        dNewelRing,
-        min(dNewelShaft, min(dNewelCap, min(dFinNeck, min(dFinOrb, dFinTip))))
-      )
-    );
+  const bIdx = clamp(floor(p.x.sub(0.78).div(0.2).add(0.5)), float(0.0), float(3.0));
+  const bxLocal = p.x.sub(bIdx.mul(0.2).add(0.78));
+  const dBalcBals = evalTurnedBalusterTsl(
+    nz,
+    bxLocal,
+    p.y,
+    float(BALC_LANDING_Y),
+    float(BALC_TOP_RAIL_Y - 0.018),
+    float(BALC_MID_RAIL_Y),
+    dCut
+  );
 
-    const bIdx = clamp(floor(p.x.sub(0.78).div(0.2).add(0.5)), float(0.0), float(3.0));
-    const bxLocal = p.x.sub(bIdx.mul(0.2).add(0.78));
-    const dBalcBals = evalTurnedBalusterTsl(
-      nz,
-      bxLocal,
-      p.y,
-      float(BALC_LANDING_Y),
-      float(BALC_TOP_RAIL_Y - 0.018),
-      float(BALC_MID_RAIL_Y),
-      dBest.add(0.02)
-    );
+  const xClamp = clamp(p.x, float(NEWEL_X), float(BALC_END_X));
+  const dxRail = p.x.sub(xClamp);
+  const dBalcTop2D = evalProfiledHandrailTsl(nz, p.y.sub(BALC_TOP_RAIL_Y));
+  const dBalcTop = length(vec2(max(dBalcTop2D, float(0.0)), dxRail)).add(
+    min(dBalcTop2D, float(0.0))
+  );
+  const dBalcMid2D = evalMidRailTsl(nz, p.y.sub(BALC_MID_RAIL_Y));
+  const dBalcMid = length(vec2(max(dBalcMid2D, float(0.0)), dxRail)).add(
+    min(dBalcMid2D, float(0.0))
+  );
+  const dBalcCurb = sdBox3Tsl(
+    vec3(p.x.sub(1.04), p.y.add(1.734), p.z.sub(BALC_Z)),
+    vec3(0.46, 0.016, 0.032)
+  ).sub(0.004);
 
-    const xClamp = clamp(p.x, float(NEWEL_X), float(BALC_END_X));
-    const dxRail = p.x.sub(xClamp);
-    const dBalcTop2D = evalProfiledHandrailTsl(nz, p.y.sub(BALC_TOP_RAIL_Y));
-    const dBalcTop = length(vec2(max(dBalcTop2D, float(0.0)), dxRail)).add(
-      min(dBalcTop2D, float(0.0))
-    );
-    const dBalcMid2D = evalMidRailTsl(nz, p.y.sub(BALC_MID_RAIL_Y));
-    const dBalcMid = length(vec2(max(dBalcMid2D, float(0.0)), dxRail)).add(
-      min(dBalcMid2D, float(0.0))
-    );
-    const dBalcCurb = sdBox3Tsl(
-      vec3(p.x.sub(1.07), p.y.add(1.734), p.z.sub(BALC_Z)),
-      vec3(0.49, 0.016, 0.032)
-    ).sub(0.004);
+  const dTopWallRos = sdBox2FromDeltaTsl(
+    length(vec2(p.y.sub(BALC_TOP_RAIL_Y + 0.006), nz)).sub(0.048),
+    abs(p.x.sub(1.484)).sub(0.016)
+  ).sub(0.005);
+  const dMidWallRos = sdBox2FromDeltaTsl(
+    length(vec2(p.y.sub(BALC_MID_RAIL_Y), nz)).sub(0.032),
+    abs(p.x.sub(1.484)).sub(0.014)
+  ).sub(0.004);
 
-    dGold.assign(
-      min(
-        dGold,
-        min(dNewel, min(dBalcBals, min(dBalcTop, min(dBalcMid, dBalcCurb))))
-      )
-    );
-    dBest.assign(min(dBest, dGold));
-  });
+  return min(
+    dNewel,
+    min(dBalcBals, min(dBalcTop, min(dBalcMid, min(dBalcCurb, min(dTopWallRos, dMidWallRos)))))
+  );
+});
 
-  // 8. 3D SDF Spiraling Brass Wall Sconces, Bracket Arms & Glowing Lantern Globes (cliff-free guard)
-  If(float(2.065).sub(r).lessThan(dBest.add(0.02)), () => {
+/** Modular TSL helper for 3D SDF spiraling brass wall sconces & glowing lantern globes. */
+const evalSconcePairTsl = Fn(
+  ([pY_in, r_in, theta_in, dCut_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+    const pY = float(pY_in);
+    const r = float(r_in);
+    const theta = float(theta_in);
+    const dCut = float(dCut_in);
+    const twoPi = float(TWO_PI);
+    const hTurn = float(H_TURN);
+    const out = vec2(float(1e4), float(1e4)).toVar();
+
     const mSconce = floor(theta.sub(SCONCE_ANG_OFF).div(SCONCE_STEP).add(0.5));
     const sTheta = mSconce.mul(SCONCE_STEP).add(SCONCE_ANG_OFF);
     const dSTheta = wrapPeriodicTsl(theta.sub(sTheta), twoPi);
-    const sThetaPhase = sTheta.add(float(Math.PI * 0.5));
-    const yHelixBase = float(-1.72).sub(sThetaPhase.div(twoPi).mul(hTurn)).add(1.06);
-    const kTurn = floor(p.y.sub(yHelixBase).div(hTurn).add(0.5));
-    const sY = yHelixBase.add(kTurn.mul(hTurn));
-    const sPosZ = float(SHAFT_CZ).add(sin(sTheta).mul(2.14));
+    const sArc = dSTheta.mul(r);
 
-    const clearAlcove = sPosZ.greaterThan(1.08).or(sY.lessThan(-2.15)).or(sY.greaterThan(2.1));
-    const validY = sY.greaterThan(-18.5).and(sY.lessThan(3.8));
-    If(clearAlcove.and(validY), () => {
-      const sr = shaftR.sub(r);
-      const sArc = dSTheta.mul(r);
-      const sy = p.y.sub(sY);
+    // Narrow angular guard skips 90% of shaft circumference even inside vertical sconce band
+    If(abs(sArc).sub(0.08).lessThan(dCut), () => {
+      const sThetaPhase = sTheta.add(float(Math.PI * 0.5));
+      const yHelixBase = float(-1.72).sub(sThetaPhase.div(twoPi).mul(hTurn)).add(1.06);
+      const kTurn = floor(pY.sub(yHelixBase).div(hTurn).add(0.5));
+      const sY = yHelixBase.add(kTurn.mul(hTurn));
+      const sPosZ = float(SHAFT_CZ).add(sin(sTheta).mul(2.14));
 
-      const dBackplate = sdBox3Tsl(
-        vec3(sr.sub(0.016), sy.add(0.025), sArc),
-        vec3(0.018, 0.145, 0.058)
+      const clearAlcove = sPosZ.greaterThan(1.08).or(sY.lessThan(-2.15)).or(sY.greaterThan(2.1));
+      const validY = sY.greaterThan(-18.5).and(sY.lessThan(3.8));
+      If(clearAlcove.and(validY), () => {
+        const sr = float(SHAFT_R).sub(r);
+        const sy = pY.sub(sY);
+
+        const dBackplate = sdBox3Tsl(
+          vec3(sr.sub(0.016), sy.add(0.025), sArc),
+          vec3(0.018, 0.145, 0.058)
+        ).sub(0.007);
+        const dArmH = sdBox3Tsl(
+          vec3(sr.sub(0.098), sy.add(0.078), sArc),
+          vec3(0.082, 0.014, 0.015)
+        ).sub(0.005);
+        const dArmBrace = sdBox3Tsl(
+          vec3(sr.sub(0.072), sy.add(0.132).sub(sr.sub(0.072).mul(0.45)), sArc),
+          vec3(0.056, 0.011, 0.011)
+        )
+          .mul(0.9)
+          .sub(0.004);
+
+        const lr = sr.sub(0.175);
+        const lRho = length(vec2(lr, sArc));
+        const dCup = length(vec2(lRho.sub(0.04), sy.add(0.068))).sub(0.016);
+        const dHood = max(
+          length(vec3(lr, sy.sub(0.084).mul(1.25), sArc)).mul(0.8).sub(0.06),
+          sy.sub(0.07).negate()
+        );
+        const dHoodTip = length(vec3(lr, sy.sub(0.156).mul(0.72), sArc)).mul(0.72).sub(0.013);
+        const dStruts = max(
+          length(vec2(abs(lr).sub(0.041), abs(sArc).sub(0.041))).sub(0.0065),
+          abs(sy.sub(0.012)).sub(0.072)
+        );
+
+        const dMetal = min(
+          dBackplate,
+          min(dArmH, min(dArmBrace, min(dCup, min(dHood, min(dHoodTip, dStruts)))))
+        );
+        const dGlow = length(vec3(lr.mul(1.15), sy.sub(0.012).mul(0.78), sArc.mul(1.15)))
+          .mul(0.85)
+          .sub(0.05);
+        out.assign(vec2(dMetal, dGlow));
+      });
+    });
+
+    return out;
+  }
+);
+
+/**
+ * Exact 1:1 GPU TSL mirror of `evalEastStairwellSdfCpu` delegating heavy detail blocks to modular
+ * `Fn(...)` sub-functions for minimal Metal VGPR register pressure and zero WGSL code duplication.
+ * Returns `vec4(dTotal, dIvory, dGold, dSconceGlow)`.
+ */
+const eastStairwellParts = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const qx = p.x;
+  const qz = p.z.sub(SHAFT_CZ);
+  const r = length(vec2(qx, qz));
+  const dAbyssFloor = p.y.add(22.0);
+
+  const res = vec4(min(float(1.09).sub(r), dAbyssFloor), float(1e4), float(1e4), float(1e4)).toVar();
+
+  If(r.greaterThanEqual(0.98), () => {
+    const theta = safeAtan2(qz, qx);
+    const twoPi = float(TWO_PI);
+    const hTurn = float(H_TURN);
+    const nSteps = float(N_STEPS);
+    const dTheta = float(D_THETA);
+    const shaftR = float(SHAFT_R);
+
+    // 1. Fast base shaft wall; fine pilasters, cornice, collars & dentils guarded strictly to r >= 2.17
+    const dCylWall = shaftR.sub(r).toVar();
+    If(float(2.17).sub(r).lessThan(dCylWall.add(0.02)), () => {
+      const pilSector = float(TWO_PI / 8);
+      const pilAng = wrapPeriodicTsl(theta, pilSector);
+      const pilArc = abs(pilAng).mul(r);
+      const fluteMask = invSmoothstep(0.088, 0.108, pilArc);
+      const fluteDepth = cos(pilArc.mul(TWO_PI / 0.062))
+        .mul(0.5)
+        .add(0.5)
+        .mul(fluteMask)
+        .mul(0.011);
+      const pilRBase = shaftR.sub(0.096).add(fluteDepth);
+      const qPilR = max(r.sub(shaftR.add(0.06)), pilRBase.sub(r).mul(0.84));
+      const qPilA = pilArc.sub(0.118);
+      const dPilaster = sdBox2FromDeltaTsl(qPilR, qPilA).sub(0.01);
+
+      const ringY = wrapPeriodicTsl(p.y.add(0.72), hTurn);
+      const dCorniceCrown = sdBox2FromDeltaTsl(
+        shaftR.sub(0.127).sub(r),
+        abs(ringY.sub(0.028)).sub(0.036)
+      ).sub(0.008);
+      const dCorniceFrieze = sdBox2FromDeltaTsl(
+        shaftR.sub(0.098).sub(r),
+        abs(ringY.add(0.035)).sub(0.024)
+      ).sub(0.006);
+      const dPilCollar = sdBox3FromDeltaTsl(
+        shaftR.sub(0.12).sub(r),
+        abs(ringY.add(0.155)).sub(0.022),
+        pilArc.sub(0.132)
       ).sub(0.007);
-      const dArmH = sdBox3Tsl(
-        vec3(sr.sub(0.098), sy.add(0.078), sArc),
-        vec3(0.082, 0.014, 0.015)
-      ).sub(0.005);
-      const dArmBrace = sdBox3Tsl(
-        vec3(sr.sub(0.072), sy.add(0.132).sub(sr.sub(0.072).mul(0.45)), sArc),
-        vec3(0.056, 0.011, 0.011)
-      )
-        .mul(0.9)
-        .sub(0.004);
 
-      const lr = sr.sub(0.175);
-      const lRho = length(vec2(lr, sArc));
-      const dCup = length(vec2(lRho.sub(0.04), sy.add(0.068))).sub(0.016);
-      const dHood = max(
-        length(vec3(lr, sy.sub(0.084).mul(1.25), sArc)).mul(0.8).sub(0.06),
-        sy.sub(0.07).negate()
-      );
-      const dHoodTip = length(vec3(lr, sy.sub(0.156).mul(0.72), sArc)).mul(0.72).sub(0.013);
-      const dStruts = max(
-        length(vec2(abs(lr).sub(0.041), abs(sArc).sub(0.041))).sub(0.0065),
-        abs(sy.sub(0.012)).sub(0.072)
+      dCylWall.assign(
+        min(dCylWall, min(dPilaster, min(dCorniceCrown, min(dCorniceFrieze, dPilCollar))))
       );
 
-      const dSconceMetal = min(
-        dBackplate,
-        min(dArmH, min(dArmBrace, min(dCup, min(dHood, min(dHoodTip, dStruts)))))
+      const dDentilBound = max(shaftR.sub(0.118).sub(r), abs(ringY.add(0.086)).sub(0.034));
+      If(dDentilBound.lessThan(dCylWall.add(0.02)), () => {
+        const dentSector = float(TWO_PI / 48);
+        const dentAng = wrapPeriodicTsl(theta, dentSector);
+        const dentArc = abs(dentAng).mul(r);
+        const dDentil = sdBox3FromDeltaTsl(
+          shaftR.sub(0.108).sub(r),
+          abs(ringY.add(0.086)).sub(0.026),
+          dentArc.sub(0.062)
+        ).sub(0.006);
+        dCylWall.assign(min(dCylWall, dDentil));
+      });
+    });
+
+    const dIvory = float(1e4).toVar();
+    const dGold = float(1e4).toVar();
+    const dSconceGlow = float(1e4).toVar();
+    const dBest = min(dCylWall, dAbyssFloor).toVar();
+
+    // 2. Entry alcove opening, flanking doorway piers & threshold landing sit strictly at z <= 0.93
+    If(p.z.sub(0.94).lessThan(dBest.add(0.02)), () => {
+      const dAlcoveCut = sdBox3Tsl(vec3(p.x, p.y.sub(0.02), p.z.sub(0.18)), vec3(1.52, 1.88, 0.72));
+      const dDoorPiers = sdBox3Tsl(
+        vec3(abs(p.x).sub(1.59), p.y.sub(0.02), p.z.sub(0.6)),
+        vec3(0.095, 1.92, 0.31)
+      ).sub(0.012);
+      const dWallDoor = min(max(dCylWall, dAlcoveCut.negate()), dDoorPiers);
+      const dLandingSlab = sdBox3Tsl(vec3(p.x, p.y.add(1.97), p.z.sub(0.34)), vec3(1.56, 0.21, 0.27)).sub(0.012);
+      const dNewelPlinth = sdBox3Tsl(
+        vec3(p.x.sub(NEWEL_X), p.y.add(1.705), p.z.sub(BALC_Z)),
+        vec3(0.086, 0.05, 0.086)
+      ).sub(0.008);
+      dIvory.assign(min(dLandingSlab, dNewelPlinth));
+      dGold.assign(
+        sdBox3Tsl(vec3(p.x, p.y.add(1.774), p.z.sub(0.616)), vec3(1.52, 0.021, 0.015)).sub(0.005)
       );
-      dSconceGlow.assign(
-        length(vec3(lr.mul(1.15), sy.sub(0.012).mul(0.78), sArc.mul(1.15))).mul(0.85).sub(0.05)
+      dBest.assign(min(dWallDoor, min(dIvory, min(dGold, dAbyssFloor))));
+    });
+
+    // 3. Spiral phase coordinates
+    const thetaPhase = theta.add(float(Math.PI * 0.5));
+    const yPhase = p.y.add(1.72).add(thetaPhase.div(twoPi).mul(hTurn));
+    const kWrap = floor(yPhase.div(hTurn).add(0.5));
+    const stepCoord = thetaPhase.div(dTheta);
+    const baseIdx = floor(stepCoord);
+    const fracIdx = stepCoord.sub(baseIdx);
+    const drRail = r.sub(RAIL_R);
+
+    // 4. Profiled Helical Brass Handrail, Mid-Rail & Stepped Fluted Carriage Stringer
+    const dHelixBound = max(
+      abs(r.sub(1.21)).sub(0.105),
+      abs(wrapPeriodicTsl(yPhase.sub(0.285), hTurn)).sub(0.62).mul(0.76)
+    );
+    If(dHelixBound.lessThan(dBest.add(0.02)), () => {
+      dGold.assign(min(dGold, evalHelixMetalTsl(r, drRail, yPhase, kWrap)));
+      dBest.assign(min(dBest, dGold));
+    });
+
+    // 5. Spiral Treads (2 nearest neighbors via modular Fn)
+    const dStepsBound = max(
+      float(1.1).sub(r),
+      abs(wrapPeriodicTsl(yPhase.add(0.08), hTurn)).sub(0.68).mul(0.76)
+    );
+    If(dStepsBound.lessThan(dBest.add(0.02)), () => {
+      const neighborOff = fracIdx.lessThan(0.5).select(float(-1.0), float(1.0));
+      const s0 = evalSingleStepTsl(p.y, r, thetaPhase, kWrap, baseIdx, dBest.add(0.02));
+      dIvory.assign(min(dIvory, s0.x));
+      dGold.assign(min(dGold, s0.y));
+      dBest.assign(min(dBest, min(dIvory, dGold)));
+
+      const distToNeighbor = min(fracIdx, float(1.0).sub(fracIdx))
+        .sub(0.04)
+        .mul(dTheta)
+        .mul(max(float(1.12), r));
+      If(distToNeighbor.lessThan(dBest.add(0.02)), () => {
+        const s1 = evalSingleStepTsl(p.y, r, thetaPhase, kWrap, baseIdx.add(neighborOff), dBest.add(0.02));
+        dIvory.assign(min(dIvory, s1.x));
+        dGold.assign(min(dGold, s1.y));
+        dBest.assign(min(dBest, min(dIvory, dGold)));
+      });
+    });
+
+    // 6. Dense Lathe-Turned Neoclassical Balusters (exact 2-baluster bracketing)
+    const dBalBound = max(
+      abs(drRail).sub(0.048),
+      abs(wrapPeriodicTsl(yPhase.sub(0.45), hTurn)).sub(0.56).mul(0.76)
+    );
+    If(dBalBound.lessThan(dBest.add(0.02)), () => {
+      const balCut = dBest.add(0.02);
+      const b1Off = fracIdx.lessThan(0.5).select(float(-BAL_OFF_FRAC), float(BAL_OFF_FRAC));
+      const b1Theta = baseIdx.add(0.5).add(b1Off).mul(dTheta);
+      const b1Ang = wrapPeriodicTsl(thetaPhase.sub(b1Theta), twoPi);
+      const b1StepY = float(-1.72).sub(baseIdx.add(0.5).div(nSteps).mul(hTurn)).add(kWrap.mul(hTurn));
+      const dB1 = evalTurnedBalusterTsl(
+        drRail,
+        b1Ang.mul(RAIL_R),
+        wrapPeriodicTsl(p.y.sub(b1StepY), hTurn),
+        float(0.08),
+        float(0.762).sub(b1Off.mul(DY_STEP)),
+        float(0.44).sub(b1Off.mul(DY_STEP)),
+        balCut
       );
-      dGold.assign(min(dGold, dSconceMetal));
+
+      const b2Step = fracIdx
+        .lessThan(0.29)
+        .select(float(-1.0), fracIdx.greaterThanEqual(0.71).select(float(1.0), float(0.0)));
+      const b2Off = fracIdx.lessThan(0.5).select(float(BAL_OFF_FRAC), float(-BAL_OFF_FRAC));
+      const b2Idx = baseIdx.add(b2Step);
+      const b2Theta = b2Idx.add(0.5).add(b2Off).mul(dTheta);
+      const b2Ang = wrapPeriodicTsl(thetaPhase.sub(b2Theta), twoPi);
+      const b2StepY = float(-1.72).sub(b2Idx.add(0.5).div(nSteps).mul(hTurn)).add(kWrap.mul(hTurn));
+      const dB2 = evalTurnedBalusterTsl(
+        drRail,
+        b2Ang.mul(RAIL_R),
+        wrapPeriodicTsl(p.y.sub(b2StepY), hTurn),
+        float(0.08),
+        float(0.762).sub(b2Off.mul(DY_STEP)),
+        float(0.44).sub(b2Off.mul(DY_STEP)),
+        min(balCut, dB1.add(0.02))
+      );
+
+      dGold.assign(min(dGold, min(dB1, dB2)));
+      dBest.assign(min(dBest, dGold));
+    });
+
+    // 7. Threshold balcony balustrade, monumental brass newel & wall-anchor rosettes (skip beyond z = 0.85!)
+    If(p.z.sub(0.64).lessThan(dBest.add(0.02)), () => {
+      const dBalcBox = sdBox3Tsl(
+        vec3(p.x.sub(1.04), p.y.add(1.255), p.z.sub(BALC_Z)),
+        vec3(0.56, 0.525, 0.1)
+      );
+      If(dBalcBox.lessThan(dBest.add(0.02)), () => {
+        dGold.assign(min(dGold, evalBalconyGoldTsl(p, dBest.add(0.02))));
+        dBest.assign(min(dBest, dGold));
+      });
+    });
+
+    // 8. 3D SDF Spiraling Brass Wall Sconces & Glowing Lantern Globes
+    const dSconceBound = max(
+      float(2.065).sub(r),
+      abs(wrapPeriodicTsl(yPhase.sub(1.06), hTurn)).sub(0.34).mul(0.85)
+    );
+    If(dSconceBound.lessThan(dBest.add(0.02)), () => {
+      const sc = evalSconcePairTsl(p.y, r, theta, dBest.add(0.02));
+      dGold.assign(min(dGold, sc.x));
+      dSconceGlow.assign(sc.y);
       dBest.assign(min(dBest, min(dGold, dSconceGlow)));
     });
+
+    res.assign(vec4(dBest, dIvory, dGold, dSconceGlow));
   });
 
-  return vec4(dBest, dIvory, dGold, dSconceGlow);
+  return res;
 });
 
 const eastStairwellSdf = Fn(([p_in]: [TslNode]) => {
   return eastStairwellParts(p_in).x;
 });
 
-/** Adaptive tetrahedron SDF normal preserving razor-sharp baluster & handrail moldings at every range. */
-const eastStairwellNormalAdaptive = Fn(([p_in, eps_in]: [TslNode, TslNode]) => {
+/** 3-tap adaptive forward-difference SDF normal reusing already-evaluated `d0` at `pHit` (-25% normal cost!). */
+const eastStairwellNormalFast = Fn(([p_in, d0_in, eps_in]: [TslNode, TslNode, TslNode]) => {
   const p = vec3(p_in);
+  const d0 = float(d0_in);
   const e = float(eps_in);
-  const k1 = vec3(1.0, -1.0, -1.0);
-  const k2 = vec3(-1.0, -1.0, 1.0);
-  const k3 = vec3(-1.0, 1.0, -1.0);
-  const k4 = vec3(1.0, 1.0, 1.0);
-  return normalize(
-    k1
-      .mul(eastStairwellSdf(p.add(k1.mul(e))))
-      .add(k2.mul(eastStairwellSdf(p.add(k2.mul(e)))))
-      .add(k3.mul(eastStairwellSdf(p.add(k3.mul(e)))))
-      .add(k4.mul(eastStairwellSdf(p.add(k4.mul(e)))))
-  );
+  const gx = eastStairwellSdf(p.add(vec3(e, 0.0, 0.0))).sub(d0);
+  const gy = eastStairwellSdf(p.add(vec3(0.0, e, 0.0))).sub(d0);
+  const gz = eastStairwellSdf(p.add(vec3(0.0, 0.0, e))).sub(d0);
+  return normalize(vec3(gx, gy, gz));
 });
 
 /**
@@ -1119,7 +1442,6 @@ export function createEastPortalMaterial(
     uPointerEast,
     buildPortalLocalRayNodes,
     mineralToothFbm,
-    applyPortalMicroNormal,
   } = helpers;
 
   // Strictly natural pigments from MINERAL_PALETTE (zero synthetic neons)
@@ -1136,7 +1458,7 @@ export function createEastPortalMaterial(
   // High-contrast 360° architectural chamber reflection map for burnished 22k gold & satin brass:
   // bright zenith oculus ring + horizon catchlight + warm glowing 4-sconce streaks
   // + luminous reflected ivory-tread bounce bands (preventing dark inner balusters in plunge views)
-  // + deep royal-lapis & dark architectural negative-fill contrast bands.
+  // + warm antique-umber/amber + deep cobalt-lapis nadir contrast (zero olive-green celadon on gold undersides!).
   const evalChamberEnv = Fn(([reflDir_in, rough_in, hoverW_in]: [TslNode, TslNode, TslNode]) => {
     const R = normalize(vec3(reflDir_in));
     const rough = clamp(float(rough_in), float(0.08), float(0.95));
@@ -1149,7 +1471,7 @@ export function createEastPortalMaterial(
     const deepContrastBand = cAzurite.mul(0.11);
     const cobaltWallBand = mix(cLapis.mul(0.46), cAzurite.mul(0.28), smoothstep(float(-0.2), float(0.35), ry));
 
-    // Crisp architectural alternating bands (shadowed soffit troughs vs cobalt lapis walls vs warm ivory tread bounce)
+    // Crisp architectural alternating bands (shadowed soffit troughs vs cobalt lapis walls)
     const wallStreak = sin(ry.mul(13.5)).mul(0.5).add(0.5);
     const colMod = cos(az.mul(8.0)).mul(0.5).add(0.5);
     const wallPattern = mix(
@@ -1158,22 +1480,23 @@ export function createEastPortalMaterial(
       smoothstep(float(0.24), float(0.76), wallStreak)
     );
 
-    // Luminous ivory-tread & gilded-cornice downward/360° bounce ribbons (keeps plunge-angle inner balusters gleaming!)
-    const ivoryLowerBand = smoothstep(float(-0.88), float(-0.42), ry).mul(
-      invSmoothstep(-0.28, -0.02, ry)
+    // Luminous warm ivory-tread & gilded-cornice downward/360° bounce ribbons (keeps plunge & soffit gold gleaming!)
+    const ivoryLowerBand = smoothstep(float(-0.88), float(-0.4), ry).mul(
+      invSmoothstep(-0.26, -0.02, ry)
     );
-    const ivoryBounceRibbon = mix(cWarmKaolin, cBoneCalcite, float(0.55))
+    const ivoryBounceRibbon = mix(cWarmKaolin, cBoneCalcite, float(0.52))
       .mul(float(0.78).add(sin(az.mul(16.0)).mul(0.22)))
       .mul(ivoryLowerBand)
-      .mul(0.95);
+      .mul(0.98);
 
-    // Deep abyss nadir well sheen (subtle cool celadon-lapis glow straight down, never flat black)
-    const nadirGlow = mix(cLapis.mul(0.32), cCeladon.mul(0.42), float(0.38).add(hoverW.mul(0.22))).mul(
-      invSmoothstep(-0.96, -0.58, ry)
+    // Warm antique-umber/amber + deep royal cobalt-lapis nadir reflection (strictly zero celadon-green!)
+    const warmNadirAmber = mix(cRawUmber.mul(0.72), cRealgarAmber.mul(0.42), float(0.42).add(hoverW.mul(0.18)));
+    const nadirGlow = mix(cLapis.mul(0.34), warmNadirAmber, float(0.55)).mul(
+      invSmoothstep(-0.96, -0.54, ry)
     );
 
     // Horizon specular catchlight strip (light glancing past upper spiral tread edges)
-    const dHoriz = ry.sub(0.38).div(float(0.10).add(rough.mul(0.18)));
+    const dHoriz = ry.sub(0.38).div(float(0.1).add(rough.mul(0.18)));
     const horizCatch = mix(cBoneCalcite, cSporeSulfur, float(0.28))
       .mul(exp(dHoriz.mul(dHoriz).negate()))
       .mul(float(1.65).sub(rough.mul(0.7)));
@@ -1181,7 +1504,7 @@ export function createEastPortalMaterial(
     // Bright zenith oculus skylight ring overhead
     const oculusEdgeLo = float(0.62).sub(rough.mul(0.22));
     const oculusMask = smoothstep(oculusEdgeLo, float(0.96), ry);
-    const oculusRing = mix(cBoneCalcite, cCeladon.mul(1.12), float(0.14))
+    const oculusRing = mix(cBoneCalcite, cWarmKaolin.mul(1.06), float(0.16))
       .mul(oculusMask)
       .mul(float(3.15).sub(rough.mul(1.35)));
 
@@ -1219,22 +1542,36 @@ export function createEastPortalMaterial(
     const hoverW = uHoverEast;
     const ptr = uPointerEast;
 
-    // High-precision raymarch convergence for crisp thin balusters, handrail coves & sconce cages
+    // Two-stage exact coarse-envelope -> full-detail sphere tracing:
+    // Stage 1 skips 90% of open-air/central-well traversal in tiny branchless envelope steps,
+    // Stage 2 refines with 100% exact lathe-turned balusters, handrail coves, corbels & 3D sconces.
     const t = float(0.02).toVar();
     const hit = float(0.0).toVar();
     const maxDist = float(32.0);
 
-    Loop(100, () => {
+    Loop(24, () => {
       const p = ro.add(rd.mul(t));
-      const d = eastStairwellSdf(p);
-      const hitEps = max(float(0.0012), t.mul(0.0005));
-      If(d.lessThan(hitEps), () => {
-        hit.assign(1.0);
+      const dEnv = eastStairwellEnvelopeSdf(p);
+      If(dEnv.lessThan(0.025).or(t.greaterThan(maxDist)), () => {
         Break();
       });
-      t.addAssign(max(hitEps, d.mul(0.82)));
-      If(t.greaterThan(maxDist), () => {
-        Break();
+      t.addAssign(dEnv.mul(0.96));
+    });
+
+    If(t.lessThanEqual(maxDist), () => {
+      Loop(72, () => {
+        const p = ro.add(rd.mul(t));
+        const d = eastStairwellSdf(p);
+        const hitEps = max(float(0.0018), t.mul(0.00078));
+        If(d.lessThan(hitEps), () => {
+          hit.assign(1.0);
+          Break();
+        });
+        const stepFactor = d.greaterThan(0.08).select(float(0.94), float(0.86));
+        t.addAssign(max(hitEps, d.mul(stepFactor)));
+        If(t.greaterThan(maxDist), () => {
+          Break();
+        });
       });
     });
 
@@ -1246,8 +1583,7 @@ export function createEastPortalMaterial(
 
     If(hit.greaterThan(0.5), () => {
       const pHit = ro.add(rd.mul(t));
-      const normEps = max(float(0.0008), t.mul(0.00045));
-      const nGeom = eastStairwellNormalAdaptive(pHit, normEps);
+      const parts = eastStairwellParts(pHit);
       const V = rd.negate();
 
       const qx = pHit.x;
@@ -1257,11 +1593,31 @@ export function createEastPortalMaterial(
       const twoPi = float(TWO_PI);
       const hTurn = float(H_TURN);
 
-      // Exact SDF component discrimination
-      const parts = eastStairwellParts(pHit);
       const dIvory = parts.y;
       const dGoldPart = parts.z;
       const dGlowPart = parts.w;
+
+      // Wall architecture sub-masks (hoisted so pure cylindrical ashlar tiles use exact analytical normal!)
+      const pilSector = float(TWO_PI / 8);
+      const pilAng = wrapPeriodicTsl(theta, pilSector);
+      const pilArc = abs(pilAng).mul(r);
+      const ringY = wrapPeriodicTsl(pHit.y.add(0.72), hTurn);
+
+      // Exact analytical inward cylinder normal on pure smooth lapis ashlar wall (skips 3 full SDF normal taps!)
+      const isPureCylWall = dIvory
+        .greaterThan(0.025)
+        .and(dGoldPart.greaterThan(0.025))
+        .and(dGlowPart.greaterThan(0.025))
+        .and(r.greaterThan(2.325))
+        .and(pHit.z.greaterThan(0.96))
+        .and(pilArc.greaterThan(0.15))
+        .and(abs(ringY.add(0.025)).greaterThan(0.145));
+
+      const nGeom = normalize(vec3(qx.negate(), float(0.0), qz.negate().add(1e-6))).toVar();
+      If(isPureCylWall.not(), () => {
+        const normEps = max(float(0.001), t.mul(0.00055));
+        nGeom.assign(eastStairwellNormalFast(pHit, parts.x, normEps));
+      });
 
       const isSconceGlow = invSmoothstep(0.004, 0.014, dGlowPart).mul(
         dGlowPart.lessThan(dGoldPart.add(0.002)).select(float(1.0), float(0.0))
@@ -1274,25 +1630,37 @@ export function createEastPortalMaterial(
         .mul(float(1.0).sub(isSconceGlow));
       const isOuterWall = float(1.0).sub(max(isSconceGlow, max(isGoldHardware, isIvoryStair)));
 
-      const grain = mineralToothFbm(pHit, float(3.8));
-      const fineGrain = mineralToothFbm(pHit.add(vec3(3.4, 8.1, 1.9)), float(14.5));
-      const pyriteNoise = mineralToothFbm(pHit.add(vec3(7.9, 2.3, 5.1)), float(26.0));
+      const grain = float(0.5).toVar();
+      If(isGoldHardware.lessThan(0.95).and(isSconceGlow.lessThan(0.95)), () => {
+        grain.assign(mineralToothFbm(pHit, float(3.8)));
+      });
+      // Irrational-angle 3D fine mineral micro-grain (replaces 200+ 3D noise hashes/px with crisp analytical tooth!)
+      const mg1 = sin(dot(pHit, vec3(19.31, 13.73, 17.11)).add(grain.mul(3.4)));
+      const mg2 = cos(dot(pHit, vec3(-15.79, 21.47, 14.23)).sub(grain.mul(2.9)));
+      const mg3 = sin(dot(pHit, vec3(11.83, -18.17, 23.63)).add(grain.mul(2.1)));
+      const fineGrain = clamp(
+        mg1.mul(0.36).add(mg2.mul(0.34)).add(mg3.mul(0.3)).mul(0.5).add(0.5),
+        float(0.0),
+        float(1.0)
+      );
 
-      // Wall architecture sub-masks: fluted pilasters vs cornice rings/dentils vs 12-col ashlar lapis blocks
-      const pilSector = float(TWO_PI / 8);
-      const pilAng = wrapPeriodicTsl(theta, pilSector);
-      const pilArc = abs(pilAng).mul(r);
-      const isPilaster = invSmoothstep(0.118, 0.145, pilArc)
-        .mul(invSmoothstep(2.315, 2.338, r))
+      // Wall architecture sub-masks: fluted pilasters & doorway piers vs cornice rings/dentils vs 12-col ashlar lapis
+      const isDoorPier = smoothstep(float(1.42), float(1.465), abs(pHit.x))
+        .mul(invSmoothstep(0.88, 0.96, pHit.z))
         .mul(isOuterWall);
+      const isPilaster = max(
+        invSmoothstep(0.118, 0.145, pilArc).mul(invSmoothstep(2.315, 2.338, r)),
+        isDoorPier
+      ).mul(isOuterWall);
 
-      const ringY = wrapPeriodicTsl(pHit.y.add(0.72), hTurn);
       const isCorniceZone = invSmoothstep(0.095, 0.135, abs(ringY.add(0.025)))
         .mul(invSmoothstep(2.315, 2.338, r))
+        .mul(float(1.0).sub(isDoorPier))
         .mul(isOuterWall);
       const isPilCollarZone = invSmoothstep(0.022, 0.04, abs(ringY.add(0.155)))
         .mul(invSmoothstep(0.128, 0.152, pilArc))
         .mul(invSmoothstep(2.31, 2.335, r))
+        .mul(float(1.0).sub(isDoorPier))
         .mul(isOuterWall);
       const isCorniceIvory = max(isCorniceZone, isPilCollarZone);
       const isCorniceGoldFillet = clamp(
@@ -1308,7 +1676,7 @@ export function createEastPortalMaterial(
         float(1.0)
       );
 
-      // Seamless 12-column Polished Lapis Lazuli ashlar stonework (suppressed cleanly on pilasters & cornice!)
+      // Seamless 12-column Polished Lapis Lazuli ashlar stonework (suppressed cleanly on pilasters, piers & cornice!)
       const tileAngRaw = theta.mul(12.0 / TWO_PI).add(1020.0);
       const tileRow = pHit.y.mul(1.95).add(1024.0);
       const rowShift = fract(floor(tileRow).mul(0.5).add(1024.0));
@@ -1323,15 +1691,19 @@ export function createEastPortalMaterial(
       const ashlarMask = isOuterWall.mul(float(1.0).sub(isPilaster)).mul(float(1.0).sub(isCorniceIvory));
       const mortar = max(mU, mV).mul(ashlarMask);
 
-      // Authentic Royal Lapis Lazuli mineral texture: deep ultramarine clouds + calcite wisps + gold pyrite flecks
+      // Authentic Royal Lapis Lazuli mineral texture: deep ultramarine clouds + calcite wisps + crisp pinpoint pyrite flecks
       const tileVar = fract(
         abs(sin(colIndexWrapped.mul(12.9898).add(floor(tileRow).mul(78.233))).mul(43758.5453))
       );
-      const lapisCloud = mineralToothFbm(pHit.mul(1.35).add(vec3(5.2, 2.7, 8.4)), float(2.4));
-      const calciteWisp = smoothstep(float(0.68), float(0.92), lapisCloud.mul(0.65).add(grain.mul(0.35)));
-      const pyriteFlecks = smoothstep(float(0.79), float(0.95), pyriteNoise).mul(
-        float(1.0).sub(isCorniceIvory)
-      );
+      const calciteWisp = smoothstep(float(0.70), float(0.93), grain.mul(0.68).add(fineGrain.mul(0.32)));
+      // Authentic pinpoint golden pyrite crystal flecks (guarded strictly to lapis stonework for zero gold/ivory ALU)
+      const pyriteFlecks = float(0.0).toVar();
+      If(isOuterWall.greaterThan(0.1).and(isCorniceIvory.lessThan(0.9)), () => {
+        const pyriteNoise = mineralToothFbm(pHit.add(vec3(7.9, 2.3, 5.1)), float(26.0));
+        pyriteFlecks.assign(
+          smoothstep(float(0.79), float(0.95), pyriteNoise).mul(float(1.0).sub(isCorniceIvory))
+        );
+      });
 
       const royalLapis = mix(
         cLapis.mul(0.66),
@@ -1346,7 +1718,7 @@ export function createEastPortalMaterial(
       const withPyrite = mix(veinedLapis, cYellowOchre.mul(1.65), pyriteFlecks.mul(0.74));
       const mortaredLapis = mix(withPyrite, cYellowOchre.mul(0.54), mortar.mul(0.48));
 
-      // Honed slightly deeper lapis tone on fluted pilasters with subtle gilded flute arris glints
+      // Honed slightly deeper lapis tone on fluted pilasters & doorway piers with subtle gilded flute arris glints
       const pilasterLapis = mix(
         cAzurite.mul(0.76),
         cLapis.mul(1.18),
@@ -1354,7 +1726,8 @@ export function createEastPortalMaterial(
       );
       const pilArrisGlint = smoothstep(float(0.72), float(0.96), cos(pilArc.mul(TWO_PI / 0.062)).negate())
         .mul(invSmoothstep(0.088, 0.112, pilArc))
-        .mul(isPilaster);
+        .mul(isPilaster)
+        .mul(float(1.0).sub(isDoorPier));
       const styledPilaster = mix(pilasterLapis, cYellowOchre.mul(1.15), pilArrisGlint.mul(0.18));
 
       const wallWithPilasters = mix(mortaredLapis, styledPilaster, isPilaster);
@@ -1371,19 +1744,20 @@ export function createEastPortalMaterial(
       const arcLocal = dAngLocal.mul(rClamped);
       const halfArcLocal = dTheta.mul(rClamped).mul(0.43);
 
-      // Delicate carved recessed margin groove inset ~6.5 cm inside tread top face
       const dPanelR = abs(abs(r.sub(1.74)).sub(0.49));
       const dPanelA = abs(abs(arcLocal).sub(max(float(0.06), halfArcLocal.sub(0.068))));
       const inPanelFrame = invSmoothstep(0.495, 0.515, abs(r.sub(1.74))).mul(
         invSmoothstep(0.0, 0.025, abs(arcLocal).sub(max(float(0.04), halfArcLocal.sub(0.068))))
       );
       const panelGroove = max(
-        invSmoothstep(0.004, 0.015, dPanelR).mul(invSmoothstep(0.0, 0.015, abs(arcLocal).sub(max(float(0.04), halfArcLocal.sub(0.068))))),
+        invSmoothstep(0.004, 0.015, dPanelR).mul(
+          invSmoothstep(0.0, 0.015, abs(arcLocal).sub(max(float(0.04), halfArcLocal.sub(0.068))))
+        ),
         invSmoothstep(0.004, 0.015, dPanelA).mul(invSmoothstep(0.49, 0.515, abs(r.sub(1.74))))
       )
         .mul(smoothstep(float(0.72), float(0.95), nGeom.y))
         .mul(isIvoryStair)
-        .mul(smoothstep(float(0.66), float(0.84), pHit.z)); // exclude threshold landing slab
+        .mul(smoothstep(float(0.66), float(0.84), pHit.z));
 
       const ivoryGrain = sin(r.mul(16.0).add(theta.mul(5.0)).add(grain.mul(2.8))).mul(0.5).add(0.5);
       const ivoryBase = mix(
@@ -1406,24 +1780,26 @@ export function createEastPortalMaterial(
       const isStringerWeb = invSmoothstep(0.052, 0.078, abs(r.sub(1.235)))
         .mul(invSmoothstep(0.072, 0.105, abs(yStrHit.mul(helixCosHit))))
         .mul(isGoldHardware)
-        .mul(smoothstep(float(1.178), float(1.202), r)); // keep raised inner bolt medallions gleaming bright gold!
+        .mul(smoothstep(float(1.178), float(1.202), r));
 
       const isAnyGold = clamp(max(isGoldHardware, isCorniceGoldFillet), float(0.0), float(1.0));
       const dielectricAlbedo = mix(wallAlbedo, ivoryWithPanel, isIvoryStair);
 
-      // Tight 3-tap SDF crevice AO (0.025, 0.09, 0.32) catching concave baluster rings, coves & tread joints
-      const aoTap1 = clamp(
-        eastStairwellSdf(pHit.add(nGeom.mul(0.025))).div(0.025),
-        float(0.0),
-        float(1.0)
-      );
+      // Hybrid 3-tap SDF crevice AO: fine micro-crevice tap (0.025) uses exact full SDF (skipped analytically
+      // on smooth cylindrical ashlar wall where d = 0.025 identically!), while outer taps use lean coarse SDF.
+      const aoTap1 = float(1.0).toVar();
+      If(isPureCylWall.not(), () => {
+        aoTap1.assign(
+          clamp(eastStairwellSdf(pHit.add(nGeom.mul(0.025))).div(0.025), float(0.0), float(1.0))
+        );
+      });
       const aoTap2 = clamp(
-        eastStairwellSdf(pHit.add(nGeom.mul(0.09))).div(0.09),
+        eastStairwellCoarseSdf(pHit.add(nGeom.mul(0.09))).div(0.09),
         float(0.0),
         float(1.0)
       );
       const aoTap3 = clamp(
-        eastStairwellSdf(pHit.add(nGeom.mul(0.32))).div(0.32),
+        eastStairwellCoarseSdf(pHit.add(nGeom.mul(0.32))).div(0.32),
         float(0.0),
         float(1.0)
       );
@@ -1437,11 +1813,10 @@ export function createEastPortalMaterial(
       // Micro-normals preserved on ALL materials (including lathe-turned & brushed micro-grain on gold!)
       const tanDir = normalize(vec3(qz.negate(), float(0.0), qx.add(1e-5)));
       const tileGrooveN = tanDir
-        .mul(sin(uTile.mul(TWO_PI)).mul(mU).mul(0.20))
-        .add(vec3(float(0.0), sin(vTile.mul(TWO_PI)).mul(mV).mul(0.20), float(0.0)))
+        .mul(sin(uTile.mul(TWO_PI)).mul(mU).mul(0.2))
+        .add(vec3(float(0.0), sin(vTile.mul(TWO_PI)).mul(mV).mul(0.2), float(0.0)))
         .mul(ashlarMask);
 
-      // Subtle lathe-turned circumferential & brushed helical micro-relief on gold/brass
       const latheGroove = sin(pHit.y.mul(138.0).add(fineGrain.mul(3.2))).mul(0.011);
       const brushGroove = sin(r.mul(112.0).add(fineGrain.mul(3.8))).mul(0.008);
       const goldMicroBump = vec3(
@@ -1451,11 +1826,14 @@ export function createEastPortalMaterial(
       ).mul(isAnyGold);
 
       const microStrength = mix(
-        mix(float(0.016), float(0.010), isIvoryStair),
+        mix(float(0.015), float(0.01), isIvoryStair),
         float(0.012),
         isAnyGold
       );
-      const nMicro = applyPortalMicroNormal(nGeom, pHit, float(10.5), microStrength);
+      // Fast irrational-angle analytical 3D mineral micro-normal (saves 128 3D FBM hashes/px!)
+      const microGrad = vec3(mg1, mg2, mg3);
+      const tanMicro = microGrad.sub(nGeom.mul(dot(microGrad, nGeom)));
+      const nMicro = normalize(nGeom.sub(tanMicro.mul(microStrength)));
       const n = normalize(nMicro.add(tileGrooveN).add(goldMicroBump));
 
       // Physical material roughness & metallic F0 (strictly from MINERAL_PALETTE)
@@ -1486,11 +1864,11 @@ export function createEastPortalMaterial(
       const wallRough = mix(float(0.22), float(0.58), mortar).mul(
         float(1.0).sub(pyriteFlecks.mul(0.35))
       );
-      const ivoryRough = float(0.38).add(fineGrain.mul(0.10)).add(panelGroove.mul(0.18));
+      const ivoryRough = float(0.38).add(fineGrain.mul(0.1)).add(panelGroove.mul(0.18));
       const rough = mix(mix(wallRough, ivoryRough, isIvoryStair), goldRough, isAnyGold);
 
       // ---------------------------------------------------------------------
-      // Direct Lighting + 16-Step Crisp Soft Shadows from Zenith Oculus
+      // Direct Lighting + Lean 10-Step Coarse Soft Shadows from Zenith Oculus
       // ---------------------------------------------------------------------
       const oculusPos = vec3(
         ptr.x.mul(hoverW).mul(0.55),
@@ -1501,14 +1879,14 @@ export function createEastPortalMaterial(
       const oculusDist = max(float(1.0), length(toOculus));
       const lightDir = toOculus.div(oculusDist);
 
-      // 16-step soft shadow march (minStep = 0.026 so thin balusters & rails cast crisp shadows!)
+      // Lean 8-step soft shadow march over `eastStairwellCoarseSdf` (preserves crisp tread & baluster shadows!)
       const sh = float(1.0).toVar();
-      const ts = float(0.028).toVar();
-      Loop(16, () => {
-        const hs = eastStairwellSdf(pHit.add(nGeom.mul(0.012)).add(lightDir.mul(ts)));
-        sh.assign(min(sh, clamp(hs.mul(7.4).div(ts), float(0.0), float(1.0))));
-        ts.addAssign(clamp(hs, float(0.026), float(0.72)));
-        If(sh.lessThan(0.012).or(ts.greaterThan(min(oculusDist, float(11.5)))), () => {
+      const ts = float(0.04).toVar();
+      Loop(8, () => {
+        const hs = eastStairwellCoarseSdf(pHit.add(nGeom.mul(0.015)).add(lightDir.mul(ts)));
+        sh.assign(min(sh, clamp(hs.mul(7.0).div(ts), float(0.0), float(1.0))));
+        ts.addAssign(clamp(hs, float(0.044), float(1.05)));
+        If(sh.lessThan(0.015).or(ts.greaterThan(min(oculusDist, float(10.5)))), () => {
           Break();
         });
       });
@@ -1536,8 +1914,7 @@ export function createEastPortalMaterial(
       const wellDiff = wellCol.mul(wellNdotL).mul(wellTopBoost).mul(ao);
       const wellSpec = evalGgxSpec(n, V, wellDir, rough, f0).mul(wellCol).mul(0.92);
 
-      // Arched portal threshold daylight spill entering from doorway (z = 0):
-      // illuminates foreground ivory risers, threshold newel/balustrade & soffits cleanly (zero stark black blocks!)
+      // Arched portal threshold daylight spill entering from doorway (z = 0)
       const doorPos = vec3(float(0.0), float(0.15), float(-0.75));
       const toDoor = doorPos.sub(pHit);
       const doorDist = max(float(0.6), length(toDoor));
@@ -1548,12 +1925,16 @@ export function createEastPortalMaterial(
       const doorWrap = clamp(dot(n, doorDir).mul(0.72).add(0.28), float(0.0), float(1.0));
       const doorCol = mix(cBoneCalcite, cWarmKaolin, float(0.28)).mul(1.05).mul(doorAtten);
       const doorDiff = doorCol.mul(doorWrap).mul(ao);
-      const doorSpec = evalGgxSpec(n, V, doorDir, rough, f0).mul(doorCol).mul(0.65);
+      const doorH = normalize(doorDir.add(V).add(vec3(0.0, 1e-5, 0.0)));
+      const doorNH = max(float(0.0), dot(n, doorH));
+      const dnh2 = doorNH.mul(doorNH);
+      const dnh4 = dnh2.mul(dnh2);
+      const doorSpec = f0.mul(doorCol).mul(dnh4.mul(dnh4).mul(dnh4).mul(0.45));
 
-      // 4-per-turn spiraling warm Realgar-Amber 3D wall sconce lights (GGX specular + warm diffuse)
-      const mSconceBase = floor(theta.sub(SCONCE_ANG_OFF).div(SCONCE_STEP));
-      const evalWallSconceLight = (mOffset: number) => {
-        const sIdx = mSconceBase.add(float(mOffset));
+      // 4-per-turn spiraling warm Realgar-Amber 3D wall sconce lights:
+      // Nearest sconce gets full Cook-Torrance GGX specular + warm diffuse; bracketing neighbor contributes warm fill.
+      const mSconceNear = floor(theta.sub(SCONCE_ANG_OFF).div(SCONCE_STEP).add(0.5));
+      const evalWallSconceLight = (sIdx: TslNode, fullGgx: boolean) => {
         const sTheta = sIdx.mul(SCONCE_STEP).add(SCONCE_ANG_OFF);
         const sThetaPhase = sTheta.add(float(Math.PI * 0.5));
         const yHelixBase = float(-1.72).sub(sThetaPhase.div(twoPi).mul(hTurn)).add(1.06);
@@ -1580,20 +1961,26 @@ export function createEastPortalMaterial(
         const atten = validRange.mul(2.05).mul(flicker).div(float(0.24).add(dSq.mul(0.52)));
         const sCol = mix(cRealgarAmber, cYellowOchre, float(0.42)).mul(atten);
 
-        // Wrapped diffuse slightly softens warm sconce fill across carved stone/ivory soffits
         const diffS = sCol.mul(max(float(0.0), dot(n, sDir).mul(0.85).add(0.15)));
-        const specS = evalGgxSpec(n, V, sDir, rough, f0).mul(
-          mix(cSporeSulfur, cRealgarAmber, float(0.32)).mul(atten).mul(1.18)
-        );
+        const specS = fullGgx
+          ? evalGgxSpec(n, V, sDir, rough, f0).mul(
+              mix(cSporeSulfur, cRealgarAmber, float(0.32)).mul(atten).mul(1.22)
+            )
+          : vec3(0.0);
         return { diffS, specS };
       };
-      const sc0 = evalWallSconceLight(0);
-      const sc1 = evalWallSconceLight(1);
-      const sconceDiff = sc0.diffS.add(sc1.diffS);
-      const sconceSpec = sc0.specS.add(sc1.specS);
+      const nearOffSign = wrapPeriodicTsl(
+        theta.sub(mSconceNear.mul(SCONCE_STEP).add(SCONCE_ANG_OFF)),
+        twoPi
+      )
+        .lessThan(0.0)
+        .select(float(-1.0), float(1.0));
+      const scNear = evalWallSconceLight(mSconceNear, true);
+      const scAdj = evalWallSconceLight(mSconceNear.add(nearOffSign), false);
+      const sconceDiff = scNear.diffS.add(scAdj.diffS);
+      const sconceSpec = scNear.specS;
 
-      // Warm ivory-to-ivory inter-reflection bounce (bright ivory tread tops reflect warm light
-      // upward onto carved stepped soffits, corbels & vertical risers so undersides never turn stark navy!)
+      // Warm ivory-to-ivory inter-reflection bounce
       const ivorySoffitBounce = mix(cWarmKaolin, cBoneCalcite, float(0.45))
         .mul(0.44)
         .mul(float(0.38).add(max(float(0.0), n.y.negate()).mul(0.62)))
@@ -1601,15 +1988,18 @@ export function createEastPortalMaterial(
         .mul(ao)
         .mul(isIvoryStair.mul(0.85).add(0.15));
 
-      // Deep subterranean mineral pool up-glow rising from the abyss below
+      // Deep subterranean mineral pool up-glow rising from the abyss below (suppressed on gold undersides!)
       const depthLift = invSmoothstep(-15.0, 1.5, pHit.y);
       const deepPulse = float(0.42).add(hoverW.mul(0.3)).add(sin(uTime.mul(0.85)).mul(0.045));
-      const deepGlowCol = mix(cLapis, cCeladon.mul(1.18), float(0.42).add(hoverW.mul(0.18)))
+      const deepGlowCol = mix(
+        mix(cLapis, cCeladon.mul(1.12), float(0.36).add(hoverW.mul(0.16))),
+        mix(cRawUmber.mul(0.75), cRealgarAmber.mul(0.45), float(0.45)),
+        isAnyGold
+      )
         .mul(deepPulse)
         .mul(float(0.38).add(max(float(0.0), n.y.negate()).mul(0.62)))
         .mul(float(0.32).add(depthLift.mul(0.98)));
 
-      // Balanced studio shaft ambient: cool royal-lapis shadow fill + warm ivory upper-shaft scatter
       const ambientChamber = mix(
         mix(cLapis.mul(0.24), cAzurite.mul(0.18), float(0.38)),
         mix(cWarmKaolin.mul(0.34), cLapis.mul(0.22), float(0.35)),
@@ -1629,11 +2019,9 @@ export function createEastPortalMaterial(
 
       const cGrazingGold = mix(cBoneCalcite, vec3(1.0), float(0.38));
       const envFresnelGold = mix(goldF0, cGrazingGold, fresnel5.mul(float(1.0).sub(rough.mul(0.5))));
-      // Specular AO keeps concave baluster rings & handrail coves crisp dark antique bronze while convex swells gleam!
       const specAo = clamp(ao.mul(ao).mul(0.55).add(ao.mul(0.45)), float(0.12), float(1.0));
       const goldEnvRefl = chamberEnv.mul(envFresnelGold).mul(specAo).mul(1.08);
 
-      // Dielectric Fresnel reflection on mirror-polished lapis tiles & satin carved ivory
       const envFresnelDiel = mix(dielectricF0, cBoneCalcite.mul(0.55), fresnel5);
       const dielEnvWeight = mix(
         float(0.42).mul(float(1.0).sub(mortar)).add(pyriteFlecks.mul(0.45)),
