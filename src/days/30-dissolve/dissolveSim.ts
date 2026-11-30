@@ -42,6 +42,7 @@ export const MAX_SWIRL_OMEGA = 10.5;
 
 export const BUBBLE_COUNT = 2000;
 export const CRUMB_COUNT = 512;
+export const MAX_CRUMB_EMITTERS = 8;
 export const WAVE_RES = 48;
 const WAVE_CELLS = WAVE_RES * WAVE_RES;
 
@@ -253,9 +254,238 @@ export function evalCrystalErosionMetrics(massInput: number): CrystalErosionMetr
   };
 }
 
+// Module-scope scratch vectors exclusively for zero-GC crystal manifold & tetrahedral normal math
+const _morphP1 = new THREE.Vector3();
+const _morphP2 = new THREE.Vector3();
+const _morphP3 = new THREE.Vector3();
+const _morphP4 = new THREE.Vector3();
+const _morphD1 = new THREE.Vector3();
+const _morphD2 = new THREE.Vector3();
+const _morphNr = new THREE.Vector3();
+const _morphRef = new THREE.Vector3();
+const _morphT1 = new THREE.Vector3();
+const _morphT2 = new THREE.Vector3();
+
 /**
- * Evaluates a deformed 3D crystal surface point & outward direction for a unit-cube vertex
- * `(ux, uy, uz) in [-1, 1]^3`, matching the exact TSL GPU vertex morph.
+ * Evaluates local erosion activity [0..1] on a unit-cube surface point `(ux, uy, uz) in [-1, 1]^3`
+ * for a given dissolution progress [0..1] and crystal seed. Peaks strongly at actively spalling
+ * corners/edges, steep karst pit rims, and underside convective scrub zones.
+ */
+export function evalCrystalPitActivity(
+  ux: number,
+  uy: number,
+  uz: number,
+  progressInput: number,
+  seed: number
+): number {
+  const progress = clamp(progressInput, 0.0, 1.0);
+  const uLen = Math.hypot(ux, uy, uz);
+  const curvExp = clamp((uLen - 1.0) / (SQRT3 - 1.0), 0.0, 1.0);
+  const edgeCornerMask = smoothstepCpu(0.22, 0.92, curvExp);
+
+  const shiftAx = seed * 4.7;
+  const shiftAy = seed * 2.3;
+  const shiftAz = seed * 6.1;
+  const shiftBx = seed * 7.9 + 11.3;
+  const shiftBy = seed * 3.7 - 5.1;
+  const shiftBz = seed * 5.3 + 8.7;
+  const shiftCx = seed * 2.9 - 4.2;
+  const shiftCy = seed * 6.7 + 9.4;
+  const shiftCz = seed * 8.1 - 3.6;
+
+  // (a) Early-to-mid corner & edge stepped spall bites (progress 0.04..0.55)
+  const spallEnv =
+    smoothstepCpu(0.03, 0.14, progress) * (1.0 - 0.58 * smoothstepCpu(0.46, 0.88, progress));
+  const spallFbm = mineralPittingFbmCpu(
+    ux * 2.15 + shiftAx,
+    uy * 2.15 + shiftAy,
+    uz * 2.15 + shiftAz
+  );
+  const rawBite = smoothstepCpu(0.35, 0.71, spallFbm);
+  const s3 = rawBite * 3.0;
+  const s3Floor = Math.floor(s3);
+  const steppedBite = (s3Floor + smoothstepCpu(0.16, 0.84, s3 - s3Floor)) / 3.0;
+
+  // (b) Deep concave karst dissolution pits / hopper crater rims (progress 0.08..0.92)
+  const pitEnv =
+    smoothstepCpu(0.05, 0.18, progress) * (1.0 - 0.50 * smoothstepCpu(0.82, 0.98, progress));
+  const fMacro = mineralPittingFbmCpu(
+    ux * 3.55 + shiftBx,
+    uy * 3.55 + shiftBy,
+    uz * 3.55 + shiftBz
+  );
+  const pitThresh = 0.525 - 0.095 * smoothstepCpu(0.08, 0.72, progress);
+  const eMacro = clamp((fMacro - pitThresh) / 0.24, 0.0, 1.0);
+  const sMacro = smoothstepCpu(0.0, 1.0, eMacro);
+  const omMacro = 1.0 - sMacro;
+  const craterMacro = 1.0 - omMacro * omMacro * Math.sqrt(Math.max(1e-5, omMacro));
+  const rimLip =
+    smoothstepCpu(pitThresh - 0.085, pitThresh - 0.015, fMacro) *
+    (1.0 - smoothstepCpu(pitThresh - 0.015, pitThresh + 0.045, fMacro));
+
+  const fMid = valueNoise3DCpu(ux * 6.8 + shiftCx, uy * 6.8 + shiftCy, uz * 6.8 + shiftCz);
+  const eMid = clamp((fMid - 0.56) / 0.28, 0.0, 1.0);
+  const sMid = smoothstepCpu(0.0, 1.0, eMid);
+  const omMid = 1.0 - sMid;
+  const craterMid = 1.0 - omMid * omMid;
+
+  // (c) Underside convective scrub bias (always edge0 < edge1 for WGSL parity)
+  const underAct = (1.0 - smoothstepCpu(-0.85, 0.15, uy)) * 0.16;
+
+  const cornerSpallAct = edgeCornerMask * (0.48 + 0.52 * steppedBite) * (0.45 + 0.55 * spallEnv);
+  const pitRimAct = (0.74 * rimLip + 0.66 * craterMacro + 0.36 * craterMid) * (0.28 + 0.72 * pitEnv);
+
+  return clamp(cornerSpallAct * 0.64 + pitRimAct * 0.52 + underAct + curvExp * 0.18, 0.0, 1.0);
+}
+
+/**
+ * Evaluates the exact 3-scale watertight 3D crystal local position (in exact analytical
+ * lockstep with `evalCrystalMorphLocal` in `dissolveMaterials.ts`).
+ */
+function evalCrystalMorphPointCpu(
+  ux: number,
+  uy: number,
+  uz: number,
+  m: CrystalErosionMetrics,
+  seed: number,
+  outPos: THREE.Vector3
+): THREE.Vector3 {
+  const halfExtent = m.halfExtent;
+  const coreHalf = m.coreHalf;
+  const filletRadius = m.filletRadius;
+  const progress = m.progress;
+
+  const px = ux * halfExtent;
+  const py = uy * halfExtent;
+  const pz = uz * halfExtent;
+
+  const qx = clamp(px, -coreHalf, coreHalf);
+  const qy = clamp(py, -coreHalf, coreHalf);
+  const qz = clamp(pz, -coreHalf, coreHalf);
+
+  const dx = px - qx;
+  const dy = py - qy;
+  const dz = pz - qz;
+  const dLen = Math.hypot(dx, dy, dz);
+
+  let rx = px;
+  let ry = py;
+  let rz = pz;
+  if (dLen > 1e-5) {
+    const inv = filletRadius / dLen;
+    rx = qx + dx * inv;
+    ry = qy + dy * inv;
+    rz = qz + dz * inv;
+  }
+
+  const baseR = Math.hypot(rx, ry, rz);
+  const invBaseR = 1.0 / Math.max(baseR, 1e-6);
+  const dirX = rx * invBaseR;
+  const dirY = ry * invBaseR;
+  const dirZ = rz * invBaseR;
+
+  const uLen = Math.hypot(ux, uy, uz);
+  const curvExp = clamp((uLen - 1.0) / (SQRT3 - 1.0), 0.0, 1.0);
+  const edgeCornerMask = smoothstepCpu(0.22, 0.92, curvExp);
+
+  const shiftAx = seed * 4.7;
+  const shiftAy = seed * 2.3;
+  const shiftAz = seed * 6.1;
+  const shiftBx = seed * 7.9 + 11.3;
+  const shiftBy = seed * 3.7 - 5.1;
+  const shiftBz = seed * 5.3 + 8.7;
+  const shiftCx = seed * 2.9 - 4.2;
+  const shiftCy = seed * 6.7 + 9.4;
+  const shiftCz = seed * 8.1 - 3.6;
+
+  // (a) Progressive asymmetric corner & edge stepped spall bites (progress 0.04..0.55)
+  const spallEnv =
+    smoothstepCpu(0.03, 0.14, progress) * (1.0 - 0.58 * smoothstepCpu(0.46, 0.88, progress));
+  const spallFbm = mineralPittingFbmCpu(
+    ux * 2.15 + shiftAx,
+    uy * 2.15 + shiftAy,
+    uz * 2.15 + shiftAz
+  );
+  const rawBite = smoothstepCpu(0.35, 0.71, spallFbm);
+  const s3 = rawBite * 3.0;
+  const s3Floor = Math.floor(s3);
+  const steppedBite = (s3Floor + smoothstepCpu(0.16, 0.84, s3 - s3Floor)) / 3.0;
+  const spallDepth = halfExtent * 0.25 * spallEnv * edgeCornerMask * (0.30 + 0.70 * steppedBite);
+
+  // (b) Deep 3D concave karst dissolution pits / hopper craters (progress 0.08..0.92)
+  const pitEnv =
+    smoothstepCpu(0.05, 0.18, progress) * (1.0 - 0.50 * smoothstepCpu(0.82, 0.98, progress));
+  const facePitGate =
+    smoothstepCpu(0.08, 0.30, progress) +
+    (1.0 - smoothstepCpu(0.08, 0.30, progress)) * smoothstepCpu(0.15, 0.65, curvExp);
+  const fMacro = mineralPittingFbmCpu(
+    ux * 3.55 + shiftBx,
+    uy * 3.55 + shiftBy,
+    uz * 3.55 + shiftBz
+  );
+  const pitThresh = 0.525 - 0.095 * smoothstepCpu(0.08, 0.72, progress);
+  const eMacro = clamp((fMacro - pitThresh) / 0.24, 0.0, 1.0);
+  const sMacro = smoothstepCpu(0.0, 1.0, eMacro);
+  const omMacro = 1.0 - sMacro;
+  const craterMacro = 1.0 - omMacro * omMacro * Math.sqrt(Math.max(1e-5, omMacro));
+  const rimLip =
+    smoothstepCpu(pitThresh - 0.085, pitThresh - 0.015, fMacro) *
+    (1.0 - smoothstepCpu(pitThresh - 0.015, pitThresh + 0.045, fMacro));
+
+  const fMid = valueNoise3DCpu(ux * 6.8 + shiftCx, uy * 6.8 + shiftCy, uz * 6.8 + shiftCz);
+  const eMid = clamp((fMid - 0.56) / 0.28, 0.0, 1.0);
+  const sMid = smoothstepCpu(0.0, 1.0, eMid);
+  const omMid = 1.0 - sMid;
+  const craterMid = 1.0 - omMid * omMid;
+
+  const pitCurvWeight = 0.68 + 0.32 * curvExp;
+  const pitCarve =
+    halfExtent *
+    pitEnv *
+    facePitGate *
+    pitCurvWeight *
+    (0.215 * craterMacro + 0.095 * craterMid - 0.014 * rimLip);
+
+  // (c) Cubic/rhombohedral mineral cleavage terraces, porous grain relief & underside convective bias
+  const terraceEnv =
+    smoothstepCpu(0.09, 0.24, progress) * (1.0 - 0.35 * smoothstepCpu(0.88, 0.99, progress));
+  const cleaveCoord =
+    (Math.abs(ux) + Math.abs(uy) + Math.abs(uz)) * 3.1 +
+    (ux * 0.78 - uy * 1.08 + uz * 0.62) * 2.05 +
+    spallFbm * 1.35;
+  const cf = cleaveCoord - Math.floor(cleaveCoord);
+  const stairWave = smoothstepCpu(0.12, 0.88, cf) - cf;
+  const terraceCarve = 0.052 * (0.22 - stairWave);
+
+  const grainN = valueNoise3DCpu(
+    ux * 10.5 + shiftAx * 0.7,
+    uy * 10.5 + shiftAy * 0.7,
+    uz * 10.5 + shiftAz * 0.7
+  );
+  const grainCarve = smoothstepCpu(0.42, 0.86, grainN) * 0.030;
+  const underBias =
+    (1.0 - smoothstepCpu(-0.85, 0.15, uy)) *
+    smoothstepCpu(0.10, 0.36, progress) *
+    0.048 *
+    (0.55 + 0.45 * fMacro);
+  const cleavageDepth = halfExtent * (terraceEnv * (terraceCarve + grainCarve) + underBias);
+
+  // Strict radial star-shaped floor guarantees zero self-intersection and minRadius > 0.18 * halfExtent
+  const totalCarve = spallDepth + pitCarve + cleavageDepth;
+  const minSafeR = halfExtent * 0.28;
+  const finalR = Math.max(minSafeR, baseR - totalCarve);
+
+  outPos.set(
+    dirX * finalR * m.scaleXZ,
+    dirY * finalR * m.scaleY,
+    dirZ * finalR * m.scaleXZ
+  );
+  return outPos;
+}
+
+/**
+ * Evaluates a deformed 3D crystal surface point & exact 4-tap tetrahedral geometric outward normal
+ * for a unit-cube vertex `(ux, uy, uz) in [-1, 1]^3`, matching the exact TSL GPU vertex morph.
  */
 export function evalCrystalSurfacePoint(
   ux: number,
@@ -273,71 +503,61 @@ export function evalCrystalSurfacePoint(
     return outPos;
   }
 
-  const px = ux * m.halfExtent;
-  const py = uy * m.halfExtent;
-  const pz = uz * m.halfExtent;
+  evalCrystalMorphPointCpu(ux, uy, uz, m, seed, outPos);
 
-  const qx = clamp(px, -m.coreHalf, m.coreHalf);
-  const qy = clamp(py, -m.coreHalf, m.coreHalf);
-  const qz = clamp(pz, -m.coreHalf, m.coreHalf);
+  if (outNormal) {
+    // 4-tap tetrahedral finite differences projected onto unit cube surface (matches TSL evalCrystalNormalView)
+    const eps = 0.022;
+    const sampleProj = (vx: number, vy: number, vz: number, target: THREE.Vector3) => {
+      const mAbs = Math.max(Math.abs(vx), Math.abs(vy), Math.abs(vz), 1e-6);
+      evalCrystalMorphPointCpu(vx / mAbs, vy / mAbs, vz / mAbs, m, seed, target);
+    };
 
-  let dx = px - qx;
-  let dy = py - qy;
-  let dz = pz - qz;
-  const dLen = Math.hypot(dx, dy, dz);
+    sampleProj(ux + eps, uy - eps, uz - eps, _morphP1);
+    sampleProj(ux - eps, uy - eps, uz + eps, _morphP2);
+    sampleProj(ux - eps, uy + eps, uz - eps, _morphP3);
+    sampleProj(ux + eps, uy + eps, uz + eps, _morphP4);
 
-  let rx = px;
-  let ry = py;
-  let rz = pz;
-  let nx = 0;
-  let ny = 1;
-  let nz = 0;
-
-  if (dLen > 1e-6) {
-    const inv = 1.0 / dLen;
-    nx = dx * inv;
-    ny = dy * inv;
-    nz = dz * inv;
-    rx = qx + nx * m.filletRadius;
-    ry = qy + ny * m.filletRadius;
-    rz = qz + nz * m.filletRadius;
-  } else {
-    const ax = Math.abs(ux);
-    const ay = Math.abs(uy);
-    const az = Math.abs(uz);
-    if (ax >= ay && ax >= az) {
-      nx = Math.sign(ux) || 1;
-      ny = 0;
-      nz = 0;
-    } else if (ay >= ax && ay >= az) {
-      nx = 0;
-      ny = Math.sign(uy) || 1;
-      nz = 0;
+    _morphNr.set(ux, uy, uz).normalize();
+    if (Math.abs(_morphNr.y) < 0.9) {
+      _morphRef.set(0, 1, 0);
     } else {
-      nx = 0;
-      ny = 0;
-      nz = Math.sign(uz) || 1;
+      _morphRef.set(1, 0, 0);
+    }
+    _morphT1.crossVectors(_morphRef, _morphNr).normalize();
+    _morphT2.crossVectors(_morphNr, _morphT1);
+
+    const w11 = _morphT1.x - _morphT1.y - _morphT1.z;
+    const w21 = -_morphT1.x - _morphT1.y + _morphT1.z;
+    const w31 = -_morphT1.x + _morphT1.y - _morphT1.z;
+    const w41 = _morphT1.x + _morphT1.y + _morphT1.z;
+
+    const w12 = _morphT2.x - _morphT2.y - _morphT2.z;
+    const w22 = -_morphT2.x - _morphT2.y + _morphT2.z;
+    const w32 = -_morphT2.x + _morphT2.y - _morphT2.z;
+    const w42 = _morphT2.x + _morphT2.y + _morphT2.z;
+
+    _morphD1
+      .set(0, 0, 0)
+      .addScaledVector(_morphP1, w11)
+      .addScaledVector(_morphP2, w21)
+      .addScaledVector(_morphP3, w31)
+      .addScaledVector(_morphP4, w41);
+    _morphD2
+      .set(0, 0, 0)
+      .addScaledVector(_morphP1, w12)
+      .addScaledVector(_morphP2, w22)
+      .addScaledVector(_morphP3, w32)
+      .addScaledVector(_morphP4, w42);
+
+    outNormal.crossVectors(_morphD1, _morphD2);
+    if (outNormal.lengthSq() > 1e-12) {
+      outNormal.normalize();
+    } else {
+      outNormal.copy(_morphNr);
     }
   }
 
-  // High-curvature corner/edge exposure weighting for deeper dissolution pitting along edges
-  const uLen = Math.hypot(ux, uy, uz);
-  const curvatureExposure = clamp((uLen - 1.0) / (SQRT3 - 1.0), 0.0, 1.0);
-  const fbm = mineralPittingFbmCpu(
-    ux * 3.1 + seed * 4.7,
-    uy * 3.1 + seed * 2.3,
-    uz * 3.1 + seed * 6.1
-  );
-  const pitDepth = m.pitAmp * smoothstepCpu(0.32, 0.78, fbm) * (0.55 + 0.45 * curvatureExposure);
-
-  rx = (rx - nx * pitDepth) * m.scaleXZ;
-  ry = (ry - ny * pitDepth) * m.scaleY;
-  rz = (rz - nz * pitDepth) * m.scaleXZ;
-
-  outPos.set(rx, ry, rz);
-  if (outNormal) {
-    outNormal.set(nx / m.scaleXZ, ny / m.scaleY, nz / m.scaleXZ).normalize();
-  }
   return outPos;
 }
 
@@ -466,6 +686,16 @@ export class BeakerDissolveSim {
   readonly crumbPigmentIndex = new Uint8Array(CRUMB_COUNT);
   activeCrumbCount = 0;
 
+  // Coupled erosion telemetry (spall activity, fracture-pocket & floor-crumb bubble nucleation)
+  crumbNucleatedBubbleCount = 0;
+  floorCrumbBubbleCount = 0;
+  lastSpallActivityMean = 0;
+  private spallActivitySamples = 0;
+
+  // Pre-allocated zero-GC scratch tables for top-K active crumb schlieren emitter selection
+  private readonly _emitterIndices = new Int32Array(MAX_CRUMB_EMITTERS);
+  private readonly _emitterScores = new Float32Array(MAX_CRUMB_EMITTERS);
+
   private nextCubeId = 1;
   private pigmentCursor = 0;
   private bubbleSpawnCursor = 0;
@@ -556,6 +786,10 @@ export class BeakerDissolveSim {
     this.crumbAlive.fill(0);
     this.activeCrumbCount = 0;
     this.crumbEmitAccum = 0;
+    this.crumbNucleatedBubbleCount = 0;
+    this.floorCrumbBubbleCount = 0;
+    this.lastSpallActivityMean = 0;
+    this.spallActivitySamples = 0;
 
     for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
       const c = this.cubes[i];
@@ -868,11 +1102,12 @@ export class BeakerDissolveSim {
     // 3. Step dissolving mineral cubes (kinematics, buoyancy, curvature dissolution, solute conservation)
     this.stepCubes(dt);
 
-    // 4. Step 2,000-instance rising effervescent silver micro-bubble pool
-    this.stepBubbles(dt);
-
-    // 4b. Step 512-instance detaching solid mineral crumbs flaking off the active eroding crust
+    // 4a. Step 512-instance detaching solid mineral crumbs flaking off active eroding sites
+    //     (nucleates fracture-pocket & floor-crumb micro-bubbles right before bubble advection!)
     this.stepCrumbs(dt);
+
+    // 4b. Step 2,000-instance rising effervescent silver micro-bubble pool
+    this.stepBubbles(dt);
 
     // 5. Step 2D circular gravity-capillary meniscus wave PDE & pack HalfFloat DataTexture
     this.stepWavePde(dt);
@@ -1304,47 +1539,58 @@ export class BeakerDissolveSim {
   }
 
   // -------------------------------------------------------------------------
-  // Detaching Solid Mineral Crumbs / Granules Flaking Off the Eroding Crust
+  // Direct World-Space Micro-Bubble Nucleation Helper (Fracture Pockets & Crumbs)
   // -------------------------------------------------------------------------
-  private spawnCrumbOnCube(cube: DissolvingCubeState, preAgeFrac = 0): void {
+  private spawnBubbleAtWorldPoint(
+    wx: number,
+    wy: number,
+    wz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    cubeSlot: number,
+    rMin: number,
+    rMax: number
+  ): void {
+    const idx = this.bubbleSpawnCursor;
+    this.bubbleSpawnCursor = (this.bubbleSpawnCursor + 1) % BUBBLE_COUNT;
+    const r = rMin + Math.pow(this.nextRand(), 1.35) * (rMax - rMin);
+
+    let bx = wx + nx * (r + 0.0025);
+    let by = clamp(wy + ny * (r + 0.0025), BEAKER_INNER_FLOOR_Y + 0.014, WATER_REST_Y - 0.016);
+    let bz = wz + nz * (r + 0.0025);
+    const maxR = WATER_RADIUS - 0.022;
+    const rHoriz = Math.hypot(bx, bz);
+    if (rHoriz > maxR && rHoriz > 1e-5) {
+      bx = (bx / rHoriz) * maxR;
+      bz = (bz / rHoriz) * maxR;
+    }
+
+    this.bubbleAlive[idx] = 1;
+    this.bubblePosX[idx] = bx;
+    this.bubblePosY[idx] = by;
+    this.bubblePosZ[idx] = bz;
+    this.bubbleVelX[idx] = nx * 0.055 + (this.nextRand() - 0.5) * 0.032;
+    this.bubbleVelY[idx] = 0.20 + r * 30.0 + this.nextRand() * 0.10;
+    this.bubbleVelZ[idx] = nz * 0.055 + (this.nextRand() - 0.5) * 0.032;
+    this.bubbleRadius[idx] = r;
+    this.bubblePhase[idx] = this.nextRand() * Math.PI * 2.0;
+    this.bubbleCubeSlot[idx] = cubeSlot;
+  }
+
+  // -------------------------------------------------------------------------
+  // Detaching Solid Mineral Crumbs / Granules Flaking Off Active Eroding Sites
+  // -------------------------------------------------------------------------
+  private emitSingleCrumbFromUnitSite(
+    cube: DissolvingCubeState,
+    ux: number,
+    uy: number,
+    uz: number,
+    preAgeFrac: number,
+    scaleMult: number
+  ): void {
     const idx = this.crumbSpawnCursor;
     this.crumbSpawnCursor = (this.crumbSpawnCursor + 1) % CRUMB_COUNT;
-
-    // Strongly bias detachment toward high-curvature corners & edges where the crust clips away first
-    const face = Math.floor(this.nextRand() * 6);
-    const s1 = this.nextRand() * 2.0 - 1.0;
-    const s2 = this.nextRand() * 2.0 - 1.0;
-    const u1 = Math.sign(s1) * Math.pow(Math.abs(s1), 0.42);
-    const u2 = Math.sign(s2) * Math.pow(Math.abs(s2), 0.42);
-
-    let ux = 0;
-    let uy = 0;
-    let uz = 0;
-    if (face === 0) {
-      ux = 1;
-      uy = u1;
-      uz = u2;
-    } else if (face === 1) {
-      ux = -1;
-      uy = u1;
-      uz = u2;
-    } else if (face === 2) {
-      ux = u1;
-      uy = 1;
-      uz = u2;
-    } else if (face === 3) {
-      ux = u1;
-      uy = -1;
-      uz = u2;
-    } else if (face === 4) {
-      ux = u1;
-      uy = u2;
-      uz = 1;
-    } else {
-      ux = u1;
-      uy = u2;
-      uz = -1;
-    }
 
     evalCrystalSurfacePoint(ux, uy, uz, cube.mass, cube.seed, _tmpLocalPt, _tmpLocalNorm);
     _tmpWorldPt.copy(_tmpLocalPt).applyQuaternion(cube.quat).add(cube.pos);
@@ -1352,21 +1598,21 @@ export class BeakerDissolveSim {
 
     // Chunky faceted mineral grains (larger early-mid dissolution, finer salt crystals near end)
     const massScale = 0.55 + 0.45 * Math.pow(Math.max(0.02, cube.mass), 0.4);
-    const initScale = (0.0068 + Math.pow(this.nextRand(), 1.55) * 0.0175) * massScale;
-    const maxLife = 2.0 + this.nextRand() * 2.8;
+    const initScale = (0.0068 + Math.pow(this.nextRand(), 1.55) * 0.0175) * massScale * scaleMult;
+    const maxLife = (2.1 + this.nextRand() * 2.9) * (0.75 + 0.25 * scaleMult);
     const life = clamp(1.0 - preAgeFrac, 0.12, 1.0);
 
-    const peelSpeed = 0.065 + this.nextRand() * 0.11;
+    const peelSpeed = 0.062 + this.nextRand() * 0.105;
     // Slight bubble-jostle scatter on detachment; heavier chunks sink decisively toward glass floor
-    const isTinyFleck = initScale < 0.011;
+    const isTinyFleck = initScale < 0.0105;
     const initVy = isTinyFleck
-      ? _tmpWorldNorm.y * peelSpeed + 0.04 + (this.nextRand() - 0.5) * 0.12
-      : _tmpWorldNorm.y * peelSpeed * 0.45 - (0.09 + this.nextRand() * 0.14);
+      ? _tmpWorldNorm.y * peelSpeed + 0.04 + (this.nextRand() - 0.5) * 0.11
+      : _tmpWorldNorm.y * peelSpeed * 0.45 - (0.095 + this.nextRand() * 0.14);
 
     const floorY = BEAKER_INNER_FLOOR_Y + initScale * 0.9;
-    let px = _tmpWorldPt.x + _tmpWorldNorm.x * (initScale * 0.75 + 0.004);
-    let py = _tmpWorldPt.y + _tmpWorldNorm.y * (initScale * 0.75 + 0.004);
-    let pz = _tmpWorldPt.z + _tmpWorldNorm.z * (initScale * 0.75 + 0.004);
+    let px = _tmpWorldPt.x + _tmpWorldNorm.x * (initScale * 0.72 + 0.004);
+    let py = _tmpWorldPt.y + _tmpWorldNorm.y * (initScale * 0.72 + 0.004);
+    let pz = _tmpWorldPt.z + _tmpWorldNorm.z * (initScale * 0.72 + 0.004);
 
     if (preAgeFrac > 0) {
       const tPre = preAgeFrac * maxLife * 0.42;
@@ -1399,6 +1645,120 @@ export class BeakerDissolveSim {
     this.crumbLife[idx] = life;
     this.crumbMaxLife[idx] = maxLife;
     this.crumbPigmentIndex[idx] = cube.pigmentIndex;
+  }
+
+  private spawnCrumbOnCube(cube: DissolvingCubeState, preAgeFrac = 0): void {
+    const progress = clamp(1.0 - cube.mass, 0.0, 1.0);
+
+    // Best-of-6 site-locked selection scored by evalCrystalPitActivity so crumbs detach
+    // directly from active high-curvature corners, edges, and steep karst pit rims!
+    let bestUx = 1;
+    let bestUy = 1;
+    let bestUz = 1;
+    let bestScore = -1;
+    let bestAct = 0;
+
+    for (let k = 0; k < 6; k++) {
+      const face = Math.floor(this.nextRand() * 6);
+      const s1 = this.nextRand() * 2.0 - 1.0;
+      const s2 = this.nextRand() * 2.0 - 1.0;
+      // Gently edge/corner biased candidate proposal while still covering face pit interiors
+      const expBias = k < 4 ? 0.55 : 0.92;
+      const u1 = Math.sign(s1) * Math.pow(Math.abs(s1), expBias);
+      const u2 = Math.sign(s2) * Math.pow(Math.abs(s2), expBias);
+
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      if (face === 0) {
+        cx = 1;
+        cy = u1;
+        cz = u2;
+      } else if (face === 1) {
+        cx = -1;
+        cy = u1;
+        cz = u2;
+      } else if (face === 2) {
+        cx = u1;
+        cy = 1;
+        cz = u2;
+      } else if (face === 3) {
+        cx = u1;
+        cy = -1;
+        cz = u2;
+      } else if (face === 4) {
+        cx = u1;
+        cy = u2;
+        cz = 1;
+      } else {
+        cx = u1;
+        cy = u2;
+        cz = -1;
+      }
+
+      const act = evalCrystalPitActivity(cx, cy, cz, progress, cube.seed);
+      const score = act + this.nextRand() * 0.14;
+      if (score > bestScore) {
+        bestScore = score;
+        bestAct = act;
+        bestUx = cx;
+        bestUy = cy;
+        bestUz = cz;
+      }
+    }
+
+    // Track running mean spall site activity for diagnostics & tests
+    this.spallActivitySamples++;
+    const blend = 1.0 / Math.min(64, this.spallActivitySamples);
+    this.lastSpallActivityMean += (bestAct - this.lastSpallActivityMean) * blend;
+
+    // 1. Detach primary mineral chip at the locked active corner/pit site
+    this.emitSingleCrumbFromUnitSite(cube, bestUx, bestUy, bestUz, preAgeFrac, 1.0);
+
+    // 2. Immediate Crumb <-> Bubble Nucleation Coupling:
+    //    Nucleate 1-2 nascent silver micro-bubbles directly inside the freshly cleaved fracture pocket!
+    if (preAgeFrac === 0) {
+      const pocketBubbles = this.nextRand() < 0.55 ? 2 : 1;
+      for (let b = 0; b < pocketBubbles; b++) {
+        this.spawnBubbleAtWorldPoint(
+          _tmpWorldPt.x + (this.nextRand() - 0.5) * 0.008,
+          _tmpWorldPt.y + (this.nextRand() - 0.5) * 0.008,
+          _tmpWorldPt.z + (this.nextRand() - 0.5) * 0.008,
+          _tmpWorldNorm.x,
+          _tmpWorldNorm.y,
+          _tmpWorldNorm.z,
+          cube.slotIndex,
+          0.0036,
+          0.0074
+        );
+        this.crumbNucleatedBubbleCount++;
+      }
+    }
+
+    // 3. Early-to-mid corner spall clusters (2-3 companion cleavage chips breaking off together!)
+    if (
+      preAgeFrac === 0 &&
+      progress >= 0.03 &&
+      progress <= 0.58 &&
+      bestAct > 0.48 &&
+      this.nextRand() < 0.34
+    ) {
+      const extraChips = this.nextRand() < 0.48 ? 2 : 1;
+      for (let cIdx = 0; cIdx < extraChips; cIdx++) {
+        const jx = bestUx + (this.nextRand() - 0.5) * 0.22;
+        const jy = bestUy + (this.nextRand() - 0.5) * 0.22;
+        const jz = bestUz + (this.nextRand() - 0.5) * 0.22;
+        const mAbs = Math.max(Math.abs(jx), Math.abs(jy), Math.abs(jz), 1e-5);
+        this.emitSingleCrumbFromUnitSite(
+          cube,
+          jx / mAbs,
+          jy / mAbs,
+          jz / mAbs,
+          0,
+          0.52 + this.nextRand() * 0.28
+        );
+      }
+    }
   }
 
   private spawnSplashCrumbs(cube: DissolvingCubeState, count: number): void {
@@ -1451,6 +1811,7 @@ export class BeakerDissolveSim {
     const swirlAbs = Math.abs(this.swirlAngularVel);
     const t = this.simTime;
     let aliveCount = 0;
+    let crumbBubbleBudget = 10;
 
     for (let i = 0; i < CRUMB_COUNT; i++) {
       if (this.crumbAlive[i] === 0) continue;
@@ -1523,6 +1884,29 @@ export class BeakerDissolveSim {
       this.crumbPosX[i] = x;
       this.crumbPosY[i] = y;
       this.crumbPosZ[i] = z;
+
+      // Live sinking & floor-resting mineral crumbs (crumbScale > 0.0055) shed occasional
+      // delicate pinpoint rising micro-bubbles (r ~ 0.0028..0.0055) while dissolving!
+      if (crumbBubbleBudget > 0 && sc > 0.0055) {
+        const shedProb = dt * (1.15 + sc * 75.0);
+        if (this.nextRand() < shedProb) {
+          crumbBubbleBudget--;
+          this.spawnBubbleAtWorldPoint(
+            x,
+            y + sc * 0.65,
+            z,
+            0.0,
+            1.0,
+            0.0,
+            -1,
+            0.0028,
+            0.0055
+          );
+          this.crumbNucleatedBubbleCount++;
+          this.floorCrumbBubbleCount++;
+        }
+      }
+
       aliveCount++;
     }
 
@@ -1654,6 +2038,71 @@ export class BeakerDissolveSim {
       // Clear borosilicate water baseline (faint calcite-celadon hint)
       this.bathTintRgb.set(0.68, 0.78, 0.80);
     }
+  }
+
+  /**
+   * Populates up to `maxCount` (default `MAX_CRUMB_EMITTERS = 8`) heaviest active sinking /
+   * floor-dissolving mineral crumbs into pre-allocated uniform buffers (strictly zero GC)
+   * so the GPU schlieren compute pass trails refractive tendrils behind falling crumbs.
+   */
+  collectActiveCrumbEmitters(
+    outPosScale: readonly THREE.Vector4[],
+    outColor: readonly THREE.Vector3[],
+    maxCount = Math.min(MAX_CRUMB_EMITTERS, outPosScale.length, outColor.length)
+  ): number {
+    const cap = Math.min(MAX_CRUMB_EMITTERS, maxCount);
+    let count = 0;
+
+    for (let i = 0; i < CRUMB_COUNT; i++) {
+      if (this.crumbAlive[i] === 0) continue;
+      const sc = this.crumbScale[i];
+      const life = this.crumbLife[i];
+      if (sc <= 0.0048 || life <= 0.08) continue;
+
+      // Favor heavy actively sinking crumbs and vigorous fresh floor-dissolving mineral chunks
+      const fallingBoost = this.crumbPosY[i] > BEAKER_INNER_FLOOR_Y + 0.035 ? 1.28 : 1.0;
+      const score = sc * (0.72 + 0.52 * life) * fallingBoost;
+
+      if (count < cap) {
+        let pos = count;
+        while (pos > 0 && score > this._emitterScores[pos - 1]) {
+          this._emitterScores[pos] = this._emitterScores[pos - 1];
+          this._emitterIndices[pos] = this._emitterIndices[pos - 1];
+          pos--;
+        }
+        this._emitterScores[pos] = score;
+        this._emitterIndices[pos] = i;
+        count++;
+      } else if (score > this._emitterScores[cap - 1]) {
+        let pos = cap - 1;
+        while (pos > 0 && score > this._emitterScores[pos - 1]) {
+          this._emitterScores[pos] = this._emitterScores[pos - 1];
+          this._emitterIndices[pos] = this._emitterIndices[pos - 1];
+          pos--;
+        }
+        this._emitterScores[pos] = score;
+        this._emitterIndices[pos] = i;
+      }
+    }
+
+    for (let j = 0; j < count; j++) {
+      const idx = this._emitterIndices[j];
+      outPosScale[j].set(
+        this.crumbPosX[idx],
+        this.crumbPosY[idx],
+        this.crumbPosZ[idx],
+        this.crumbScale[idx]
+      );
+      const pigKey = DISSOLVE_PIGMENT_CYCLE[this.crumbPigmentIndex[idx]] ?? DISSOLVE_PIGMENT_CYCLE[0];
+      const rgb = MINERAL_PALETTE[pigKey].rInfLinear;
+      outColor[j].set(rgb[0], rgb[1], rgb[2]);
+    }
+    for (let j = count; j < cap; j++) {
+      outPosScale[j].set(0, BEAKER_INNER_FLOOR_Y, 0, 0);
+      outColor[j].set(0, 0, 0);
+    }
+
+    return count;
   }
 
   getTotalSolidMass(): number {

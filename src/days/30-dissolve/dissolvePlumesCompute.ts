@@ -7,9 +7,11 @@ import {
   cameraPosition,
   clamp,
   cos,
+  cross,
   dot,
   exp,
   float,
+  floor,
   hash,
   instanceIndex,
   instancedArray,
@@ -35,6 +37,7 @@ import {
   BEAKER_INNER_FLOOR_Y,
   DISSOLVE_PIGMENT_CYCLE,
   MAX_ACTIVE_CUBES,
+  MAX_CRUMB_EMITTERS,
   WATER_RADIUS,
   WATER_REST_Y,
   evalCrystalErosionMetrics,
@@ -46,6 +49,17 @@ export const PLUME_PARTICLE_COUNT = 16384;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type TslNode = any;
+
+/**
+ * Rotates a 3D vector by unit quaternion `q = (qx, qy, qz, qw)` in TSL.
+ */
+const rotateVecByQuat = Fn(([v_in, q_in]: [TslNode, TslNode]) => {
+  const v = vec3(v_in);
+  const q = vec4(q_in);
+  const qv = q.xyz;
+  const t = cross(qv, v).mul(2.0);
+  return v.add(t.mul(q.w)).add(cross(qv, t));
+});
 
 /**
  * Divergence-free 3D curl-noise velocity field for convective mineral marbling inside the beaker.
@@ -110,13 +124,30 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
     new THREE.Vector3(...MINERAL_PALETTE[DISSOLVE_PIGMENT_CYCLE[0]].rInfLinear)
   );
 
-  // Per-cube emitter uniform slots (4 concurrent dissolving mineral cubes)
+  // Per-cube emitter uniform slots (4 concurrent dissolving mineral cubes + exact 3D orientation/shape)
   const uCubePosRad = Array.from({ length: MAX_ACTIVE_CUBES }, () =>
     uniform(new THREE.Vector4(0, BEAKER_INNER_FLOOR_Y + 0.2, 0, 0))
   );
   const uCubeColorRate = Array.from({ length: MAX_ACTIVE_CUBES }, () =>
     uniform(new THREE.Vector4(0.5, 0.6, 0.55, 0))
   );
+  const uCubeQuat = Array.from({ length: MAX_ACTIVE_CUBES }, () =>
+    uniform(new THREE.Vector4(0, 0, 0, 1))
+  );
+  const uCubeShape = Array.from({ length: MAX_ACTIVE_CUBES }, () =>
+    uniform(new THREE.Vector4(0.16, 0.01, 1.0, 1.0)) // x=coreHalf, y=filletRadius, z=scaleXZ, w=scaleY
+  );
+
+  // Zero-GC pool of 8 active heavy sinking/floor-dissolving crumb schlieren emitters
+  const uCrumbPosScale = Array.from({ length: MAX_CRUMB_EMITTERS }, () =>
+    uniform(new THREE.Vector4(0, BEAKER_INNER_FLOOR_Y, 0, 0))
+  );
+  const uCrumbColor = Array.from({ length: MAX_CRUMB_EMITTERS }, () =>
+    uniform(new THREE.Vector3(0, 0, 0))
+  );
+  const uCrumbEmitterCount = uniform(0);
+  const crumbPosScratch = uCrumbPosScale.map((u) => u.value);
+  const crumbColScratch = uCrumbColor.map((u) => u.value);
 
   const FLOOR_LIMIT = BEAKER_INNER_FLOOR_Y + 0.016;
   const TOP_LIMIT = WATER_REST_Y - 0.022;
@@ -200,12 +231,13 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
     const pigment = cNode.xyz.toVar();
     const seed = cNode.w.toVar();
 
-    // A. Continuous Solute Peeling Spawn Window from Active Submerged Cubes
+    // A. Continuous Solute Peeling Spawn Window from Rotated 3D Cubes + Heavy Sinking Crumbs
     const spawnDist = mod(fIdx.sub(uSpawnWindow.x).add(fN), fN);
+    const hasAnyEmitter = uSwirlMeta.w.greaterThan(0.5).or(uCrumbEmitterCount.greaterThan(0.5));
     const inSpawn = uSpawnWindow.y
       .greaterThan(0.5)
       .and(spawnDist.lessThan(uSpawnWindow.y))
-      .and(uSwirlMeta.w.greaterThan(0.5));
+      .and(hasAnyEmitter);
 
     If(inSpawn, () => {
       const fSeedU = uint(abs(uSpawnWindow.w).mul(9973.0));
@@ -213,49 +245,146 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       const h1 = hash(idx.add(fSeedU.mul(3)).add(37));
       const h2 = hash(idx.add(fSeedU.mul(7)).add(101));
       const h3 = hash(idx.add(fSeedU.mul(13)).add(223));
+      const h4 = hash(idx.add(fSeedU.mul(17)).add(389));
+      const hRoute = hash(idx.add(fSeedU.mul(19)).add(547));
 
-      // Distribute spawned solute particles evenly across active dissolving cubes
-      const activeCount = max(float(1.0), uSwirlMeta.w);
-      const pickRank = mod(spawnDist, activeCount);
+      // Route ~22% of spawned solute particles (or 100% if only floor crumbs remain)
+      // to trail directly behind heavy falling/floor-dissolving mineral crumbs!
+      const useCrumb = uCrumbEmitterCount
+        .greaterThan(0.5)
+        .and(uSwirlMeta.w.lessThan(0.5).or(hRoute.lessThan(0.22)));
 
-      const chosenPosRad = vec4(uCubePosRad[0]).toVar();
-      const chosenColRate = vec4(uCubeColorRate[0]).toVar();
-      const seenActive = float(0.0).toVar();
+      If(useCrumb, () => {
+        const activeCrumbs = max(float(1.0), uCrumbEmitterCount);
+        const crumbRank = mod(floor(spawnDist), activeCrumbs);
 
-      for (let k = 0; k < MAX_ACTIVE_CUBES; k++) {
-        const cPos = uCubePosRad[k];
-        const cCol = uCubeColorRate[k];
-        const isLive = cCol.w.greaterThan(0.001).and(cPos.w.greaterThan(0.004));
-        If(isLive, () => {
-          const isMatch = abs(seenActive.sub(pickRank)).lessThan(0.5);
+        const chosenCrumbPS = vec4(uCrumbPosScale[0]).toVar();
+        const chosenCrumbCol = vec3(uCrumbColor[0]).toVar();
+
+        for (let j = 0; j < MAX_CRUMB_EMITTERS; j++) {
+          const isMatch = abs(float(j).sub(crumbRank)).lessThan(0.5);
           If(isMatch, () => {
-            chosenPosRad.assign(cPos);
-            chosenColRate.assign(cCol);
+            chosenCrumbPS.assign(uCrumbPosScale[j]);
+            chosenCrumbCol.assign(uCrumbColor[j]);
           });
-          seenActive.addAssign(1.0);
-        });
-      }
+        }
 
-      // Spawn tightly onto the actively eroding crystal crust, biased toward corners & lower flanks where heavy brine pours off
-      const azim = h0.mul(6.2831853);
-      const elev = h1.mul(2.0).sub(1.22);
-      const rCos = sqrt(max(float(0.04), float(1.0).sub(clamp(elev.mul(elev), 0.0, 0.96))));
-      const shellDir = vec3(cos(azim).mul(rCos), clamp(elev, -0.96, 0.96), sin(azim).mul(rCos));
-      const spawnRad = chosenPosRad.w.mul(float(0.72).add(h2.mul(0.30)));
+        // Delicate refractive schlieren tendril trailing directly behind the sinking/dissolving crumb
+        const crAzim = h0.mul(6.2831853);
+        const crRad = chosenCrumbPS.w.mul(float(0.45).add(h1.mul(0.95)));
+        const crWakeY = chosenCrumbPS.w.mul(float(0.20).add(h2.mul(1.25)));
+        pos.assign(
+          chosenCrumbPS.xyz.add(vec3(cos(crAzim).mul(crRad), crWakeY, sin(crAzim).mul(crRad)))
+        );
+        pos.y.assign(clamp(pos.y, float(FLOOR_LIMIT), float(TOP_LIMIT)));
 
-      pos.assign(chosenPosRad.xyz.add(shellDir.mul(spawnRad)));
-      // Clamp safely inside liquid bounds
-      pos.y.assign(clamp(pos.y, float(FLOOR_LIMIT), float(TOP_LIMIT)));
+        const trailSink = float(0.065).add(h2.mul(0.095));
+        const trailOut = float(0.022).add(h4.mul(0.024));
+        vel.assign(vec3(cos(crAzim).mul(trailOut), trailSink.negate(), sin(crAzim).mul(trailOut)));
 
-      // Heavy dissolved pigment brine peels off the eroding notch and streams decisively down to the glass floor
-      const sinkSpeed = float(0.15).add(h2.mul(0.16)).add(chosenColRate.w.mul(0.95));
-      const peelOut = float(0.048).add(h3.mul(0.062));
-      vel.assign(vec3(shellDir.x.mul(peelOut), sinkSpeed.negate(), shellDir.z.mul(peelOut)));
+        pigment.assign(chosenCrumbCol);
+        // Keep seed < 0.74 so crumb trails always render as silky refractive schlieren wisps
+        seed.assign(h3.mul(0.72));
+        age.assign(float(0.0));
+        life.assign(float(0.76).add(h4.mul(0.22)));
+      }).Else(() => {
+        // Distribute cube-peeled solute ribbons evenly across active dissolving cubes
+        const activeCount = max(float(1.0), uSwirlMeta.w);
+        const pickRank = mod(floor(spawnDist), activeCount);
 
-      pigment.assign(chosenColRate.xyz);
-      seed.assign(h3);
-      age.assign(float(0.0));
-      life.assign(float(1.0));
+        const chosenPosRad = vec4(uCubePosRad[0]).toVar();
+        const chosenColRate = vec4(uCubeColorRate[0]).toVar();
+        const chosenQuat = vec4(uCubeQuat[0]).toVar();
+        const chosenShape = vec4(uCubeShape[0]).toVar();
+        const seenActive = float(0.0).toVar();
+
+        for (let k = 0; k < MAX_ACTIVE_CUBES; k++) {
+          const cPos = uCubePosRad[k];
+          const cCol = uCubeColorRate[k];
+          const isLive = cCol.w.greaterThan(0.001).and(cPos.w.greaterThan(0.004));
+          If(isLive, () => {
+            const isMatch = abs(seenActive.sub(pickRank)).lessThan(0.5);
+            If(isMatch, () => {
+              chosenPosRad.assign(cPos);
+              chosenColRate.assign(cCol);
+              chosenQuat.assign(uCubeQuat[k]);
+              chosenShape.assign(uCubeShape[k]);
+            });
+            seenActive.addAssign(1.0);
+          });
+        }
+
+        // Sample directly on the rotated 3D crystal's corners, edges & lower boundary layer
+        const faceIdx = floor(h0.mul(6.0));
+        const s1 = h1.mul(2.0).sub(1.0);
+        const s2 = h2.mul(2.0).sub(1.0);
+        // sqrt(|s|) strongly concentrates spawn sites along the 12 edges & 8 corners (zero pow hazard)
+        const u1 = select(s1.greaterThanEqual(0.0), float(1.0), float(-1.0)).mul(
+          sqrt(max(float(1e-6), abs(s1)))
+        );
+        const u2 = select(s2.greaterThanEqual(0.0), float(1.0), float(-1.0)).mul(
+          sqrt(max(float(1e-6), abs(s2)))
+        );
+
+        const uLocal = select(
+          faceIdx.lessThan(0.5),
+          vec3(1.0, u1, u2),
+          select(
+            faceIdx.lessThan(1.5),
+            vec3(-1.0, u1, u2),
+            select(
+              faceIdx.lessThan(2.5),
+              vec3(u1, 1.0, u2),
+              select(
+                faceIdx.lessThan(3.5),
+                vec3(u1, -1.0, u2),
+                select(faceIdx.lessThan(4.5), vec3(u1, u2, 1.0), vec3(u1, u2, -1.0))
+              )
+            )
+          )
+        );
+
+        // Project onto exact rounded crystal manifold (coreHalf, filletRadius, scaleXZ, scaleY)
+        const pLoc = uLocal.mul(chosenPosRad.w);
+        const qLoc = clamp(pLoc, vec3(chosenShape.x.negate()), vec3(chosenShape.x));
+        const dLoc = pLoc.sub(qLoc);
+        const dLen = length(dLoc);
+        const rLoc = select(
+          dLen.greaterThan(1e-5),
+          qLoc.add(dLoc.mul(chosenShape.y.div(max(dLen, float(1e-5))))),
+          pLoc
+        );
+        const shellScale = float(0.94).add(h4.mul(0.09));
+        const scaledLoc = vec3(
+          rLoc.x.mul(chosenShape.z),
+          rLoc.y.mul(chosenShape.w),
+          rLoc.z.mul(chosenShape.z)
+        ).mul(shellScale);
+        const nLoc = normalize(scaledLoc.add(vec3(1e-5, 0.0, 0.0)));
+
+        // Rotate into live 3D crystal world orientation and bias toward lower convective boundary layer
+        const wOffRaw = rotateVecByQuat(scaledLoc, chosenQuat);
+        const wNormRaw = rotateVecByQuat(nLoc, chosenQuat);
+        const flipToLower = wOffRaw.y.greaterThan(0.0).and(h3.lessThan(0.52));
+        const wOff = select(flipToLower, wOffRaw.negate(), wOffRaw);
+        const wNorm = select(flipToLower, wNormRaw.negate(), wNormRaw);
+
+        pos.assign(chosenPosRad.xyz.add(wOff));
+        // Clamp safely inside liquid bounds
+        pos.y.assign(clamp(pos.y, float(FLOOR_LIMIT), float(TOP_LIMIT)));
+
+        // Heavy dissolved pigment brine peels off rotated corners/edges and streams decisively down to floor
+        const sinkSpeed = float(0.15).add(h2.mul(0.16)).add(chosenColRate.w.mul(0.95));
+        const peelOut = float(0.048).add(h3.mul(0.062));
+        vel.assign(
+          vec3(wNorm.x.mul(peelOut), sinkSpeed.negate().add(wNorm.y.mul(0.032)), wNorm.z.mul(peelOut))
+        );
+
+        pigment.assign(chosenColRate.xyz);
+        seed.assign(h3);
+        age.assign(float(0.0));
+        life.assign(float(1.0));
+      });
     });
 
     // B. Advect Live Solute Ribbons (Gravity Current + Floor Pool + Curl + Vortex Spiral + Rod Wake)
@@ -533,13 +662,30 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
           pal.rInfLinear[2],
           Math.max(0.01, c.lastDissolveRate)
         );
+        uCubeQuat[k].value.set(c.quat.x, c.quat.y, c.quat.z, c.quat.w);
+        uCubeShape[k].value.set(
+          metrics.coreHalf,
+          metrics.filletRadius,
+          metrics.scaleXZ,
+          metrics.scaleY
+        );
         activeSubmerged++;
         totalDissolveRate += Math.max(0.01, c.lastDissolveRate);
       } else {
         uCubePosRad[k].value.set(0, BEAKER_INNER_FLOOR_Y, 0, 0);
         uCubeColorRate[k].value.set(0, 0, 0, 0);
+        uCubeQuat[k].value.set(0, 0, 0, 1);
+        uCubeShape[k].value.set(0, 0, 1, 1);
       }
     }
+
+    // Zero-GC update of up to 8 active heavy sinking/floor-dissolving crumb schlieren emitters
+    const activeCrumbEmitters = sim.collectActiveCrumbEmitters(
+      crumbPosScratch,
+      crumbColScratch,
+      MAX_CRUMB_EMITTERS
+    );
+    uCrumbEmitterCount.value = activeCrumbEmitters;
 
     uSwirlMeta.value.set(
       sim.swirlAngularVel,
@@ -553,9 +699,13 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
     uRodPosDip.value.set(sim.rod.x, rodBottomY, sim.rod.z, sim.rod.dip);
     uRodVel.value.set(sim.rod.vx, 0, sim.rod.vz);
 
-    if (activeSubmerged > 0) {
-      // Rich continuous ink-like solute ribbon shedding (~1,450..3,400 particles/sec across active cubes)
-      const emitPerSec = 1450.0 + totalDissolveRate * 22500.0;
+    if (activeSubmerged > 0 || activeCrumbEmitters > 0) {
+      // Rich continuous ink-like solute ribbon shedding (~1,450..3,400 particles/sec across active cubes,
+      // plus delicate trailing tendrils off heavy sinking/floor-dissolving mineral crumbs)
+      const emitPerSec =
+        activeSubmerged > 0
+          ? 1450.0 + totalDissolveRate * 22500.0 + activeCrumbEmitters * 32.0
+          : activeCrumbEmitters * 42.0;
       spawnAccum += emitPerSec * dt;
       const count = Math.min(340, Math.floor(spawnAccum));
       spawnAccum -= count;
