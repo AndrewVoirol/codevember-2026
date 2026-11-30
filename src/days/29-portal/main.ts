@@ -60,7 +60,11 @@ const _invCubeMatrix = new THREE.Matrix4();
 const _localCam = new THREE.Vector3();
 const _localHit = new THREE.Vector3();
 const _animPos = new THREE.Vector3();
+const _animStartTarget = new THREE.Vector3();
 const _camTuple: [number, number, number] = [0, 0, 0];
+
+/** Closest permitted macro inspection distance for off-center bezel/hinge close-ups via `setCameraPose`. */
+const MACRO_INSPECTION_MIN_DISTANCE = 0.95;
 
 interface CameraTransitionState {
   active: boolean;
@@ -94,8 +98,8 @@ async function mountDay29Portal(): Promise<void> {
     enableShadows: true,
   });
 
-  // Tighten near plane cleanly so zoomed threshold views never clip basalt or brass bezels
-  stage.camera.near = 0.08;
+  // Tighten near plane cleanly so zoomed thresholds & close-up bezel macro poses never clip hardware
+  stage.camera.near = 0.05;
   stage.camera.updateProjectionMatrix();
 
   stage.controls.target.set(0, 0, 0);
@@ -103,43 +107,54 @@ async function mountDay29Portal(): Promise<void> {
   stage.controls.maxDistance = MAX_CAMERA_DISTANCE;
   stage.controls.minPolarAngle = ((90 - MAX_ELEVATION_DEG) * Math.PI) / 180;
   stage.controls.maxPolarAngle = ((90 - MIN_ELEVATION_DEG) * Math.PI) / 180;
-  stage.controls.dampingFactor = 0.07;
-  stage.controls.rotateSpeed = 0.68;
+  stage.controls.dampingFactor = 0.065;
+  stage.controls.rotateSpeed = 0.64;
+  stage.controls.zoomSpeed = 0.82;
   stage.controls.update();
 
-  // Studio Softbox PMREM Environment for matte basalt & brushed satin brass
+  // 360° High-Contrast Museum Softbox PMREM Environment for honed obsidian-basalt, satin-brass & oil-rubbed bronze
   const studioEnv = createPortalStudioEnvironment(stage.renderer);
   stage.scene.environment = studioEnv.texture;
-  stage.scene.environmentIntensity = 1.18;
+  stage.scene.environmentIntensity = 1.06;
 
-  // Harmonize 3-point studio lighting & tighten shadow frustum cleanly around the 1.52-unit cube
+  // Calibrated 3-point museum studio rig: dimensional three-quarter modeling across East (+X), NE, SE & all 360°
+  // plus ultra-tight 2048x2048 micro-shadow frustum eliminating acne & peter-panning on small hinges and bezels
   let dirIdx = 0;
   for (const child of stage.scene.children) {
     if (child instanceof THREE.DirectionalLight) {
       if (dirIdx === 0) {
-        child.position.set(-2.5, 4.5, 3.8);
-        child.intensity = 1.42;
+        // Warm calcite 3/4 ENE hero key light: rakes cleanly across East (+X) barrel hinges, arch bezels & North (+Z) pier
+        child.color.setHex(0xf7f0e2);
+        child.position.set(3.45, 4.15, 2.45);
+        child.intensity = 1.32;
         child.shadow.mapSize.set(2048, 2048);
-        const d = 1.55;
-        child.shadow.camera.left = -d;
-        child.shadow.camera.right = d;
-        child.shadow.camera.top = d;
-        child.shadow.camera.bottom = -d;
-        child.shadow.camera.near = 1.0;
-        child.shadow.camera.far = 12.0;
-        child.shadow.bias = -0.00025;
-        child.shadow.normalBias = 0.012;
+        // Tight frustum (±1.15 horiz, ±1.34 vert clearing all 8 outer corner brackets at ~1.31) -> ~1.2 mm texels
+        child.shadow.camera.left = -1.15;
+        child.shadow.camera.right = 1.15;
+        child.shadow.camera.top = 1.34;
+        child.shadow.camera.bottom = -1.34;
+        child.shadow.camera.near = 3.8;
+        child.shadow.camera.far = 8.2;
+        child.shadow.bias = -0.00018;
+        child.shadow.normalBias = 0.0032;
+        child.shadow.radius = 1.5;
         child.shadow.camera.updateProjectionMatrix();
       } else if (dirIdx === 1) {
-        child.position.set(3.8, 1.4, 2.4);
-        child.intensity = 0.56;
+        // Crisp cool-mineral WNW cross-fill: models West (-X) & gives subtle warm/cool contrast across North (+Z)
+        child.color.setHex(0xc8d6e0);
+        child.position.set(-3.85, 1.85, 2.65);
+        child.intensity = 0.86;
       } else if (dirIdx === 2) {
-        child.position.set(-1.6, 3.3, -4.1);
-        child.intensity = 1.38;
+        // Warm calcite SSE grazing rim & kicker: lights South (-Z) bezel + kicks East (+X) cam-latch & SE corner
+        child.color.setHex(0xf2e9da);
+        child.position.set(1.55, 2.65, -4.35);
+        child.intensity = 1.12;
       }
       dirIdx++;
     } else if (child instanceof THREE.HemisphereLight) {
-      child.intensity = 0.48;
+      child.color.setHex(0xf3efe6);
+      child.groundColor.setHex(0x32373d);
+      child.intensity = 0.42;
     }
   }
 
@@ -187,6 +202,10 @@ async function mountDay29Portal(): Promise<void> {
     _camTuple[1] = pos.y;
     _camTuple[2] = pos.z;
     const cur = classifyPortalView(_camTuple);
+
+    // Restore standard safe centered-cube minDistance whenever smoothly transitioning back to orbital framing
+    stage.controls.minDistance = MIN_CAMERA_DISTANCE;
+    _animStartTarget.copy(stage.controls.target);
 
     cameraAnim.active = true;
     cameraAnim.elapsedSec = 0;
@@ -389,11 +408,19 @@ async function mountDay29Portal(): Promise<void> {
     targetX: number,
     targetY: number,
     targetZ: number,
-    fov?: number
+    fov?: number,
+    allowMacroCloseUp = false
   ): void {
     cameraAnim.active = false;
     const prevDamp = stage.controls.enableDamping;
     stage.controls.enableDamping = false;
+    const reqDist = Math.hypot(posX - targetX, posY - targetY, posZ - targetZ);
+    // Honor exact requested close-up macro distance down to 0.95 during off-center bezel/hinge inspection
+    // without OrbitControls pushing the camera back, while keeping normal centered orbit safely clamped
+    stage.controls.minDistance =
+      allowMacroCloseUp && reqDist < MIN_CAMERA_DISTANCE
+        ? Math.max(MACRO_INSPECTION_MIN_DISTANCE, reqDist - 1e-3)
+        : MIN_CAMERA_DISTANCE;
     stage.camera.position.set(posX, posY, posZ);
     stage.controls.target.set(targetX, targetY, targetZ);
     if (fov !== undefined && Number.isFinite(fov)) {
@@ -436,7 +463,7 @@ async function mountDay29Portal(): Promise<void> {
       fov?: number
     ) => {
       zoomedFace = null;
-      snapCameraPose(pos[0], pos[1], pos[2], target[0], target[1], target[2], fov);
+      snapCameraPose(pos[0], pos[1], pos[2], target[0], target[1], target[2], fov, true);
       return readDiagnosticsState();
     },
     zoomToFace: (faceId: PortalFaceId | null, instant = false) => {
@@ -509,10 +536,12 @@ async function mountDay29Portal(): Promise<void> {
       const curDist = cameraAnim.startDist + (cameraAnim.targetDist - cameraAnim.startDist) * ease;
 
       sphericalOrbitToPosition(curAz, curEl, curDist, _animPos);
+      stage.controls.target.copy(_animStartTarget).multiplyScalar(1 - ease);
       camera.position.copy(_animPos);
       camera.lookAt(stage.controls.target);
 
       if (u >= 1) {
+        stage.controls.target.set(0, 0, 0);
         cameraAnim.active = false;
       }
     }
