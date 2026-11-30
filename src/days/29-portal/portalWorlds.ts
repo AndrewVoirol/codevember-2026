@@ -72,8 +72,8 @@ export const MIN_CAMERA_DISTANCE = 1.65;
 /** Default suspended-cube framing distance (leaves generous #212529 Chalky Slate margin around all 8 corners across 360° orbits). */
 export const DEFAULT_CAMERA_DISTANCE = 4.92;
 
-/** Face-zoom dolly target distance (frames full arched stone & brass threshold cleanly inside viewport). */
-export const ZOOM_CAMERA_DISTANCE = 2.65;
+/** Face-zoom dolly target distance (frames full arched stone & brass threshold cleanly inside viewport across all 4 faces including 14° East plunge). */
+export const ZOOM_CAMERA_DISTANCE = 2.7;
 
 /** Maximum allowed camera distance. */
 export const MAX_CAMERA_DISTANCE = 8.4;
@@ -125,7 +125,7 @@ export const PORTAL_FACES: Readonly<Record<PortalFaceId, PortalFaceSpec>> = {
     right: [0, 0, -1],
     up: [0, 1, 0],
     azimuthDeg: 90,
-    zoomElevationDeg: 10,
+    zoomElevationDeg: 14,
   },
   south: {
     id: 'south',
@@ -425,12 +425,13 @@ export function evalNorthColonnadeSdfCpu(
   const lx = Math.abs(px) - 1.76;
   const lz = pz - colZ;
   const phi = Math.atan2(lz, lx === 0 && lz === 0 ? 1e-5 : lx);
-  const flute = 0.017 * Math.abs(Math.sin(6.0 * phi));
+  // 10 crisp concave classical Doric flutes (sharp arrises at sin(5*phi)=0, concave channels between)
+  const flute = 0.018 * Math.abs(Math.sin(5.0 * phi));
   const rad = Math.hypot(lx, lz);
   // Subtle classical entasis taper along the fluted shaft
   const shaftT = Math.max(-1, Math.min(1, (py - 0.04) / 1.54));
-  const shaftR = 0.275 - 0.024 * (shaftT * 0.5 + 0.5) - flute;
-  const dShaftCyl = Math.max(rad - shaftR, Math.abs(py - 0.04) - 1.52);
+  const shaftR = 0.278 - 0.024 * (shaftT * 0.5 + 0.5) - flute;
+  const dShaftCyl = Math.max((rad - shaftR) * 0.92, Math.abs(py - 0.04) - 1.52);
 
   // Molded Attic column base (square plinth + lower & upper rounded torus rings)
   const dPlinth = sdBox3(lx, py + 1.62, lz, 0.37, 0.14, 0.37) - 0.012;
@@ -554,8 +555,9 @@ export function evalEastStairwellSdfCpu(
     const yDiffWrapped = yDiff - Math.round(yDiff / hTurn) * hTurn;
 
     const dRad = Math.abs(r - 1.73) - 0.59; // spans r in [1.14, 2.32]
-    const dVert = Math.abs(yDiffWrapped) - 0.088;
-    const dArc = Math.abs(dAng * rClamped) - (0.45 * dTheta * rClamped + 0.015);
+    const dVert = Math.abs(yDiffWrapped) - 0.084;
+    // Refined azimuthal tread gap (~80% coverage) so overhead oculus light slices rhythmically down deeper turns
+    const dArc = Math.abs(dAng * rClamped) - 0.385 * dTheta * rClamped;
     const dStep =
       Math.hypot(Math.max(dRad, 0), Math.max(dVert, 0), Math.max(dArc, 0)) +
       Math.min(Math.max(dRad, Math.max(dVert, dArc)), 0) -
@@ -570,10 +572,12 @@ export function evalEastStairwellSdfCpu(
     if (dBal < dBalusters) dBalusters = dBal;
   }
 
-  // Sleek helical satin-brass inner handrail spiraling along r = 1.16
+  // Sleek helical satin-brass inner handrail spiraling along r = 1.16 with exact helix cosine Lipschitz factor
   const yRailRel = yPhase - kWrap * hTurn - 0.78;
   const yRailWrapped = yRailRel - Math.round(yRailRel / hTurn) * hTurn;
-  const dRail = Math.hypot(r - 1.16, yRailWrapped) - 0.034;
+  const railPitch = hTurn / (Math.PI * 2 * Math.max(r, 0.75));
+  const helixCos = 1 / Math.sqrt(1 + railPitch * railPitch);
+  const dRail = Math.hypot(r - 1.16, yRailWrapped * helixCos) - 0.034;
 
   // Deep subterranean illuminated mineral basin far below the cube's floor (-22 m)
   const dAbyssFloor = py + 22.0;
@@ -636,8 +640,25 @@ export function evalSouthCisternSdfCpu(
   const dSideArchVoid = Math.hypot(pz - midBayZ, Math.max(0, py - 0.78)) - 1.12;
   const dSideArcade = Math.max(dSideBeam, -dSideArchVoid);
 
-  // Back vaulted sanctuary apse wall at z = 23.0 with recessed arched niche
-  const dBackWall = 23.0 - pz;
+  // Carved vaulted Romanesque sanctuary apse recess (r = 1.45) + surround arch + high oculus + stepped altar plinth
+  const dBackWallRaw = 23.0 - pz;
+  const dApseVoid = Math.hypot(px, Math.max(0, py - 0.45), pz - 23.0) - 1.45;
+  const dOculusVoid = Math.max(Math.hypot(px, py - 1.22) - 0.38, Math.abs(pz - 24.34) - 0.32);
+  const dApseWall = Math.max(dBackWallRaw, -Math.min(dApseVoid, dOculusVoid));
+  const apseArchR = Math.hypot(px, Math.max(0, py - 0.45));
+  const dApseArchFrame =
+    Math.max(Math.abs(apseArchR - 1.54) - 0.10, Math.abs(pz - 22.94) - 0.11) - 0.014;
+  const dAltarStep1 = sdBox3(px, py + 1.62, pz - 23.42, 0.92, 0.16, 0.72) - 0.015;
+  const dAltarStep2 = sdBox3(px, py + 1.38, pz - 23.54, 0.68, 0.14, 0.50) - 0.014;
+  const dAltarBase = sdBox3(px, py + 0.96, pz - 23.62, 0.44, 0.30, 0.32) - 0.014;
+  const dAltarTop = sdBox3(px, py + 0.62, pz - 23.62, 0.52, 0.065, 0.38) - 0.012;
+  const dSanctuary = Math.min(
+    dApseWall,
+    Math.min(
+      dApseArchFrame,
+      Math.min(dAltarStep1, Math.min(dAltarStep2, Math.min(dAltarBase, dAltarTop)))
+    )
+  );
 
   // Three receding suspended Realgar-Amber filigree brass lanterns along the vaulted nave
   const evalLantern = (cx: number, cy: number, cz: number) => {
@@ -672,7 +693,7 @@ export function evalSouthCisternSdfCpu(
             dRibUpper,
             Math.min(
               dSideArcade,
-              Math.min(dBackWall, Math.min(dLantern1, Math.min(dLantern2, dLantern3)))
+              Math.min(dSanctuary, Math.min(dLantern1, Math.min(dLantern2, dLantern3)))
             )
           )
         )
@@ -700,38 +721,50 @@ export function evalWestCanyonSdfCpu(
   const dFloor = (py - floorH) * 0.94;
 
   // Sweeping water-carved Antelope/Navajo slot-canyon walls flaring smoothly open toward the sky
-  const centerLineX = depthRamp * (0.54 * Math.sin(pz * 0.21 - 0.35));
+  const centerLineX = depthRamp * (0.46 * Math.sin(pz * 0.22 - 0.30));
   const relX = px - centerLineX;
-  const strataLedge = 0.042 * Math.sin(py * 4.0 + 0.42 * Math.sin(pz * 0.40));
+  const strataLedge = 0.044 * Math.sin(py * 4.0 + 0.42 * Math.sin(pz * 0.40));
   const sweepWave =
     depthRamp *
-    (0.32 * Math.cos(pz * 0.26) +
-      0.30 * Math.sin(py * 0.68 + pz * 0.20) +
-      0.13 * Math.cos(py * 1.12 - pz * 0.22));
-  const mouthOpen = 0.66 * Math.exp(-Math.max(0, pz) * 0.56);
-  const rimT = Math.max(0, py - 1.35);
-  const skyFlare = rimT * 0.48 + rimT * rimT * 0.28;
-  const basinOpen = smoothstepCpu(8.2, 15.0, pz) * 2.65;
-  const canyonHalfW = 1.66 + mouthOpen + sweepWave + strataLedge + skyFlare + basinOpen;
-  const dWalls = (canyonHalfW - Math.abs(relX)) * 0.66;
+    (0.28 * Math.cos(pz * 0.26) +
+      0.27 * Math.sin(py * 0.68 + pz * 0.20) +
+      0.12 * Math.cos(py * 1.12 - pz * 0.22));
+  const mouthOpen = 0.72 * Math.exp(-Math.max(0, pz) * 0.50);
+  const rimT = Math.max(0, py - 1.25);
+  const skyFlare = rimT * 0.50 + rimT * rimT * 0.28;
+  const basinOpen = smoothstepCpu(7.8, 14.5, pz) * 2.75;
+  const canyonHalfW = 1.70 + mouthOpen + sweepWave + strataLedge + skyFlare + basinOpen;
+  const dWalls = (canyonHalfW - Math.abs(relX)) * 0.80;
 
-  // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 6.45
+  // Asymmetric foreground/midground water-carved sandstone ribs & ledges (z ~ 2.6..3.8, clearing z = 0 cleanly)
+  const ribRWave = 0.09 * Math.sin(py * 2.0 + 0.5);
+  const dRibRight =
+    (Math.hypot((px - (2.16 + ribRWave)) / 1.05, (py - 0.12) / 0.68, (pz - 3.22) / 0.88) - 1.0) *
+    0.74;
+  const ribLWave = 0.08 * Math.cos(py * 2.1 - 0.4);
+  const dRibLeft =
+    (Math.hypot((px + (2.14 + ribLWave)) / 1.02, (py + 0.34) / 0.72, (pz - 2.82) / 0.84) - 1.0) *
+    0.74;
+  const dRibs = Math.min(dRibRight, dRibLeft);
+
+  // Monumental natural sandstone rock arch spanning cleanly over the canyon at z = 5.85
+  // Sculpted crown around +1.04 with rounded water-eroded soffit (~+0.39..+0.44) framed from both 4° zoom and 17° elevated views
   const ax = px - 0.06;
-  const az = pz - 6.45;
-  const archCrownY = 1.44 - 0.27 * ax * ax + 0.05 * Math.sin(ax * 1.8);
-  const archHalfThickY = 0.36 + 0.065 * Math.cos(ax * 1.4) + 0.025 * Math.sin(az * 2.0);
-  const archHalfThickZ = 0.58 + 0.07 * Math.cos(ax * 1.1);
-  const dArchCore = sdBox3(ax, py - archCrownY, az, 3.35, archHalfThickY, archHalfThickZ) - 0.14;
-  const dArch = dArchCore * 0.66;
+  const az = pz - 5.85;
+  const archCrownY = 1.04 - 0.24 * ax * ax + 0.045 * Math.sin(ax * 1.8);
+  const archHalfThickY = 0.12 + 0.055 * Math.cos(ax * 1.4) + 0.018 * Math.sin(az * 2.0);
+  const archHalfThickZ = 0.18 + 0.05 * Math.cos(ax * 1.1);
+  const dArchCore = sdBox3(ax, py - archCrownY, az, 3.65, archHalfThickY, archHalfThickZ) - 0.48;
+  const dArch = dArchCore * 0.80;
 
   // Terraced golden-hour sandstone monument buttes & distant mesa ridge framing the vista beyond the arch
-  const butteLeft = sdBox3(px + 2.55, py + 0.25, pz - 14.8, 1.35, 2.35, 1.65) - 0.32;
-  const butteRight = sdBox3(px - 2.95, py - 0.05, pz - 16.4, 1.45, 2.75, 1.85) - 0.35;
+  const butteLeft = sdBox3(px + 2.55, py + 0.25, pz - 14.4, 1.35, 2.35, 1.65) - 0.32;
+  const butteRight = sdBox3(px - 2.95, py - 0.05, pz - 16.0, 1.45, 2.75, 1.85) - 0.35;
   const mesaRidgeY = 2.65 + 0.65 * Math.sin(px * 0.36 + 0.4) + 0.28 * Math.cos(px * 0.92);
-  const dMesaBack = sdBox3(px, py - (mesaRidgeY * 0.5 - 0.9), pz - 21.8, 12.0, mesaRidgeY * 0.5 + 1.1, 1.8) - 0.35;
+  const dMesaBack = sdBox3(px, py - (mesaRidgeY * 0.5 - 0.9), pz - 21.5, 12.0, mesaRidgeY * 0.5 + 1.1, 1.8) - 0.35;
   const dMesas = Math.min(dMesaBack, Math.min(butteLeft, butteRight));
 
-  const dRock = smin(dWalls, dArch, 0.38);
+  const dRock = smin(smin(dWalls, dRibs, 0.26), dArch, 0.32);
   return Math.min(dFloor, Math.min(dRock, dMesas));
 }
 
@@ -766,21 +799,34 @@ export interface CpuRaymarchHit {
 }
 
 /**
- * CPU reference sphere-tracer matching the GPU TSL raymarcher's step budget and thresholds.
+ * CPU reference sphere-tracer matching the GPU TSL raymarcher's step budget, distance-scaled
+ * cone tolerances, and analytical floor/water plane guards.
  */
 export function raymarchPortalWorldCpu(
   faceId: PortalFaceId,
   ro: readonly [number, number, number],
   rd: readonly [number, number, number],
   timeSec = 0,
-  maxSteps = 96,
+  maxSteps?: number,
   maxDist = 36
 ): CpuRaymarchHit {
   let t = 0.02;
   let minSdf = Infinity;
-  const stepScale = faceId === 'west' ? 0.92 : 0.84;
 
-  for (let i = 0; i < maxSteps; i++) {
+  const budget =
+    maxSteps ?? (faceId === 'north' ? 80 : faceId === 'east' ? 78 : faceId === 'south' ? 80 : 96);
+  const stepScale =
+    faceId === 'west' ? 0.92 : faceId === 'north' ? 0.88 : 0.84;
+  const epsSlope =
+    faceId === 'west' ? 0.0018 : faceId === 'east' ? 0.0012 : 0.0011;
+
+  // Mirror GPU analytical floor (north) / water (south) plane guards at y = -1.76
+  const hasHorizPlane = faceId === 'north' || faceId === 'south';
+  const tPlaneRaw = hasHorizPlane && rd[1] < -1e-4 ? (-1.76 - ro[1]) / rd[1] : Infinity;
+  const hitsHorizPlane = hasHorizPlane && tPlaneRaw > 0.005 && tPlaneRaw < maxDist;
+  const effectiveMaxDist = hitsHorizPlane ? Math.min(maxDist, tPlaneRaw + 0.06) : maxDist;
+
+  for (let i = 0; i < budget; i++) {
     const px = ro[0] + rd[0] * t;
     const py = ro[1] + rd[1] * t;
     const pz = ro[2] + rd[2] * t;
@@ -788,7 +834,7 @@ export function raymarchPortalWorldCpu(
     const d = evalPortalWorldSdfCpu(faceId, px, py, pz, timeSec);
     if (d < minSdf) minSdf = d;
 
-    const hitEps = faceId === 'west' ? Math.max(0.004, t * 0.0016) : 0.004;
+    const hitEps = Math.max(0.004, t * epsSlope);
     if (d < hitEps) {
       return {
         hit: true,
@@ -800,7 +846,16 @@ export function raymarchPortalWorldCpu(
     }
 
     t += Math.max(hitEps, d * stepScale);
-    if (t > maxDist) {
+    if (t > effectiveMaxDist) {
+      if (hitsHorizPlane && tPlaneRaw <= maxDist) {
+        return {
+          hit: true,
+          distance: tPlaneRaw,
+          steps: i + 1,
+          hitPos: [ro[0] + rd[0] * tPlaneRaw, -1.76, ro[2] + rd[2] * tPlaneRaw],
+          minSdf: Math.min(minSdf, 0),
+        };
+      }
       return {
         hit: false,
         distance: maxDist,
@@ -811,10 +866,20 @@ export function raymarchPortalWorldCpu(
     }
   }
 
+  if (hitsHorizPlane && t > tPlaneRaw - 0.35) {
+    return {
+      hit: true,
+      distance: tPlaneRaw,
+      steps: budget,
+      hitPos: [ro[0] + rd[0] * tPlaneRaw, -1.76, ro[2] + rd[2] * tPlaneRaw],
+      minSdf: Math.min(minSdf, 0),
+    };
+  }
+
   return {
     hit: false,
     distance: t,
-    steps: maxSteps,
+    steps: budget,
     hitPos: [ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t],
     minSdf,
   };

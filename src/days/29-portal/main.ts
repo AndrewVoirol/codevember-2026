@@ -37,6 +37,18 @@ declare global {
   interface Window {
     __DAY29__?: {
       getState: () => Day29DiagnosticsState;
+      setOrbit: (azDeg: number, elDeg: number, dist: number) => Day29DiagnosticsState;
+      setCameraPose: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number],
+        fov?: number
+      ) => Day29DiagnosticsState;
+      zoomToFace: (faceId: PortalFaceId | null, instant?: boolean) => Day29DiagnosticsState;
+      setHoverFace: (
+        faceId: PortalFaceId | null,
+        uNorm?: number,
+        vNorm?: number
+      ) => Day29DiagnosticsState;
     };
   }
 }
@@ -92,6 +104,7 @@ async function mountDay29Portal(): Promise<void> {
   stage.controls.minPolarAngle = ((90 - MAX_ELEVATION_DEG) * Math.PI) / 180;
   stage.controls.maxPolarAngle = ((90 - MIN_ELEVATION_DEG) * Math.PI) / 180;
   stage.controls.dampingFactor = 0.07;
+  stage.controls.rotateSpeed = 0.68;
   stage.controls.update();
 
   // Studio Softbox PMREM Environment for matte basalt & brushed satin brass
@@ -359,21 +372,128 @@ async function mountDay29Portal(): Promise<void> {
     studioEnv.dispose();
     assembly.dispose();
     materials.dispose();
+    window.__DAY29__ = undefined;
   });
 
-  // Read-only verification hook
+  function syncLocalCameraUniform(): void {
+    assembly.group.updateMatrixWorld();
+    _invCubeMatrix.copy(assembly.group.matrixWorld).invert();
+    _localCam.copy(stage.camera.position).applyMatrix4(_invCubeMatrix);
+    materials.uCamLocal.value.copy(_localCam);
+  }
+
+  function snapCameraPose(
+    posX: number,
+    posY: number,
+    posZ: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    fov?: number
+  ): void {
+    cameraAnim.active = false;
+    const prevDamp = stage.controls.enableDamping;
+    stage.controls.enableDamping = false;
+    stage.camera.position.set(posX, posY, posZ);
+    stage.controls.target.set(targetX, targetY, targetZ);
+    if (fov !== undefined && Number.isFinite(fov)) {
+      stage.camera.fov = fov;
+      stage.camera.updateProjectionMatrix();
+    }
+    stage.controls.update();
+    stage.controls.enableDamping = prevDamp;
+    syncLocalCameraUniform();
+  }
+
+  function readDiagnosticsState(): Day29DiagnosticsState {
+    const pos = stage.camera.position;
+    _camTuple[0] = pos.x;
+    _camTuple[1] = pos.y;
+    _camTuple[2] = pos.z;
+    const view = classifyPortalView(_camTuple);
+    return {
+      dominantFace: view.dominantFace,
+      visibleFaces: view.visibleFaces,
+      cameraDistance: Number(view.cameraDistance.toFixed(4)),
+      zoomedFace,
+      orbitAzimuthDeg: Number(view.orbitAzimuthDeg.toFixed(2)),
+      orbitElevationDeg: Number(view.orbitElevationDeg.toFixed(2)),
+    };
+  }
+
+  // Interactive verification & showcase camera control hook
   window.__DAY29__ = {
-    getState: () => {
-      const pos = stage.camera.position;
-      const view = classifyPortalView([pos.x, pos.y, pos.z]);
-      return {
-        dominantFace: view.dominantFace,
-        visibleFaces: view.visibleFaces,
-        cameraDistance: Number(view.cameraDistance.toFixed(4)),
-        zoomedFace,
-        orbitAzimuthDeg: Number(view.orbitAzimuthDeg.toFixed(2)),
-        orbitElevationDeg: Number(view.orbitElevationDeg.toFixed(2)),
-      };
+    getState: readDiagnosticsState,
+    setOrbit: (azDeg: number, elDeg: number, dist: number) => {
+      zoomedFace = null;
+      sphericalOrbitToPosition(azDeg, elDeg, dist, _animPos);
+      snapCameraPose(_animPos.x, _animPos.y, _animPos.z, 0, 0, 0);
+      return readDiagnosticsState();
+    },
+    setCameraPose: (
+      pos: readonly [number, number, number],
+      target: readonly [number, number, number],
+      fov?: number
+    ) => {
+      zoomedFace = null;
+      snapCameraPose(pos[0], pos[1], pos[2], target[0], target[1], target[2], fov);
+      return readDiagnosticsState();
+    },
+    zoomToFace: (faceId: PortalFaceId | null, instant = false) => {
+      if (faceId === null) {
+        const prevFace = zoomedFace;
+        zoomedFace = null;
+        const targetAz = prevFace
+          ? PORTAL_FACES[prevFace].azimuthDeg + 42
+          : INITIAL_ORBIT_AZIMUTH_DEG;
+        if (instant) {
+          sphericalOrbitToPosition(
+            targetAz,
+            INITIAL_ORBIT_ELEVATION_DEG,
+            DEFAULT_CAMERA_DISTANCE,
+            _animPos
+          );
+          snapCameraPose(_animPos.x, _animPos.y, _animPos.z, 0, 0, 0);
+        } else {
+          startCameraTransition(
+            targetAz,
+            INITIAL_ORBIT_ELEVATION_DEG,
+            DEFAULT_CAMERA_DISTANCE,
+            0.85
+          );
+        }
+        return readDiagnosticsState();
+      }
+
+      zoomedFace = faceId;
+      const goal = computeFaceZoomGoal(faceId);
+      if (instant) {
+        snapCameraPose(goal.position[0], goal.position[1], goal.position[2], 0, 0, 0);
+      } else {
+        startCameraTransition(goal.azimuthDeg, goal.elevationDeg, goal.distance, 0.85);
+      }
+      return readDiagnosticsState();
+    },
+    setHoverFace: (faceId: PortalFaceId | null, uNorm = 0, vNorm = 0) => {
+      hoveredFace = faceId;
+      const uClamped = Math.max(-1, Math.min(1, uNorm));
+      const vClamped = Math.max(-1, Math.min(1, vNorm));
+      for (let i = 0; i < PORTAL_FACE_ORDER.length; i++) {
+        const f = PORTAL_FACE_ORDER[i];
+        if (f === faceId) {
+          hoverTargetUv[f][0] = uClamped;
+          hoverTargetUv[f][1] = vClamped;
+          materials.uHoverWeights[f].value = 1;
+          materials.uPointerLocal[f].value.set(uClamped, vClamped, 0);
+        } else {
+          hoverTargetUv[f][0] = 0;
+          hoverTargetUv[f][1] = 0;
+          materials.uHoverWeights[f].value = 0;
+          materials.uPointerLocal[f].value.set(0, 0, 0);
+        }
+      }
+      canvas.style.cursor = faceId ? 'pointer' : 'grab';
+      return readDiagnosticsState();
     },
   };
 
@@ -406,10 +526,7 @@ async function mountDay29Portal(): Promise<void> {
     }
 
     // 3. Transform active camera into cube-local coordinates for exact 4-face raymarching
-    assembly.group.updateMatrixWorld();
-    _invCubeMatrix.copy(assembly.group.matrixWorld).invert();
-    _localCam.copy(camera.position).applyMatrix4(_invCubeMatrix);
-    materials.uCamLocal.value.copy(_localCam);
+    syncLocalCameraUniform();
     materials.uTime.value = elapsedSec;
 
     // 4. Smoothly interpolate per-face hover weight & aperture pointer coordinates (zero allocations)

@@ -21,7 +21,10 @@ import {
   classifyPortalView,
   computeFaceZoomGoal,
   computeNextQuarterTurnAzimuth,
+  evalEastStairwellSdfCpu,
   evalPortalWorldSdfCpu,
+  evalSouthCisternSdfCpu,
+  evalWestCanyonSdfCpu,
   isPointInsideArchAperture,
   raymarchPortalWorldCpu,
   sphericalOrbitToPosition,
@@ -471,5 +474,183 @@ describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => 
         expect(Math.abs(pt.x), `${faceId} zoomed ${label} horiz`).toBeLessThanOrEqual(0.85);
       }
     }
+  });
+
+  it('guarantees zero raymarch step exhaustion across 21x21 aperture grids on all 4 worlds from zoomed goals and all 45° corners', () => {
+    const gpuBudgets: Record<PortalFaceId, { steps: number; maxDist: number }> = {
+      north: { steps: 80, maxDist: 34 },
+      east: { steps: 78, maxDist: 32 },
+      south: { steps: 80, maxDist: 27 },
+      west: { steps: 96, maxDist: 28 },
+    };
+
+    const cornerAzimuths = [45, 135, 225, 315];
+
+    for (const faceId of PORTAL_FACE_ORDER) {
+      const budget = gpuBudgets[faceId];
+      const viewpoints: Array<{ label: string; pos: [number, number, number] }> = [
+        { label: 'zoomed', pos: computeFaceZoomGoal(faceId).position },
+      ];
+
+      for (const az of cornerAzimuths) {
+        const cornerVec = sphericalOrbitToPosition(az, 16, DEFAULT_CAMERA_DISTANCE);
+        const cornerPos: [number, number, number] = [cornerVec.x, cornerVec.y, cornerVec.z];
+        if (classifyPortalView(cornerPos).visibleFaces.includes(faceId)) {
+          viewpoints.push({ label: `corner-${az}deg`, pos: cornerPos });
+        }
+      }
+
+      // Every cardinal portal must be audited from its zoomed threshold AND both flanking 45° corners
+      expect(viewpoints.length, `${faceId} viewpoint count`).toBe(3);
+
+      for (const vp of viewpoints) {
+        let sampled = 0;
+        let exhaustedNearSurface = 0;
+
+        for (let iu = -10; iu <= 10; iu++) {
+          for (let iv = -10; iv <= 10; iv++) {
+            const u = (iu / 10) * (ARCH_HALF_WIDTH - 0.02);
+            const v =
+              ARCH_SILL_Y +
+              0.02 +
+              ((iv + 10) / 20) * (ARCH_SPRING_Y + ARCH_HALF_WIDTH - ARCH_SILL_Y - 0.04);
+            if (!isPointInsideArchAperture(u, v, -0.015)) continue;
+
+            sampled++;
+            const frag = apertureUvToCubeLocal(faceId, u, v);
+            const ray = transformCameraRayToPortalLocal(faceId, frag, vp.pos);
+            const res = raymarchPortalWorldCpu(
+              faceId,
+              ray.ro,
+              ray.rd,
+              0,
+              budget.steps,
+              budget.maxDist
+            );
+
+            if (!res.hit && res.distance < budget.maxDist - 0.5 && res.minSdf < 0.08) {
+              exhaustedNearSurface++;
+            }
+          }
+        }
+
+        expect(sampled, `${faceId} [${vp.label}] sampled count`).toBeGreaterThan(250);
+        expect(
+          exhaustedNearSurface,
+          `${faceId} [${vp.label}] step-exhaustion near surface`
+        ).toBe(0);
+      }
+    }
+
+    // Verify East zoomed elevation upgrade (14°) and helical handrail Lipschitz normalization (|grad d| <= 1.05)
+    expect(PORTAL_FACES.east.zoomElevationDeg).toBe(14);
+    const eps = 0.002;
+    for (let k = 0; k < 8; k++) {
+      const th = (k / 8) * Math.PI * 2;
+      const rTest = 1.16 + 0.06;
+      const px = Math.cos(th) * rTest;
+      const pz = 2.4 + Math.sin(th) * rTest;
+      const py = -1.72 - ((th + Math.PI * 0.5) / (Math.PI * 2)) * 4.8 + 0.78 + 0.04;
+      const gx = (evalEastStairwellSdfCpu(px + eps, py, pz) - evalEastStairwellSdfCpu(px - eps, py, pz)) / (2 * eps);
+      const gy = (evalEastStairwellSdfCpu(px, py + eps, pz) - evalEastStairwellSdfCpu(px, py - eps, pz)) / (2 * eps);
+      const gz = (evalEastStairwellSdfCpu(px, py, pz + eps) - evalEastStairwellSdfCpu(px, py, pz - eps)) / (2 * eps);
+      expect(Math.hypot(gx, gy, gz), `East rail grad at step ${k}`).toBeLessThanOrEqual(1.06);
+    }
+  });
+
+  it('frames the West sandstone arch & sculpted ribs across elevated/corner views and carves the South vaulted sanctuary apse', () => {
+    // 1. West threshold remains strictly open air (d > 0.05) across the full arched opening at z = 0
+    for (let iu = -6; iu <= 6; iu++) {
+      for (let iv = -6; iv <= 6; iv++) {
+        const u = (iu / 6) * (ARCH_HALF_WIDTH - 0.015);
+        const v =
+          ARCH_SILL_Y +
+          0.015 +
+          ((iv + 6) / 12) * (ARCH_SPRING_Y + ARCH_HALF_WIDTH - ARCH_SILL_Y - 0.03);
+        if (!isPointInsideArchAperture(u, v, -0.01)) continue;
+        const d0 = evalWestCanyonSdfCpu(u * PORTAL_WORLD_SCALE, v * PORTAL_WORLD_SCALE, 0);
+        expect(d0, `West threshold open air at u=${u.toFixed(2)},v=${v.toFixed(2)}`).toBeGreaterThan(0.05);
+      }
+    }
+
+    // 2. West natural rock arch is cleanly hit from zoomed (4°), elevated cardinal (17°),
+    //    and dual-world oblique corner sightlines (245° SW & 295° NW at 16°), while 45° corners
+    //    (225° SW & 315° NW at 17°) cleanly frame the sculpted foreground/midground sandstone ribs (z ~ 2.2..4.0)
+    const countWestHitsInBand = (
+      az: number,
+      el: number,
+      dist: number,
+      zMin: number,
+      zMax: number,
+      yMin: number
+    ) => {
+      const camVec = sphericalOrbitToPosition(az, el, dist);
+      const camPos: [number, number, number] = [camVec.x, camVec.y, camVec.z];
+      let count = 0;
+      for (let iu = -10; iu <= 10; iu++) {
+        for (let iv = -10; iv <= 10; iv++) {
+          const u = (iu / 10) * (ARCH_HALF_WIDTH - 0.02);
+          const v =
+            ARCH_SILL_Y +
+            0.02 +
+            ((iv + 10) / 20) * (ARCH_SPRING_Y + ARCH_HALF_WIDTH - ARCH_SILL_Y - 0.04);
+          if (!isPointInsideArchAperture(u, v, -0.015)) continue;
+          const frag = apertureUvToCubeLocal('west', u, v);
+          const ray = transformCameraRayToPortalLocal('west', frag, camPos);
+          const res = raymarchPortalWorldCpu('west', ray.ro, ray.rd, 0, 96, 28);
+          if (res.hit && res.hitPos[2] >= zMin && res.hitPos[2] <= zMax && res.hitPos[1] >= yMin) {
+            count++;
+          }
+        }
+      }
+      return count;
+    };
+
+    expect(
+      countWestHitsInBand(270, 4, ZOOM_CAMERA_DISTANCE, 5.0, 6.7, 0.35),
+      'West zoomed rock arch hits'
+    ).toBeGreaterThanOrEqual(30);
+    expect(
+      countWestHitsInBand(270, 17, DEFAULT_CAMERA_DISTANCE, 5.0, 6.7, 0.0),
+      'West elevated 17° arch soffit hits'
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      countWestHitsInBand(245, 16, DEFAULT_CAMERA_DISTANCE, 5.0, 6.7, -0.2),
+      'West oblique SW dual-corner arch hits'
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      countWestHitsInBand(225, 17, DEFAULT_CAMERA_DISTANCE, 2.2, 4.0, -0.8),
+      'West 225° SW 45° corner midground sandstone rib hits'
+    ).toBeGreaterThanOrEqual(15);
+    expect(
+      countWestHitsInBand(315, 17, DEFAULT_CAMERA_DISTANCE, 2.2, 4.0, -0.8),
+      'West 315° NW 45° corner midground sandstone rib hits'
+    ).toBeGreaterThanOrEqual(15);
+
+    // 3. South vaulted Romanesque sanctuary apse recess (r = 1.45), stepped altar plinth & recessed high oculus
+    //    Interior of curved apse recess behind z = 23.0 is open air (unlike old flat dBackWall = 23 - pz)
+    expect(evalSouthCisternSdfCpu(0, 0.25, 23.75)).toBeGreaterThan(0.5);
+    expect(evalSouthCisternSdfCpu(0, 0.25, 24.55)).toBeLessThan(0);
+
+    // Stepped altar plinth rises cleanly inside the apse with open air above the altar mensa
+    expect(evalSouthCisternSdfCpu(0, -1.60, 23.42)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0, -0.62, 23.62)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0, -0.35, 23.62)).toBeGreaterThan(0.1);
+
+    // Recessed high sanctuary oculus carves into the apse conch and terminates on its backplate
+    expect(evalSouthCisternSdfCpu(0, 1.22, 24.42)).toBeGreaterThan(0.05);
+    expect(evalSouthCisternSdfCpu(0, 1.22, 24.72)).toBeLessThan(0);
+
+    // Nave rays passing clear of the 3 staggered lanterns reach deep into the carved sanctuary apse (z > 23.1 m)
+    const southApseRay = raymarchPortalWorldCpu('south', [0.62, 0.25, 0], [0.0, 0.0, 1.0], 0, 80, 27);
+    expect(southApseRay.hit).toBe(true);
+    expect(southApseRay.hitPos[2]).toBeGreaterThan(23.1);
+    expect(southApseRay.hitPos[2]).toBeLessThan(24.6);
+
+    // Center nave ray below the lanterns strikes the stepped sanctuary altar plinth inside the apse
+    const southAltarRay = raymarchPortalWorldCpu('south', [0.0, -0.78, 0], [0.0, 0.0, 1.0], 0, 80, 27);
+    expect(southAltarRay.hit).toBe(true);
+    expect(southAltarRay.hitPos[2]).toBeGreaterThan(23.0);
+    expect(southAltarRay.hitPos[2]).toBeLessThan(23.5);
   });
 });
