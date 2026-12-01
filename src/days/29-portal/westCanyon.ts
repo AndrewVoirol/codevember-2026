@@ -14,6 +14,7 @@ import {
   mix,
   normalize,
   sin,
+  smoothstep,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -21,6 +22,7 @@ import {
   SANCTUARY_CLIFF_RIM_Y,
   WEST_GORGE_WATER_Y,
   bellTsl,
+  evalCanyonCurveXTsl,
   type WestPortalSharedHelpers,
 } from './westCanyonConfig';
 import {
@@ -201,18 +203,14 @@ export function createWestPortalMaterial(
     });
 
     // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
-    // (`y >= 1.46 m` flanking the central Petra sandstone brow): only land exhausted rays inside the true
-    // rear-cliff silhouette (`y < 1.38 + 0.96 * bell(|x|/0.92)` for |x| <= 3.18, or `< 3.43` on outer bastions).
+    // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
     If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
       const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
       const pRearEst = ro.add(rd.mul(tRearEst));
       const absRearX = abs(pRearEst.x);
-      const rearRimSafeY = absRearX
-        .greaterThan(3.18)
-        .select(
-          float(SANCTUARY_CLIFF_RIM_Y - 0.12),
-          float(1.38).add(bellTsl(absRearX.div(0.92)).mul(0.96))
-        );
+      const rearRimSafeY = float(1.4)
+        .add(bellTsl(absRearX.div(0.92)).mul(0.98))
+        .add(smoothstep(float(2.65), float(4.45), absRearX).mul(SANCTUARY_CLIFF_RIM_Y - 1.46));
       If(
         pRearEst.y
           .lessThan(rearRimSafeY)
@@ -222,6 +220,20 @@ export function createWestPortalMaterial(
           hit.assign(1.0);
         }
       );
+    });
+
+    // Zero bright sky tears below the horizon: any remaining exhausted downward ray (`rd.y < -0.02`)
+    // resolves cleanly to the `-6.4 m` gorge river if inside open chasm walls, or onto the stalled cliff surface.
+    If(hit.lessThan(0.5).and(rd.y.lessThan(-0.02)), () => {
+      const pRiver = ro.add(rd.mul(tRiver));
+      const riverHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
+        ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(riverY, pRiver.z))
+        : float(1.55).add(smoothstep(float(6.4), float(11.0), pRiver.z).mul(2.5));
+      const inRiverChasm = hitsRiverPlane
+        .and(tRiver.greaterThan(t.mul(0.5)))
+        .and(abs(pRiver.x.sub(evalCanyonCurveXTsl(pRiver.z))).lessThan(riverHalfW));
+      t.assign(inRiverChasm.select(tRiver, min(t, maxDist)));
+      hit.assign(1.0);
     });
 
     const skyCol = vec3(evalWestDesertSky(rd, sunDir));
