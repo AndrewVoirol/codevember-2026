@@ -652,5 +652,45 @@ describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => 
     expect(southAltarRay.hit).toBe(true);
     expect(southAltarRay.hitPos[2]).toBeGreaterThan(23.0);
     expect(southAltarRay.hitPos[2]).toBeLessThan(23.5);
+
+    // 4. South upgraded architectural craft invariants:
+    //    - Flanking threshold mooring bollards solid at (±1.24, -1.50, 0.56) while keeping center quay clear
+    expect(evalSouthCisternSdfCpu(1.24, -1.5, 0.56)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(-1.24, -1.5, 0.56)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0.0, -1.45, 0.56)).toBeGreaterThan(0.25);
+
+    //    - Flush ceiling boss rosette below longitudinal crown spine at (0, 2.86, 3.42)
+    expect(evalSouthCisternSdfCpu(0.0, 2.86, 3.42)).toBeLessThan(0);
+
+    //    - Pierced rose oculus bronze hub ring solid at r = 0.145 while keeping center eye strictly open
+    expect(evalSouthCisternSdfCpu(0.145, 1.22, 24.36)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0.0, 1.22, 24.36)).toBeGreaterThan(0.08);
+
+    //    - Twin forged-iron altar braziers solid at (±0.43, -0.365, 23.58) while keeping mensa center open
+    expect(evalSouthCisternSdfCpu(0.43, -0.365, 23.58)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(-0.43, -0.365, 23.58)).toBeLessThan(0);
+
+    //    - Byzantine longitudinal, transverse & cross-nave forged-iron cistern tie-rods + turnbuckles
+    expect(evalSouthCisternSdfCpu(1.88, 0.88, 3.45)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(-1.88, 0.88, 3.45)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(2.25, 0.88, 1.85)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0.0, 0.96, 1.85)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0.85, 0.96, 1.85)).toBeLessThan(0);
+    expect(evalSouthCisternSdfCpu(0.0, 0.96, 8.25)).toBeLessThan(0);
+
+    //    - Lipschitz safety check (|grad d| <= 1.08) around foreground blackened-iron lantern, ogee cupola & bollard
+    const epsS = 0.002;
+    const southGradPoints: ReadonlyArray<[number, number, number]> = [
+      [0.24, 0.19, 3.42],
+      [0.18, 0.56, 3.42],
+      [0.09, -0.27, 3.42],
+      [1.12, -1.32, 0.56],
+    ];
+    for (const [px, py, pz] of southGradPoints) {
+      const gx = (evalSouthCisternSdfCpu(px + epsS, py, pz) - evalSouthCisternSdfCpu(px - epsS, py, pz)) / (2 * epsS);
+      const gy = (evalSouthCisternSdfCpu(px, py + epsS, pz) - evalSouthCisternSdfCpu(px, py - epsS, pz)) / (2 * epsS);
+      const gz = (evalSouthCisternSdfCpu(px, py, pz + epsS) - evalSouthCisternSdfCpu(px, py, pz - epsS)) / (2 * epsS);
+      expect(Math.hypot(gx, gy, gz), `South SDF grad at (${px},${py},${pz})`).toBeLessThanOrEqual(1.08);
+    }
   });
 });
