@@ -4,6 +4,7 @@ import {
   Fn,
   If,
   Loop,
+  abs,
   clamp,
   cos,
   exp,
@@ -19,6 +20,7 @@ import {
 import {
   SANCTUARY_CLIFF_RIM_Y,
   WEST_GORGE_WATER_Y,
+  bellTsl,
   type WestPortalSharedHelpers,
 } from './westCanyonConfig';
 import {
@@ -113,7 +115,7 @@ export {
  * Rimstone Terrace, Filamentary Backlit Waterfall Curtain, Watertight Catenary Timber-Iron-Bronze
  * Suspension Bridge, Sculpted Natural Rock Arch, and Towering Nabataean Petra Cliff Sanctuary.
  *
- * Uses a lean 2-stage sphere tracer (16 conservative envelope steps + 68 scalar detail steps)
+ * Uses a lean 2-stage sphere tracer (16 conservative envelope steps + 64 scalar detail steps)
  * paired with an analytical `-6.4 m` gorge-river plane guard and one-time 6-material + emissive
  * classification at `pHit`.
  */
@@ -168,10 +170,10 @@ export function createWestPortalMaterial(
       t.addAssign(dEnv.mul(0.95));
     });
 
-    // Stage 2: Lean scalar exact detail sphere tracing with post-silhouette escape acceleration (72 steps)
+    // Stage 2: Lean scalar exact detail sphere tracing with post-silhouette escape acceleration (64 steps)
     const prevD = float(1e4).toVar();
     If(t.lessThanEqual(maxDist), () => {
-      Loop(72, () => {
+      Loop(64, () => {
         const p = ro.add(rd.mul(t));
         const d = float(WEST_CANYON_SDF.westCanyonSdf(p, swayAmp));
         const hitEps = max(float(0.0015), t.mul(0.00125));
@@ -198,15 +200,23 @@ export function createWestPortalMaterial(
       hit.assign(1.0);
     });
 
-    // Zero 1-px sky halos on ultra-grazing cable/arch silhouettes: safely land exhausted rays on the rear cliff
-    // strictly inside valid canyon elevations (`WEST_GORGE_WATER_Y + 0.05 < y < SANCTUARY_CLIFF_RIM_Y - 0.15`)
+    // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
+    // (`y >= 1.46 m` flanking the central Petra sandstone brow): only land exhausted rays inside the true
+    // rear-cliff silhouette (`y < 1.38 + 0.96 * bell(|x|/0.92)` for |x| <= 3.18, or `< 3.43` on outer bastions).
     If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
       const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
-      const pyRearEst = ro.y.add(rd.y.mul(tRearEst));
+      const pRearEst = ro.add(rd.mul(tRearEst));
+      const absRearX = abs(pRearEst.x);
+      const rearRimSafeY = absRearX
+        .greaterThan(3.18)
+        .select(
+          float(SANCTUARY_CLIFF_RIM_Y - 0.12),
+          float(1.38).add(bellTsl(absRearX.div(0.92)).mul(0.96))
+        );
       If(
-        pyRearEst
-          .lessThan(SANCTUARY_CLIFF_RIM_Y - 0.15)
-          .and(pyRearEst.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
+        pRearEst.y
+          .lessThan(rearRimSafeY)
+          .and(pRearEst.y.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
         () => {
           t.assign(tRearEst);
           hit.assign(1.0);
@@ -221,7 +231,9 @@ export function createWestPortalMaterial(
     If(hit.greaterThan(0.5), () => {
       const pHit = ro.add(rd.mul(t));
       const parts = vec4(WEST_CANYON_SDF.westCanyonParts(pHit, swayAmp));
-      const accents = vec4(WEST_CANYON_SDF.westCanyonAccents(pHit, swayAmp));
+      // Keep `accents` as a lazy node expression so `evalWestSolidAndWater` emits `westCanyonAccents(...)`
+      // strictly inside its spatial `If(needsAccents)` solid guard (0 cost on water & bare canyon rock).
+      const accents = WEST_CANYON_SDF.westCanyonAccents(pHit, swayAmp);
       const normEps = max(float(0.0014), t.mul(0.00055));
       const nGeom = vec3(WEST_CANYON_SDF.westCanyonNormal(pHit, swayAmp, parts.x, normEps));
 
