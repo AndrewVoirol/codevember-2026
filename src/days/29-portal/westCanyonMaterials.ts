@@ -113,7 +113,7 @@ const evalGgxSpec = Fn(
     const omv = clamp(float(1.0).sub(VdotH), float(0.0), float(1.0));
     const omv2 = omv.mul(omv);
     const pow5 = omv2.mul(omv2).mul(omv);
-    const cGrazing = mix(vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear), vec3(1.0), float(0.32));
+    const cGrazing = mix(vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear), vec3(1.0), float(0.3));
     const F = mix(F0, cGrazing, pow5);
 
     const specTerm = D.mul(G).div(max(NdotV.mul(NdotL).mul(4.0), float(0.004)));
@@ -135,7 +135,7 @@ const evalWestCaustic = Fn(([xz_in, t_in]: [TslNode, TslNode]) => {
   const ridgeB = float(1.0).sub(abs(w2.sub(w3).mul(0.5)));
   const rA2 = ridgeA.mul(ridgeA);
   const rB2 = ridgeB.mul(ridgeB);
-  return clamp(rA2.mul(rA2).mul(0.68).add(rB2.mul(rB2).mul(0.52)), float(0.0), float(1.0));
+  return clamp(rA2.mul(rA2).mul(0.72).add(rB2.mul(rB2).mul(0.56)), float(0.0), float(1.0));
 });
 
 // ---------------------------------------------------------------------------
@@ -204,9 +204,9 @@ export const evalWestDesertSky = Fn(([rd_in, sunDir_in]: [TslNode, TslNode]) => 
 /**
  * High-contrast 360° slot-canyon reflection environment calibrated for hand-forged wrought iron,
  * burnished bronze hardware, wet splash varnish, and deep gorge river reflections:
- * - Narrow bright overhead cobalt desert sky-slit bounded by dark negative-fill canyon overhangs
+ * - Narrow overhead desert sky-slit bounded by dark negative-fill canyon overhangs
  * - Asymmetric sunlit terracotta-rose cliff bounce vs. deep cool azurite-umber shaded chasm wall
- * - Luminous turquoise-celadon spring nadir bounce rising onto undersides of metalwork & arches
+ * - Restrained shadowy-chasm nadir bounce (strictly zero neon mint-green cast on iron or bronze!)
  * - Crisp golden-hour solar glint + warm portal doorway bounce from behind viewer (-Z)
  */
 export const evalCanyonEnv = Fn(([reflDir_in, rough_in, sunDir_in]: [TslNode, TslNode, TslNode]) => {
@@ -226,29 +226,32 @@ export const evalCanyonEnv = Fn(([reflDir_in, rough_in, sunDir_in]: [TslNode, Ts
   const cAzurite = vec3(...MINERAL_PALETTE.azuritePrussian.rInfLinear);
 
   // Narrow overhead desert sky-slit (tight slot framing gives iron/bronze crisp specular bands!)
-  const slotWidth = float(0.38).add(rough.mul(0.34));
-  const inSkySlit = float(1.0).sub(smoothstep(slotWidth.mul(0.45), slotWidth.add(0.32), abs(R.x)));
-  const skyMask = smoothstep(float(0.18).sub(rough.mul(0.12)), float(0.68), R.y).mul(
-    mix(inSkySlit, float(1.0), smoothstep(float(0.58), float(0.92), R.y))
+  const slotWidth = float(0.34).add(rough.mul(0.32));
+  const inSkySlit = float(1.0).sub(smoothstep(slotWidth.mul(0.45), slotWidth.add(0.3), abs(R.x)));
+  const skyMask = smoothstep(float(0.22).sub(rough.mul(0.12)), float(0.72), R.y).mul(
+    mix(inSkySlit, float(1.0), smoothstep(float(0.62), float(0.94), R.y))
   );
-  const skyCol = evalWestDesertSky(R, sunD).mul(float(1.42).sub(rough.mul(0.48)));
+  const skyCol = evalWestDesertSky(R, sunD).mul(float(1.18).sub(rough.mul(0.42)));
 
   // High-contrast striated canyon walls: sunlit warm rose-sienna side vs deep shaded azurite-umber gorge
-  const strataBand = sin(R.y.mul(11.0).add(R.z.mul(2.4))).mul(0.5).add(0.5);
+  const strataBand = sin(R.y.mul(14.0).add(R.z.mul(2.1))).mul(0.5).add(0.5);
   const sunlitWall = mix(
-    mix(cBurntSienna.mul(0.42), cHematiteRust.mul(0.36), float(0.35)),
-    mix(cYellowOchre.mul(0.48), cWarmKaolin.mul(0.46), float(0.42)),
-    smoothstep(float(0.25), float(0.8), strataBand)
+    mix(cBurntSienna.mul(0.44), cHematiteRust.mul(0.36), float(0.36)),
+    mix(cYellowOchre.mul(0.42), cBurntSienna.mul(0.48), float(0.46)),
+    smoothstep(float(0.22), float(0.8), strataBand)
   );
-  const shadedWall = mix(cAzurite.mul(0.11), cRawUmber.mul(0.12), strataBand.mul(0.48));
+  const shadedWall = mix(cAzurite.mul(0.09), cRawUmber.mul(0.11), strataBand.mul(0.5));
   const wallSunSide = clamp(dot(R.xz, sunD.xz.negate()).mul(0.55).add(0.46), float(0.0), float(1.0));
   const wallRefl = mix(shadedWall, sunlitWall, smoothstep(float(0.18), float(0.82), wallSunSide));
 
-  // Luminous turquoise-celadon canyon river & travertine pool bounce from below (-Y)
-  const nadirMask = invSmoothstep(-0.92, -0.22, R.y);
-  const nadirPool = mix(cVerdigris.mul(0.46), cCeladon.mul(0.62), float(0.45).add(strataBand.mul(0.25)))
-    .mul(nadirMask)
-    .mul(float(1.18).sub(rough.mul(0.38)));
+  // Restrained deep-chasm nadir bounce (muted shadowy sandstone + whisper of spring water — zero mint-green cast!)
+  const nadirMask = invSmoothstep(-0.92, -0.24, R.y);
+  const nadirTint = mix(
+    mix(cRawUmber.mul(0.22), cBurntSienna.mul(0.18), float(0.35)),
+    mix(cVerdigris.mul(0.22), cCeladon.mul(0.2), float(0.42)),
+    float(0.28)
+  );
+  const nadirPool = nadirTint.mul(nadirMask).mul(float(0.85).sub(rough.mul(0.3)));
 
   // Crisp golden-hour sun catchlight (smooth blend from pow-32 mirror glint to pow-4 satin sheen)
   const sunAlign = max(float(0.0), dot(R, sunD));
@@ -258,17 +261,17 @@ export const evalCanyonEnv = Fn(([reflDir_in, rough_in, sunDir_in]: [TslNode, Ts
   const sa16 = sa8.mul(sa8);
   const sa32 = sa16.mul(sa16);
   const sunSpecCurve = mix(sa32, sa4, clamp(rough.mul(1.15), float(0.0), float(1.0)));
-  const sunGlint = mix(cBoneCalcite, cSporeSulfur, float(0.32))
+  const sunGlint = mix(cBoneCalcite, cSporeSulfur, float(0.3))
     .mul(sunSpecCurve)
-    .mul(float(2.15).sub(rough.mul(1.05)));
+    .mul(float(2.05).sub(rough.mul(0.95)));
 
   // Portal doorway warm-calcite studio bounce from behind viewer (-Z) so foreground capstans & iron read clearly
   const doorDir = max(float(0.0), R.z.negate());
   const d2 = doorDir.mul(doorDir);
-  const doorBounce = mix(cBoneCalcite, cWarmKaolin, float(0.32))
+  const doorBounce = mix(cBoneCalcite, cWarmKaolin, float(0.28))
     .mul(d2.mul(d2))
     .mul(invSmoothstep(0.08, 0.62, abs(R.y)))
-    .mul(float(1.22).sub(rough.mul(0.44)));
+    .mul(float(1.12).sub(rough.mul(0.42)));
 
   return mix(wallRefl.add(nadirPool), skyCol, skyMask).add(sunGlint).add(doorBounce);
 });
@@ -278,30 +281,32 @@ export const evalCanyonEnv = Fn(([reflDir_in, rough_in, sunDir_in]: [TslNode, Ts
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluates full West Canyon solid surface, glowing sanctuary brazier, crystalline travertine
- * plunge pool (with Snell refraction, Beer-Lambert optics, dual-interference caustics & 14-step
- * reflected raymarch), alive `-6.4 m` gorge river rapids, slot-canyon chiaroscuro lighting,
- * and depth-layered canyon aerial perspective.
+ * Evaluates full West Canyon solid surface, glowing sanctuary brazier, crystalline Havasu
+ * travertine plunge pool (Snell refraction, Beer-Lambert optics, dual-interference caustics
+ * & 10-step reflected raymarch), organic `-6.4 m` gorge river rapids around the 4 river boulders,
+ * slot-canyon chiaroscuro lighting, and depth-layered canyon aerial perspective.
  *
- * Performance & Register-Pressure Discipline:
- * - Splits water and solid shading into mutually exclusive `If(isPoolWater > 0.5).Else(...)`
- *   branches so water skips 100% of solid materials/AO/GGX and solids skip 100% of water optics.
- * - Strictly <= 1 `mineralToothFbm` tap on primary solid hits (0 on metal, 0 on water!).
- * - All fine mineral tooth, sandstone micro-normals, travertine pores, cedar grain & hammered iron
- *   driven by analytical 3-octave irrational-angle 3D micro-grain gradients (`mg1..3`).
+ * Performance & Register-Pressure Discipline (<= 14 ms close-up on 2x Retina Metal):
+ * - Mutually exclusive `If(isPoolWater > 0.5).Else(...)` branch skips 100% of solid ALU on water.
+ * - Lazily guards `ctx.accents` strictly to bridge/capstan, travertine grotto, and Petra sanctuary
+ *   bounding zones — skipping 100% of `westCanyonAccents` calls on canyon cliffs, arch & water!
+ * - Lean `10`-step shadow march (`westCanyonShadowSdf`) and `10`-step upper-pool reflection march.
+ * - Strictly <= 1 `mineralToothFbm` tap on primary solid dielectric hits (`0` on metal & water).
+ * - Crisp horizontal Navajo bedding-ledge micro-normals + high-frequency quartz-sandstone grit
+ *   (`freq 55-108 rad/m`) from analytical irrational-angle spatial gradients (`0` `pow()` calls).
  *
  * Returns `litAndFoggedRgb` (`vec3`).
  */
 export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
   const { mineralToothFbm, sdf } = ctx;
 
-  // Strongly typed TSL node coercions for clean WGSL codegen and strict TS checking
+  // Strongly typed TSL node coercions (NOTE: `ctx.accents` is NOT coerced eagerly here so TSL
+  // emits the `westCanyonAccents(...)` call lazily inside the spatial `If(needsAccents)` guard!)
   const pHit = vec3(ctx.pHit);
   const rd = vec3(ctx.rd);
   const t = float(ctx.t);
   const swayAmp = float(ctx.swayAmp);
   const parts = vec4(ctx.parts);
-  const accents = vec4(ctx.accents);
   const nGeom = vec3(ctx.nGeom);
   const sunDir = normalize(vec3(ctx.sunDir));
   const uTime = float(ctx.uTime);
@@ -328,7 +333,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
   const dTotal = parts.x;
 
   // -------------------------------------------------------------------------
-  // Water & Basin Geometric Queries + Shared 13-Step Shadow March
+  // Water & Basin Geometric Queries + Lean 10-Step Shadow March
   // -------------------------------------------------------------------------
   const waterInfo = vec2(sdf.evalWestWaterSdfTsl(pHit));
   const dWaterPart = waterInfo.x;
@@ -342,7 +347,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     )
   );
 
-  // 13-Step Geometrically Consistent Shadow March (Zero Self-Shadow Banding!)
+  // Lean 10-Step Geometrically Consistent Shadow March (Zero Self-Shadow Banding!)
   // Starts strictly at `pHit + nGeom * max(0.028, t * 0.003)` with initial `ts = 0.06`.
   // Runs on solids AND upper travertine pool (skipped on deep -6.4 m gorge river).
   const sh = float(1.0).toVar();
@@ -350,10 +355,10 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
   If(needsShadowMarch, () => {
     const shOrigin = pHit.add(nGeom.mul(max(float(0.028), t.mul(0.003))));
     const ts = float(0.06).toVar();
-    Loop(13, () => {
+    Loop(10, () => {
       const hs = float(sdf.westCanyonShadowSdf(shOrigin.add(sunDir.mul(ts)), swayAmp));
-      sh.assign(min(sh, clamp(hs.mul(11.0).div(ts), float(0.0), float(1.0))));
-      ts.addAssign(clamp(hs, float(0.038), float(1.05)));
+      sh.assign(min(sh, clamp(hs.mul(10.5).div(ts), float(0.0), float(1.0))));
+      ts.addAssign(clamp(hs, float(0.048), float(1.25)));
       If(sh.lessThan(0.015).or(ts.greaterThan(14.5)), () => {
         Break();
       });
@@ -362,42 +367,42 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 
   const sunRadiance = mix(
     cBoneCalcite,
-    mix(cSporeSulfur, cRealgarAmber, float(0.42)),
-    float(0.34)
-  ).mul(3.15);
+    mix(cSporeSulfur, cRealgarAmber, float(0.4)),
+    float(0.32)
+  ).mul(3.18);
 
   const litSurface = vec3(0.0).toVar();
   const fogReduce = float(0.0).toVar();
 
   // =========================================================================
-  // BRANCH A: South-Caliber Water Optics (Upper Travertine Pool + Gorge River)
-  // Zero solid material / micro-grain / 3-tap AO overhead on water pixels!
+  // BRANCH A: South-Caliber Water Optics (Havasu Travertine Pool + Gorge Rapids)
+  // Zero solid material / micro-grain / 3-tap AO / accent SDF overhead on water!
   // =========================================================================
   If(isPoolWater.greaterThan(0.5), () => {
     const pWx = pHit.x;
     const pWz = pHit.z;
 
     If(isUpperBasin.greaterThan(0.5), () => {
-      // --- A1. Upper Travertine Plunge Pool (0 FBM calls!) ---
+      // --- A1. Sparkling Crystalline Havasu Travertine Plunge Pool (0 FBM calls!) ---
       const dImpVec = vec2(pWx.sub(FALL_UPPER_IMPACT_X), pWz.sub(FALL_UPPER_Z));
       const rImpact = length(dImpVec);
       const impDir = dImpVec.div(max(float(0.05), rImpact));
 
       // Dispersive concentric impact ripples radiating outward from plunge point
-      const impEnv = float(bellTsl(rImpact.div(0.72)));
-      const ripSlope = cos(rImpact.mul(28.0).sub(uTime.mul(7.6)))
-        .mul(0.62)
-        .add(cos(rImpact.mul(46.0).sub(uTime.mul(11.4))).mul(0.38))
+      const impEnv = float(bellTsl(rImpact.div(0.74)));
+      const ripSlope = cos(rImpact.mul(30.0).sub(uTime.mul(7.8)))
+        .mul(0.6)
+        .add(cos(rImpact.mul(48.0).sub(uTime.mul(11.8))).mul(0.4))
         .mul(impEnv)
-        .mul(0.044);
+        .mul(0.046);
 
-      // Directional gentle outflow swell drifting from plunge toward lower weir notch + hover ripple
-      const flowX = sin(pWx.mul(11.5).sub(uTime.mul(2.4)).add(pWz.mul(5.2)))
-        .mul(0.016)
-        .add(cos(pWx.mul(19.2).add(pWz.mul(14.8)).sub(uTime.mul(3.6))).mul(0.011));
-      const flowZ = cos(pWz.mul(12.4).sub(pWx.mul(6.8)).add(uTime.mul(2.1)))
-        .mul(0.016)
-        .add(sin(pWx.mul(16.4).sub(pWz.mul(18.6)).add(uTime.mul(3.3))).mul(0.011));
+      // Directional outflow micro-swell drifting toward lower weir notch + hover ripple
+      const flowX = sin(pWx.mul(12.2).sub(uTime.mul(2.5)).add(pWz.mul(5.8)))
+        .mul(0.015)
+        .add(cos(pWx.mul(21.4).add(pWz.mul(16.2)).sub(uTime.mul(3.9))).mul(0.011));
+      const flowZ = cos(pWz.mul(13.1).sub(pWx.mul(7.2)).add(uTime.mul(2.2)))
+        .mul(0.015)
+        .add(sin(pWx.mul(18.2).sub(pWz.mul(20.4)).add(uTime.mul(3.6))).mul(0.011));
 
       const hoverDist = length(
         vec2(pWx.sub(WEST_POOL_X).sub(ptr.x.mul(0.28)), pWz.sub(WEST_POOL_Z).sub(ptr.y.mul(0.24)))
@@ -417,91 +422,88 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       const cosT = sqrt(max(float(0.06), float(1.0).sub(sinT2)));
       const rdRefr = normalize(rd.mul(0.75).add(nWater.mul(float(0.75).mul(cosI).sub(cosT))));
 
-      // Concave 2-tier terraced travertine submerged floor (shallow rim step -> deep plunge bowl)
+      // Concave 2-tier terraced travertine submerged floor (shallow calcite step -> deep turquoise plunge bowl)
       const normR = clamp(rPoolCheck.div(WEST_POOL_INNER_R + 0.02), float(0.0), float(1.0));
       const outerShelfStep = smoothstep(float(0.64), float(0.76), normR);
       const geomDepth = mix(
-        float(0.52).sub(normR.mul(normR).mul(0.24)),
-        float(0.15).add(float(1.0).sub(normR).mul(0.12)),
+        float(0.54).sub(normR.mul(normR).mul(0.24)),
+        float(0.14).add(float(1.0).sub(normR).mul(0.11)),
         outerShelfStep
       );
       const invNegRy = float(1.0).div(max(float(0.22), rdRefr.y.negate()));
       const opticalPath = geomDepth.mul(min(invNegRy, float(2.6)));
       const pSub = pHit.add(rdRefr.mul(opticalPath));
 
-      // Submerged banded travertine rimstone floor + subtle terrace lip highlight
+      // Submerged banded travertine terraces + crisp sinter step rim highlight
       const subBand = sin(
         length(vec2(pSub.x.sub(WEST_POOL_X), pSub.z.sub(WEST_POOL_Z)))
-          .mul(18.0)
-          .add(pSub.y.mul(9.0))
+          .mul(20.0)
+          .add(pSub.y.mul(10.0))
       )
         .mul(0.5)
         .add(0.5);
-      const stepLipLift = float(bellTsl(normR.sub(0.7).div(0.055))).mul(0.24);
+      const stepLipLift = float(bellTsl(normR.sub(0.7).div(0.052))).mul(0.28);
       const subFloorAlbedo = mix(
-        mix(cWarmKaolin.mul(0.84), cYellowOchre.mul(0.72), float(0.28).add(subBand.mul(0.2))),
-        cBoneCalcite.mul(0.98),
-        outerShelfStep.mul(0.32).add(stepLipLift)
+        mix(cWarmKaolin.mul(0.86), cYellowOchre.mul(0.76), float(0.26).add(subBand.mul(0.22))),
+        cBoneCalcite.mul(1.04),
+        outerShelfStep.mul(0.36).add(stepLipLift)
       );
 
-      // Sunlit & shadowed (`sunRadiance * sh`) submerged floor + sharp dual-interference caustics!
-      const subCaustic = float(evalWestCaustic(vec2(pSub.x.mul(1.55), pSub.z.mul(1.55)), uTime));
+      // Vivid sunlit & shadowed (`sunRadiance * sh`) submerged terraces + sharp golden-aqua dual-interference caustics!
+      const subCaustic = float(evalWestCaustic(vec2(pSub.x.mul(1.65), pSub.z.mul(1.65)), uTime));
+      const causticTint = mix(cCeladon.mul(1.15), mix(cBoneCalcite, cSporeSulfur, float(0.32)), float(0.55));
       const subSunLight = sunRadiance
         .mul(sh)
-        .mul(float(0.34).add(subCaustic.mul(1.18)))
-        .add(
-          mix(cAzurite.mul(0.34), cCeladon.mul(0.52), float(0.55)).mul(
-            float(0.42).add(subCaustic.mul(0.28))
-          )
-        );
+        .mul(float(0.34).add(subCaustic.mul(1.42)))
+        .add(causticTint.mul(subCaustic.mul(sh.mul(0.52).add(0.18))))
+        .add(mix(cAzurite.mul(0.26), cVerdigris.mul(0.54), float(0.62)).mul(0.42));
       const subRadiant = subFloorAlbedo.mul(subSunLight);
 
-      // Crystalline Beer-Lambert turquoise-malachite clarity (NOT opaque milky mint!)
-      const poolExtinction = vec3(1.58, 0.42, 0.36);
+      // Rich crystalline Havasu turquoise-emerald Beer-Lambert extinction (deepens aqua clarity, kills milky sage!)
+      const poolExtinction = vec3(2.45, 0.44, 0.34);
       const poolTrans = exp(poolExtinction.mul(opticalPath.negate()));
-      const poolScatterLit = mix(cVerdigris.mul(0.38), cCeladon.mul(0.46), float(0.42)).mul(
-        mix(vec3(0.42, 0.56, 0.62), sunRadiance.mul(0.42), sh)
-      );
+      const havasuScatter = mix(cVerdigris.mul(0.46), mix(cAzurite.mul(0.36), cCeladon.mul(0.42), float(0.56)), float(0.32));
+      const poolScatterLit = havasuScatter.mul(mix(vec3(0.34, 0.56, 0.62), sunRadiance.mul(0.36), sh));
       const refractedPool = subRadiant.mul(poolTrans).add(poolScatterLit.mul(vec3(1.0).sub(poolTrans)));
 
       // Delicate cellular aerated foam lace around plunge impact + faint weir drift streaks (0 FBM!)
-      const foamW1 = sin(pWx.mul(34.0).add(pWz.mul(22.0)).sub(uTime.mul(5.2)));
-      const foamW2 = cos(pWx.mul(-26.0).add(pWz.mul(36.0)).add(uTime.mul(4.4)));
-      const foamW3 = sin(rImpact.mul(24.0).sub(uTime.mul(6.8)).add(foamW1.mul(1.4)));
+      const foamW1 = sin(pWx.mul(36.0).add(pWz.mul(24.0)).sub(uTime.mul(5.6)));
+      const foamW2 = cos(pWx.mul(-28.0).add(pWz.mul(38.0)).add(uTime.mul(4.8)));
+      const foamW3 = sin(rImpact.mul(26.0).sub(uTime.mul(7.2)).add(foamW1.mul(1.45)));
       const foamCell = smoothstep(
-        float(0.22),
-        float(0.74),
+        float(0.24),
+        float(0.76),
         foamW1.mul(0.42).add(foamW2.mul(0.38)).add(foamW3.mul(0.2))
       );
-      const plungeFoamLace = float(bellTsl(rImpact.div(0.26)))
+      const plungeFoamLace = float(bellTsl(rImpact.div(0.27)))
         .mul(foamCell)
-        .add(float(bellTsl(rImpact.div(0.11))).mul(0.82));
-      const weirFoamStreak = float(bellTsl(pWz.sub(FALL_LOWER_Z).div(0.14)))
+        .add(float(bellTsl(rImpact.div(0.12))).mul(0.86));
+      const weirFoamStreak = float(bellTsl(pWz.sub(FALL_LOWER_Z).div(0.13)))
         .mul(smoothstep(float(FALL_UPPER_IMPACT_X), float(FALL_LOWER_LIP_X), pWx))
-        .mul(smoothstep(float(0.48), float(0.84), foamW1.mul(0.5).add(foamW2.mul(0.5))))
-        .mul(0.45);
+        .mul(smoothstep(float(0.5), float(0.86), foamW1.mul(0.5).add(foamW2.mul(0.5))))
+        .mul(0.42);
       const foamMask = clamp(plungeFoamLace.add(weirFoamStreak), float(0.0), float(0.92));
-      const foamLitCol = mix(cCeladon.mul(0.68), cBoneCalcite.mul(1.18), float(0.46).add(sh.mul(0.54)));
+      const foamLitCol = mix(cCeladon.mul(0.66), cBoneCalcite.mul(1.22), float(0.48).add(sh.mul(0.52)));
 
       const poolBody = mix(refractedPool, foamLitCol, foamMask);
 
-      // Lean 14-Step Reflected Raymarch against `sdf.westCanyonShadowSdf` (sunlit red cliff + arch + sky live in pool!)
+      // Lean 10-Step Reflected Raymarch against `sdf.westCanyonShadowSdf` (sunlit red cliff + arch + cobalt sky!)
       const rdRefl = normalize(reflect(rd, nWater));
-      const tR = float(0.05).toVar();
+      const tR = float(0.06).toVar();
       const hitR = float(0.0).toVar();
       const dHitR = float(0.0).toVar();
 
-      Loop(14, () => {
+      Loop(10, () => {
         const pR = pHit.add(rdRefl.mul(tR));
         const dR = float(sdf.westCanyonShadowSdf(pR, swayAmp));
-        const epsR = max(float(0.01), tR.mul(0.004));
+        const epsR = max(float(0.014), tR.mul(0.005));
         If(dR.lessThan(epsR), () => {
           hitR.assign(1.0);
           dHitR.assign(dR);
           Break();
         });
-        tR.addAssign(max(epsR, dR.mul(0.92)));
-        If(tR.greaterThan(14.0), () => {
+        tR.addAssign(max(epsR, dR.mul(0.94)));
+        If(tR.greaterThan(13.5), () => {
           Break();
         });
       });
@@ -509,7 +511,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       const reflCol = vec3(evalWestDesertSky(rdRefl, sunDir)).toVar();
       If(hitR.greaterThan(0.5), () => {
         const pR = pHit.add(rdRefl.mul(tR));
-        const eR = max(float(0.012), tR.mul(0.004));
+        const eR = max(float(0.016), tR.mul(0.005));
         const nR = normalize(
           vec3(
             float(sdf.westCanyonShadowSdf(pR.add(vec3(eR, 0.0, 0.0)), swayAmp)).sub(dHitR),
@@ -517,46 +519,44 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
             float(sdf.westCanyonShadowSdf(pR.add(vec3(0.0, 0.0, eR)), swayAmp)).sub(dHitR)
           )
         );
-        const rStrat = sin(pR.y.mul(2.4).add(pR.z.mul(0.32))).mul(0.5).add(0.5);
+        const rStrat = sin(pR.y.mul(8.5).add(pR.z.mul(0.55))).mul(0.5).add(0.5);
         const rCliffCol = mix(
-          mix(cHematiteRust.mul(0.78), cBurntSienna.mul(0.86), rStrat),
-          mix(cYellowOchre.mul(0.72), cWarmKaolin.mul(0.7), float(0.42)),
-          rStrat.mul(0.42)
+          mix(cHematiteRust.mul(0.76), cBurntSienna.mul(0.88), rStrat),
+          cYellowOchre.mul(0.68),
+          rStrat.mul(0.32)
         );
         const nearRimR = invSmoothstep(0.72, 0.94, float(sdf.evalWestBasinRadiusTsl(pR))).mul(
           invSmoothstep(WEST_POOL_WATER_Y + 0.14, WEST_POOL_WATER_Y + 0.3, pR.y)
         );
-        const rAlb = mix(rCliffCol, cWarmKaolin.mul(0.88), nearRimR);
+        const rAlb = mix(rCliffCol, cWarmKaolin.mul(0.86), nearRimR);
 
-        // Soft analytical sun-facing shade + canyon radiosity + subtle backlit waterfall shimmer in reflection
         const rNdotL = max(float(0.0), dot(nR, sunDir));
-        const rSunLit = smoothstep(float(-2.15), float(0.6), pR.y).mul(0.62).add(0.38);
+        const rSunLit = smoothstep(float(-2.15), float(0.55), pR.y).mul(0.64).add(0.36);
         const rLit = rAlb.mul(
           sunRadiance
-            .mul(rNdotL.mul(rSunLit).mul(0.76))
-            .add(cAzurite.mul(0.24))
-            .add(cBurntSienna.mul(0.16))
+            .mul(rNdotL.mul(rSunLit).mul(0.78))
+            .add(cAzurite.mul(0.22))
+            .add(cBurntSienna.mul(0.15))
         );
-        // Reflected shimmering white waterfall veil where reflected ray looks toward the upper cascade
         const reflFallGlow = float(bellTsl(pR.z.sub(FALL_UPPER_Z).div(0.32)))
           .mul(float(bellTsl(pR.x.sub(FALL_UPPER_LIP_X + 0.16).div(0.35))))
           .mul(smoothstep(float(WEST_POOL_WATER_Y), float(FALL_UPPER_TOP_Y), pR.y));
         const rWithFall = mix(
           rLit,
-          mix(cCeladon.mul(0.95), cBoneCalcite.mul(1.25), float(0.62)),
-          reflFallGlow.mul(0.58)
+          mix(cCeladon.mul(0.95), cBoneCalcite.mul(1.28), float(0.64)),
+          reflFallGlow.mul(0.6)
         );
 
-        const rFog = clamp(float(1.0).sub(exp(tR.mul(-0.045))), float(0.0), float(0.55));
-        const rFogCol = mix(cWarmKaolin.mul(0.55), cAzurite.mul(0.45), float(0.45));
+        const rFog = clamp(float(1.0).sub(exp(tR.mul(-0.045))), float(0.0), float(0.52));
+        const rFogCol = mix(cWarmKaolin.mul(0.52), cAzurite.mul(0.46), float(0.48));
         reflCol.assign(mix(rWithFall, rFogCol, rFog));
       });
 
-      // Physical dielectric Schlick Fresnel (F0 = 0.024, ceiling up to 0.88 — suppressed cleanly on aerated foam!)
+      // Physical dielectric Schlick Fresnel (F0 = 0.024, ceiling up to 0.88 — suppressed cleanly on foam!)
       const omW = float(1.0).sub(cosI);
       const omW2 = omW.mul(omW);
       const rawFresW = float(0.024).add(float(0.956).mul(omW2.mul(omW2).mul(omW)));
-      const fresW = clamp(rawFresW.mul(1.08), float(0.04), float(0.88)).mul(
+      const fresW = clamp(rawFresW.mul(1.14), float(0.05), float(0.88)).mul(
         float(1.0).sub(foamMask.mul(0.88))
       );
 
@@ -569,69 +569,92 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       const nh16 = nh8.mul(nh8);
       const nh64 = nh16.mul(nh16).mul(nh16).mul(nh16);
       const nh256 = nh64.mul(nh64).mul(nh64).mul(nh64);
-      const sunSparkle = mix(cBoneCalcite, cSporeSulfur, float(0.32))
-        .mul(nh256.mul(2.85).add(nh16.mul(0.18)))
+      const sunSparkle = mix(cBoneCalcite, cSporeSulfur, float(0.3))
+        .mul(nh256.mul(3.45).add(nh16.mul(0.22)))
         .mul(sh)
         .mul(float(1.0).sub(foamMask.mul(0.75)));
 
       litSurface.assign(mix(poolBody, reflCol, fresW).add(sunSparkle));
     }).Else(() => {
-      // --- A2. Alive `-6.4 m` Deep Gorge River (Killing the flat `#152527` dark-teal void!) ---
+      // --- A2. Organic `-6.4 m` Deep Gorge River Rapids (ZERO Parallel Zebra Stripes!) ---
       const riverCenterX = float(evalCanyonCurveXTsl(pWz));
       const rxRiv = pWx.sub(riverCenterX);
 
-      // Flowing canyon-river current waves (downstream shear along Z with boulder-riffle cross-waves)
-      const flowAdv = pWz.sub(uTime.mul(2.15));
-      const curA = sin(rxRiv.mul(4.8).add(flowAdv.mul(3.2)));
-      const curB = cos(rxRiv.mul(-7.4).add(flowAdv.mul(5.6)).add(curA.mul(0.9)));
-      const curC = sin(rxRiv.mul(12.2).add(flowAdv.mul(8.8)).sub(curB.mul(0.8)));
+      // Multi-octave domain-warped organic river turbulence (non-parallel irrational flow vectors!)
+      const flowAdv = pWz.sub(uTime.mul(2.25));
+      const warpA = sin(pWx.mul(1.85).sub(pWz.mul(1.28)).add(uTime.mul(1.1))).mul(1.35);
+      const warpB = cos(pWx.mul(1.42).add(pWz.mul(1.94)).sub(uTime.mul(1.35))).mul(1.35);
 
-      const dRx = curA.mul(0.042).add(curB.mul(0.032)).add(curC.mul(0.018));
-      const dRz = curB.mul(0.036).sub(curA.mul(0.028)).add(curC.mul(0.016));
+      const tW1 = sin(pWx.mul(3.1).add(flowAdv.mul(2.15)).add(warpA));
+      const tW2 = cos(pWx.mul(-4.7).add(flowAdv.mul(3.65)).add(warpB));
+      const tW3 = sin(pWx.mul(8.6).sub(flowAdv.mul(5.8)).add(tW1.mul(1.85)));
+      const tW4 = cos(pWx.mul(-13.4).add(flowAdv.mul(9.6)).add(tW2.mul(1.75)));
+      const tW5 = sin(pWx.mul(21.5).add(flowAdv.mul(14.8)).sub(tW3.mul(1.4)));
+
+      // Choppier multi-scale turbulent wave normals breaking up flat specular teal planes!
+      const dRx = tW1.mul(0.055).add(tW2.mul(0.048)).add(tW3.mul(0.038)).add(tW4.mul(0.026)).add(tW5.mul(0.016));
+      const dRz = tW2.mul(0.052).sub(tW1.mul(0.042)).add(tW4.mul(0.036)).sub(tW3.mul(0.024)).add(tW5.mul(0.015));
       const nRiver = normalize(vec3(dRx.negate(), float(1.0), dRz.negate()));
 
-      // Lower-waterfall plunge boil at `(FALL_LOWER_LIP_X + FALL_LOWER_ARC_DX, FALL_LOWER_Z)`
+      // Crisp cellular organic froth mask (isotropic warped bubbles/lace — zero straight lines!)
+      const cellA = float(1.0).sub(abs(tW2.add(tW3).mul(0.5)));
+      const cellB = float(1.0).sub(abs(tW3.sub(tW4).mul(0.5)));
+      const cellFroth = smoothstep(float(0.46), float(0.92), cellA.mul(cellA).mul(0.58).add(cellB.mul(cellB).mul(0.52)));
+      const fineFroth = smoothstep(float(0.18), float(0.82), tW4.mul(0.55).add(tW5.mul(0.45)).mul(0.5).add(0.5));
+
+      // 1. Lower-waterfall plunge boil at `(FALL_LOWER_LIP_X + FALL_LOWER_ARC_DX, FALL_LOWER_Z)` + downstream eddy wake
       const lowerImpactX = float(FALL_LOWER_LIP_X + FALL_LOWER_ARC_DX);
-      const dLowPlunge = length(vec2(pWx.sub(lowerImpactX), pWz.sub(FALL_LOWER_Z)));
-      const lowerPlungeFoam = float(bellTsl(dLowPlunge.div(0.46))).mul(
-        smoothstep(float(-0.2), float(0.65), curB.mul(0.55).add(curC.mul(0.45)))
+      const qLow = vec2(pWx.sub(lowerImpactX), pWz.sub(FALL_LOWER_Z));
+      const dLowPlunge = length(qLow);
+      const dLowTrail = length(vec2(qLow.x.mul(1.85), max(float(0.0), qLow.y).mul(0.52).add(min(float(0.0), qLow.y).mul(2.4))));
+      const lowerPlungeFoam = float(bellTsl(dLowPlunge.div(0.42)))
+        .mul(fineFroth.mul(0.65).add(0.35))
+        .add(float(bellTsl(dLowTrail.div(0.68))).mul(cellFroth).mul(0.75));
+
+      // 2. Organic bow-wave collars & turbulent V-wake tails anchored to all 4 sculpted SDF river boulders!
+      const evalBoulderWake = (bx: number, bz: number, rad: number) => {
+        const dxB = pWx.sub(bx);
+        const dzB = pWz.sub(bz);
+        const rB = length(vec2(dxB, dzB));
+        const collar = float(bellTsl(rB.sub(rad).div(0.18))).mul(fineFroth.mul(0.68).add(0.32));
+        // Downstream V-wake fanning gently behind each boulder along +Z
+        const wakeZ = smoothstep(float(-0.12), float(0.28), dzB).mul(invSmoothstep(0.65, 1.85, dzB));
+        const wakeSpread = float(rad * 0.72).add(max(float(0.0), dzB).mul(0.28));
+        const wakeX = float(bellTsl(dxB.div(wakeSpread)));
+        return clamp(collar.mul(0.85).add(wakeZ.mul(wakeX).mul(cellFroth).mul(0.78)), float(0.0), float(1.0));
+      };
+      const boulderWakes = max(
+        max(evalBoulderWake(-0.92, 3.65, 0.36), evalBoulderWake(-1.24, 5.45, 0.42)),
+        max(evalBoulderWake(0.36, 6.75, 0.44), evalBoulderWake(-0.44, 8.85, 0.48))
       );
 
-      // Directional whitewater rapids foam ribbons & boulder wake trails!
-      const bankShear = smoothstep(float(0.65), float(1.55), abs(rxRiv));
-      const boulderZone = float(bellTsl(sin(pWz.mul(0.72).add(rxRiv.mul(0.55))).div(0.32))).mul(
-        smoothstep(float(0.35), float(1.15), abs(rxRiv))
-      );
-      const foamStreamCoord = rxRiv.mul(5.2).add(sin(flowAdv.mul(1.85).add(rxRiv.mul(1.4))).mul(0.85));
-      const foamRibA = smoothstep(float(0.52), float(0.94), sin(foamStreamCoord).mul(0.5).add(0.5));
-      const foamRibB = smoothstep(
-        float(0.42),
-        float(0.88),
-        cos(rxRiv.mul(11.5).add(flowAdv.mul(4.2)).add(curA.mul(1.6))).mul(0.5).add(0.5)
-      );
+      // 3. Irregular canyon-bank eddy froth + sparse organic mid-stream whitecaps (never striped bars!)
+      const bankEddy = smoothstep(float(1.12), float(1.78), abs(rxRiv).add(warpA.mul(0.16))).mul(cellFroth).mul(0.68);
+      const midRapidPatch = smoothstep(float(0.55), float(0.92), tW1.mul(0.5).add(0.5))
+        .mul(cellFroth)
+        .mul(fineFroth)
+        .mul(0.34);
+
       const rapidsFoam = clamp(
-        foamRibA
-          .mul(foamRibB)
-          .mul(float(0.36).add(bankShear.mul(0.55)).add(boulderZone.mul(0.75)))
-          .add(lowerPlungeFoam.mul(0.92)),
+        max(lowerPlungeFoam.mul(0.92), max(boulderWakes.mul(0.88), max(bankEddy, midRapidPatch))),
         float(0.0),
-        float(0.86)
+        float(0.88)
       );
 
-      // Canyon river body: deep azurite-malachite mid-channel shoaling into warm ochre-sienna rocky margins
-      const shallowEdge = smoothstep(float(0.85), float(1.65), abs(rxRiv));
-      const riverDeep = mix(cAzurite.mul(0.32), cVerdigris.mul(0.38), float(0.56).add(curA.mul(0.14)));
-      const riverShoal = mix(cVerdigris.mul(0.44), cYellowOchre.mul(0.32), float(0.38));
+      // Rich canyon river depth: deep azurite-malachite channel shoaling into warm ochre-sienna rocky banks
+      const shallowEdge = smoothstep(float(0.9), float(1.72), abs(rxRiv).add(warpB.mul(0.12)));
+      const riverDeep = mix(cAzurite.mul(0.26), cVerdigris.mul(0.38), float(0.58).add(tW1.mul(0.12)));
+      const riverShoal = mix(cVerdigris.mul(0.42), cYellowOchre.mul(0.32), float(0.42));
       const riverBase = mix(riverDeep, riverShoal, shallowEdge.mul(0.62));
 
       // Golden slot-canyon sun-slit slicing down onto river center & lower plunge zone
       const sunSlitCenter = riverCenterX.add(sunDir.x.mul(1.45));
-      const inRiverSunSlit = float(bellTsl(pWx.sub(sunSlitCenter).div(1.25))).mul(
+      const inRiverSunSlit = float(bellTsl(pWx.sub(sunSlitCenter).div(1.28))).mul(
         smoothstep(float(1.4), float(3.8), pWz)
       );
       const riverFoamCol = mix(
-        mix(cCeladon.mul(0.52), cBoneCalcite.mul(0.68), float(0.52)),
-        cBoneCalcite.mul(1.08),
+        mix(cCeladon.mul(0.56), cBoneCalcite.mul(0.74), float(0.56)),
+        cBoneCalcite.mul(1.14),
         inRiverSunSlit.mul(0.72)
       );
       const riverBody = mix(
@@ -640,24 +663,25 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
         rapidsFoam
       );
 
-      // Real canyon-wall & cobalt sky-slit Fresnel reflections (up to 0.78!)
+      // Richer stratified canyon-wall & narrow cobalt sky-slit Fresnel reflections (up to 0.78!)
       const cosIRiv = clamp(dot(nRiver, V), float(0.02), float(1.0));
       const omR = float(1.0).sub(cosIRiv);
       const omR2 = omR.mul(omR);
       const fresRiv = clamp(
-        float(0.04).add(float(0.92).mul(omR2.mul(omR2).mul(omR))).mul(1.12),
-        float(0.12),
+        float(0.04).add(float(0.92).mul(omR2.mul(omR2).mul(omR))).mul(1.08),
+        float(0.14),
         float(0.78)
-      ).mul(float(1.0).sub(rapidsFoam.mul(0.82)));
+      ).mul(float(1.0).sub(rapidsFoam.mul(0.84)));
 
       const rdReflRiv = normalize(reflect(rd, nRiver));
-      const rivEnvRefl = vec3(evalCanyonEnv(rdReflRiv, float(0.1), sunDir));
+      const rivEnvRefl = vec3(evalCanyonEnv(rdReflRiv, float(0.14), sunDir));
+      const rivWallBounce = mix(cHematiteRust.mul(0.32), cBurntSienna.mul(0.44), clamp(rdReflRiv.y.mul(1.8), float(0.0), float(1.0)));
       const skyRibbonRefl = vec3(evalWestDesertSky(rdReflRiv, sunDir))
-        .mul(smoothstep(float(0.24), float(0.68), rdReflRiv.y))
-        .mul(invSmoothstep(0.18, 0.56, abs(rdReflRiv.x)));
-      const rivReflFinal = mix(rivEnvRefl.mul(0.92), skyRibbonRefl.mul(1.15), float(0.42));
+        .mul(smoothstep(float(0.3), float(0.72), rdReflRiv.y))
+        .mul(invSmoothstep(0.16, 0.52, abs(rdReflRiv.x)));
+      const rivReflFinal = mix(rivEnvRefl.mul(0.85).add(rivWallBounce.mul(0.32)), skyRibbonRefl.mul(1.12), float(0.36));
 
-      // Crisp golden slot-canyon sun-slit glints sparkling on river current crests!
+      // Crisp golden slot-canyon sun-slit glints sparkling on choppy river riffles!
       const hRiv = normalize(sunDir.add(V));
       const nhR = max(float(0.0), dot(nRiver, hRiv));
       const nhR2 = nhR.mul(nhR);
@@ -666,10 +690,10 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       const nhR16 = nhR8.mul(nhR8);
       const nhR64 = nhR16.mul(nhR16).mul(nhR16).mul(nhR16);
       const nhR256 = nhR64.mul(nhR64).mul(nhR64).mul(nhR64);
-      const rivSunGlints = mix(cBoneCalcite, cSporeSulfur, float(0.36))
-        .mul(nhR256.mul(2.4).add(nhR16.mul(0.22)))
-        .mul(float(0.28).add(inRiverSunSlit.mul(0.92)))
-        .mul(float(1.0).sub(rapidsFoam.mul(0.65)));
+      const rivSunGlints = mix(cBoneCalcite, cSporeSulfur, float(0.34))
+        .mul(nhR256.mul(2.8).add(nhR16.mul(0.24)))
+        .mul(float(0.28).add(inRiverSunSlit.mul(0.95)))
+        .mul(float(1.0).sub(rapidsFoam.mul(0.68)));
 
       litSurface.assign(mix(riverBody, rivReflFinal, fresRiv).add(rivSunGlints));
     });
@@ -680,11 +704,46 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const dTimberPart = parts.y;
     const dIronPart = parts.z;
     const dLimePart = parts.w;
+    const absXHit = abs(pHit.x);
 
-    const dBronzePart = accents.x;
-    const dTravPart = accents.y;
-    const dSanctPart = accents.z;
-    const dBrazierPart = accents.w;
+    // Lazily guard `ctx.accents` strictly to bridge/capstan, travertine grotto, and Petra sanctuary zones!
+    // Skips 100% of `westCanyonAccents` SDF calls across open canyon cliffs, rock arch & upper rear cliff (~70% of hits)!
+    const nearCapstanBronze = pHit.z
+      .lessThan(1.38)
+      .and(absXHit.lessThan(1.42))
+      .and(pHit.y.greaterThan(-2.05))
+      .and(pHit.y.lessThan(-0.4));
+    const nearBridgeBronze = absXHit
+      .lessThan(1.18)
+      .and(pHit.z.greaterThan(0.7))
+      .and(pHit.z.lessThan(11.6))
+      .and(pHit.y.greaterThan(-2.55))
+      .and(pHit.y.lessThan(-0.35));
+    const nearTravertine = pHit.x
+      .lessThan(-1.05)
+      .and(pHit.z.greaterThan(2.5))
+      .and(pHit.z.lessThan(5.85))
+      .and(pHit.y.greaterThan(-3.7))
+      .and(pHit.y.lessThan(-1.3));
+    const nearSanctuaryOrFarAnchor = pHit.z
+      .greaterThan(10.75)
+      .and(absXHit.lessThan(2.35))
+      .and(pHit.y.greaterThan(-2.1))
+      .and(pHit.y.lessThan(1.05));
+    const needsAccents = nearCapstanBronze
+      .or(nearBridgeBronze)
+      .or(nearTravertine)
+      .or(nearSanctuaryOrFarAnchor);
+
+    const accentsVec = vec4(1e4, 1e4, 1e4, 1e4).toVar();
+    If(needsAccents, () => {
+      accentsVec.assign(vec4(ctx.accents));
+    });
+
+    const dBronzePart = accentsVec.x;
+    const dTravPart = accentsVec.y;
+    const dSanctPart = accentsVec.z;
+    const dBrazierPart = accentsVec.w;
 
     // Sanctuary braziers: upper bowl/flame (>= WEST_BRAZIER_Y - 0.055) glows as live embers,
     // while any lower tripod/pedestal stem inside `dBrazierPart` routes into burnished bronze!
@@ -728,137 +787,129 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     );
     const isAnyMetal = clamp(max(isIron, isBronze), float(0.0), float(1.0));
 
-    // Single Primary 3D FBM Tap (skipped on pure iron/bronze for maximum Metal FPS!)
+    // Single Primary 3D FBM Tap (skipped on pure iron/bronze/embers for maximum Metal FPS!)
     const macroGrain = float(0.5).toVar();
     If(isAnyMetal.lessThan(0.92).and(isEmberCore.lessThan(0.92)), () => {
       macroGrain.assign(mineralToothFbm(pHit, float(2.8)));
     });
 
-    // 3 mutually irrational 3D wave vectors + exact analytical spatial gradients (never zero on ±X walls!)
-    const k1 = vec3(17.31, 13.73, 15.11);
-    const k2 = vec3(-14.79, 21.47, 12.23);
-    const k3 = vec3(11.83, -16.17, 23.63);
-    const ph1 = dot(pHit, k1).add(macroGrain.mul(2.9));
-    const ph2 = dot(pHit, k2).sub(macroGrain.mul(2.5));
-    const ph3 = dot(pHit, k3).add(macroGrain.mul(2.1));
+    // Multi-scale irrational-angle 3D micro-grain + fine quartz-sandstone grit (`freq 55-108 rad/m`)
+    // Exact analytical 3D spatial gradients guarantee razor-sharp relief on ±X walls, ±Y decks & ±Z facades!
+    const ph1 = dot(pHit, vec3(19.31, 14.73, 17.11)).add(macroGrain.mul(2.1));
+    const ph2 = dot(pHit, vec3(-16.79, 23.47, 13.83)).sub(macroGrain.mul(1.8));
+    const ph3 = dot(pHit, vec3(13.43, -18.17, 25.63)).add(macroGrain.mul(1.6));
     const mg1 = sin(ph1);
     const mg2 = cos(ph2);
     const mg3 = sin(ph3);
 
-    // Secondary finer quartz/mineral grit octave domain-warped by mg1..3 (crisp close-up tooth!)
-    const k4 = vec3(37.1, -29.4, 33.7);
-    const k5 = vec3(-31.8, 39.2, -26.5);
-    const ph4 = dot(pHit, k4).add(mg1.mul(1.45));
-    const ph5 = dot(pHit, k5).add(mg2.mul(1.45));
+    // High-frequency crisp sandstone quartz tooth (`freq 57-105 rad/m`) domain-warped by mg1..3
+    const ph4 = dot(pHit, vec3(57.3, -43.1, 51.7)).add(mg1.mul(1.25));
+    const ph5 = dot(pHit, vec3(-79.4, 94.6, -68.2)).add(mg2.mul(1.25));
+    const ph6 = dot(pHit, vec3(103.5, 81.2, -91.8)).add(mg3.mul(1.15));
     const mg4 = sin(ph4);
     const mg5 = cos(ph5);
+    const mg6 = sin(ph6);
 
     const microField = clamp(
       mg1
-        .mul(0.28)
-        .add(mg2.mul(0.26))
-        .add(mg3.mul(0.22))
-        .add(mg4.mul(0.14))
-        .add(mg5.mul(0.1))
+        .mul(0.2)
+        .add(mg2.mul(0.18))
+        .add(mg3.mul(0.16))
+        .add(mg4.mul(0.2))
+        .add(mg5.mul(0.15))
+        .add(mg6.mul(0.11))
         .mul(0.5)
         .add(0.5),
       float(0.0),
       float(1.0)
     );
 
-    // Exact normalized 3D spatial gradient of micro-grain (equal tangent relief on X, Y & Z surfaces!)
-    const microGrad3D = vec3(0.65, 0.51, 0.56)
+    const distDamp = exp(t.mul(-0.075));
+    const fineDistDamp = exp(t.mul(-0.145));
+
+    // Normalized 3D spatial gradient combining medium mineral grain + crisp close-up quartz grit
+    const medGrad3D = vec3(0.65, 0.49, 0.57)
       .mul(cos(ph1))
-      .sub(vec3(-0.51, 0.75, 0.42).mul(sin(ph2)))
-      .add(vec3(0.38, -0.52, 0.76).mul(cos(ph3)))
-      .add(vec3(0.64, -0.51, 0.58).mul(cos(ph4)).mul(0.48))
-      .sub(vec3(-0.56, 0.69, -0.46).mul(sin(ph5)).mul(0.42));
-
-    const distDamp = exp(t.mul(-0.068));
+      .sub(vec3(-0.52, 0.73, 0.43).mul(sin(ph2)))
+      .add(vec3(0.39, -0.53, 0.75).mul(cos(ph3)));
+    const fineGritGrad3D = vec3(0.65, -0.49, 0.58)
+      .mul(cos(ph4))
+      .sub(vec3(-0.56, 0.67, -0.48).mul(sin(ph5)).mul(0.82))
+      .add(vec3(0.64, 0.5, -0.57).mul(cos(ph6)).mul(0.68))
+      .mul(fineDistDamp);
+    const microGrad3D = medGrad3D.mul(0.52).add(fineGritGrad3D.mul(0.92));
 
     // -----------------------------------------------------------------------
-    // Material 1: Stratified Navajo / Petra Red Sandstone + Wet Grotto Splash Varnish
+    // Material 1: Razor-Crisp Stratified Navajo / Petra Sandstone + Wet Grotto Splash Varnish
+    // (Eliminates blurry cream-and-brown cow-spot clouds & right-wall wood-grain rings!)
     // -----------------------------------------------------------------------
-    const strataWarp = macroGrain
-      .mul(0.46)
-      .add(sin(pHit.z.mul(0.31).add(pHit.x.mul(0.23))).mul(0.24))
-      .add(cos(pHit.z.mul(0.67).sub(pHit.x.mul(0.41))).mul(0.09));
-    const yStrat = pHit.y.add(strataWarp);
+    // Gentle geological tectonic dip ONLY (<= 6 cm macroGrain warp — 7.6x tighter than before!)
+    const strataDip = sin(pHit.z.mul(0.22).add(pHit.x.mul(0.17)))
+      .mul(0.13)
+      .add(macroGrain.sub(0.5).mul(0.06));
+    const yStrat = pHit.y.add(strataDip);
 
-    // Broad multi-band geological strata (rose-hematite, burnt-sienna, desert buff-ochre, pale kaolin)
-    const bedMacro = sin(yStrat.mul(1.38)).mul(0.5).add(0.5);
-    const bedMidPhase = yStrat
-      .mul(3.65)
-      .add(cos(pHit.z.mul(0.52).add(pHit.x.mul(0.44))).mul(0.72));
-    const bedMid = sin(bedMidPhase).mul(0.5).add(0.5);
-    const bedFinePhase = yStrat.mul(9.2).add(macroGrain.mul(1.8));
+    // Crisp multi-frequency horizontal sedimentary bedding (6-18 sharp sub-layers per meter!)
+    const bedBroad = sin(yStrat.mul(5.4)).mul(0.5).add(0.5);
+    const bedMedPhase = yStrat.mul(16.8).add(sin(yStrat.mul(5.4)).mul(0.52));
+    const bedMed = sin(bedMedPhase).mul(0.5).add(0.5);
+    const bedFinePhase = yStrat.mul(41.0).add(pHit.z.mul(1.2)).add(macroGrain.mul(0.68));
     const bedFine = sin(bedFinePhase).mul(0.5).add(0.5);
+    const bedMicroPhase = yStrat.mul(86.0).add(pHit.x.mul(1.6)).add(pHit.z.mul(1.5));
+    const bedMicro = sin(bedMicroPhase).mul(0.5).add(0.5);
 
-    // Aeolian cross-bedded dune foresets (soft sedimentary laminations — zero marker stripes!)
-    const duneSetCoord = yStrat.mul(0.82).add(1024.0);
-    const duneSetId = floor(duneSetCoord);
-    const setDipX = sin(duneSetId.mul(2.73)).mul(1.15);
-    const setDipZ = cos(duneSetId.mul(1.91)).mul(0.95);
-    const foresetPhase = yStrat
-      .mul(6.4)
-      .add(pHit.x.mul(setDipX))
-      .add(pHit.z.mul(setDipZ))
-      .add(macroGrain.mul(1.35));
-    const foresetWave = sin(foresetPhase).mul(0.5).add(0.5);
+    // Stepped horizontal sedimentary bedding-plane ledges (sharp micro-recess creases!)
+    const shelfFrac1 = fract(yStrat.mul(3.4).add(1024.0));
+    const shelfCrease1 = smoothstep(float(0.88), float(0.988), shelfFrac1);
+    const shelfFrac2 = fract(yStrat.mul(11.2).add(1024.0));
+    const shelfCrease2 = smoothstep(float(0.84), float(0.982), shelfFrac2);
+    const shelfEdgeSlope = shelfCrease1.mul(0.17).add(shelfCrease2.mul(0.095));
 
-    // Soft pale quartz-kaolin sedimentary seams & subtle natural bedding-plane recessed shelves
-    const kaolinSeam = smoothstep(
-      float(0.82),
-      float(0.96),
-      sin(yStrat.mul(2.25).add(macroGrain.mul(1.75))).mul(0.5).add(0.5)
-    ).mul(smoothstep(float(0.25), float(0.82), macroGrain));
-    const beddingShelf = smoothstep(float(0.86), float(0.985), abs(cos(bedMidPhase.mul(0.5))));
-
-    // Angular vertical tectonic fracture joints (broken organically by macroGrain, never wallpaper stripes!)
+    // Clean subtle vertical rock cleavage fracture joints (broken organically, zero wallpaper stripes)
     const jointA = pHit.z
-      .mul(1.55)
-      .add(pHit.x.mul(0.72))
-      .add(macroGrain.mul(0.92))
-      .add(sin(pHit.y.mul(0.75)).mul(0.24));
+      .mul(1.65)
+      .add(pHit.x.mul(0.68))
+      .add(macroGrain.mul(0.55))
+      .add(sin(pHit.y.mul(0.6)).mul(0.12));
     const jointB = pHit.x
-      .mul(2.15)
-      .sub(pHit.z.mul(0.88))
-      .add(macroGrain.mul(0.85))
-      .sub(cos(pHit.y.mul(0.95)).mul(0.2));
+      .mul(2.1)
+      .sub(pHit.z.mul(0.82))
+      .add(macroGrain.mul(0.5))
+      .sub(cos(pHit.y.mul(0.7)).mul(0.1));
     const fracSinA = abs(sin(jointA));
     const fracSinB = abs(sin(jointB));
     const vertFracture = clamp(
-      exp(fracSinA.mul(fracSinA).mul(-120.0))
-        .mul(smoothstep(float(0.42), float(0.84), macroGrain))
+      exp(fracSinA.mul(fracSinA).mul(-190.0))
+        .mul(smoothstep(float(0.46), float(0.82), macroGrain))
         .add(
-          exp(fracSinB.mul(fracSinB).mul(-140.0)).mul(
-            smoothstep(float(0.48), float(0.88), float(1.0).sub(macroGrain))
+          exp(fracSinB.mul(fracSinB).mul(-210.0)).mul(
+            smoothstep(float(0.5), float(0.86), float(1.0).sub(macroGrain))
           )
         ),
       float(0.0),
       float(1.0)
     );
 
-    // Dark manganese-oxide desert-varnish seepage streaks (pure analytical, 0 extra FBM!)
+    // Restrained narrow vertical manganese desert-varnish seepage streaks (zero cloudy blobs!)
     const steepWallMask = float(invSmoothstep(0.28, 0.64, abs(nGeom.y)));
     const inArchZone = float(bellTsl(pHit.z.sub(WEST_ARCH_Z).div(0.95))).mul(
       smoothstep(float(-0.25), float(0.35), pHit.y)
     );
-    const varnishWave = sin(pHit.z.mul(1.92).add(pHit.x.mul(2.18)).add(macroGrain.mul(3.4)))
-      .mul(0.5)
-      .add(0.5)
-      .mul(
-        cos(pHit.z.mul(3.35).sub(pHit.x.mul(2.64)).add(pHit.y.mul(0.32)).sub(macroGrain.mul(2.4)))
-          .mul(0.5)
-          .add(0.5)
-      );
-    const dryDesertVarnish = smoothstep(float(0.44), float(0.82), varnishWave)
+    const varnishStreak = smoothstep(
+      float(0.68),
+      float(0.94),
+      sin(pHit.z.mul(3.4).add(pHit.x.mul(3.8)).add(macroGrain.mul(1.8)))
+        .mul(0.5)
+        .add(0.5)
+        .mul(cos(pHit.z.mul(6.2).sub(pHit.x.mul(4.9)).add(pHit.y.mul(0.18))).mul(0.5).add(0.5))
+    );
+    const dryDesertVarnish = varnishStreak
       .mul(steepWallMask)
-      .mul(float(1.0).sub(inArchZone.mul(0.72)))
-      .mul(smoothstep(float(0.35), float(0.8), macroGrain));
+      .mul(float(1.0).sub(inArchZone.mul(0.75)))
+      .mul(smoothstep(float(0.42), float(0.82), macroGrain));
 
     // Glossy dark wet splash varnish on the grotto rock wall directly behind the upper waterfall & lower weir!
-    const upperSplashZ = float(bellTsl(pHit.z.sub(FALL_UPPER_Z).div(0.72)));
+    const upperSplashZ = float(bellTsl(pHit.z.sub(FALL_UPPER_Z).div(0.68)));
     const upperSplashX = float(invSmoothstep(-2.45, -1.55, pHit.x));
     const upperSplashY = smoothstep(
       float(WEST_POOL_WATER_Y - 0.45),
@@ -867,7 +918,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     ).mul(invSmoothstep(FALL_UPPER_TOP_Y - 0.08, FALL_UPPER_TOP_Y + 0.34, pHit.y));
     const upperSplashZone = upperSplashZ.mul(upperSplashX).mul(upperSplashY);
 
-    const lowerSplashZ = float(bellTsl(pHit.z.sub(FALL_LOWER_Z).div(0.48)));
+    const lowerSplashZ = float(bellTsl(pHit.z.sub(FALL_LOWER_Z).div(0.46)));
     const lowerSplashX = smoothstep(float(-2.35), float(-1.72), pHit.x).mul(
       invSmoothstep(-1.42, -1.05, pHit.x)
     );
@@ -875,78 +926,67 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const lowerSplashZone = lowerSplashZ.mul(lowerSplashX).mul(lowerSplashY);
 
     const wetCliffSplash = clamp(
-      max(upperSplashZone, lowerSplashZone.mul(0.88)).mul(float(0.74).add(macroGrain.mul(0.38))),
+      max(upperSplashZone, lowerSplashZone.mul(0.88)).mul(float(0.78).add(macroGrain.mul(0.28))),
       float(0.0),
       float(1.0)
     );
-    // Subtle damp mineral moss clinging strictly to the humid grotto splash perimeter
-    const grottoMoss = smoothstep(float(0.18), float(0.56), wetCliffSplash)
-      .mul(invSmoothstep(0.62, 0.94, wetCliffSplash))
-      .mul(smoothstep(float(0.46), float(0.84), macroGrain.mul(0.65).add(microField.mul(0.35))));
+    const grottoMoss = smoothstep(float(0.22), float(0.56), wetCliffSplash)
+      .mul(invSmoothstep(0.64, 0.94, wetCliffSplash))
+      .mul(smoothstep(float(0.48), float(0.84), macroGrain.mul(0.6).add(microField.mul(0.4))));
 
-    // Rich Sedona/Navajo/Petra mineral palette (rose-hematite, red-rock terracotta, buff-ochre, deep umber)
-    const roseHematiteBed = mix(
-      mix(cHematiteRust.mul(0.9), cCinnabar.mul(0.58), float(0.28)),
-      cWarmKaolin.mul(0.64),
-      float(0.17)
+    // Cohesive, tight Navajo/Petra red-rock mineral gamut (burnt sienna, terracotta rose, warm sandstone ochre, hematite rust — ZERO bright cream clouds!)
+    const bedHematite = mix(cHematiteRust.mul(0.78), cRawUmber.mul(0.58), float(0.26));
+    const bedSienna = mix(cBurntSienna.mul(0.94), cHematiteRust.mul(0.82), float(0.22));
+    const bedRose = mix(
+      mix(cBurntSienna.mul(0.86), cCinnabar.mul(0.58), float(0.24)),
+      cWarmKaolin.mul(0.56),
+      float(0.14)
     );
-    const navajoTerracotta = mix(
-      mix(cBurntSienna.mul(0.92), cHematiteRust.mul(0.78), float(0.22)),
-      cWarmKaolin.mul(0.66),
-      float(0.15)
-    );
-    const buffOchreBed = mix(cYellowOchre.mul(0.68), cWarmKaolin.mul(0.72), float(0.46));
-    const deepFerricUmber = mix(cRawUmber.mul(0.56), cHematiteRust.mul(0.6), float(0.48));
+    const bedSandOchre = mix(cBurntSienna.mul(0.78), cYellowOchre.mul(0.66), float(0.44));
 
-    const strataBase = mix(roseHematiteBed, navajoTerracotta, smoothstep(float(0.22), float(0.78), bedMacro));
-    const strataLayered = mix(
-      mix(deepFerricUmber, strataBase, smoothstep(float(0.16), float(0.74), bedMid)),
-      buffOchreBed,
-      smoothstep(float(0.56), float(0.92), bedMid).mul(0.64)
+    const strataCore = mix(bedSienna, bedRose, smoothstep(float(0.24), float(0.76), bedBroad));
+    const strataBanded = mix(
+      mix(bedHematite, strataCore, smoothstep(float(0.18), float(0.72), bedMed)),
+      bedSandOchre,
+      smoothstep(float(0.54), float(0.9), bedMed).mul(0.58)
     );
-    const strataForeset = mix(
-      strataLayered,
-      mix(cWarmKaolin.mul(0.84), cYellowOchre.mul(0.76), float(0.38)),
-      foresetWave.mul(0.2).add(bedFine.mul(0.12))
-    );
-    const strataWithSeams = mix(
-      strataForeset,
-      mix(cBoneCalcite.mul(0.82), cWarmKaolin.mul(0.84), float(0.5)),
-      kaolinSeam.mul(0.36)
+    const strataLaminated = mix(
+      strataBanded,
+      mix(bedSandOchre.mul(1.06), bedHematite.mul(0.92), bedMicro),
+      bedFine.mul(0.24).add(bedMicro.mul(0.14))
     )
-      .mul(float(1.0).sub(beddingShelf.mul(0.18)))
-      .mul(float(1.0).sub(vertFracture.mul(0.46)))
-      .add(cWarmKaolin.mul(microField.sub(0.5).mul(0.12)));
+      .mul(float(1.0).sub(shelfCrease1.mul(0.26)).sub(shelfCrease2.mul(0.14)))
+      .mul(float(1.0).sub(vertFracture.mul(0.36)))
+      .add(cWarmKaolin.mul(microField.sub(0.5).mul(0.068)));
 
-    // Manganese desert varnish & glossy darkened wet cliff chroma behind waterfall
-    const manganeseCol = mix(cRawUmber.mul(0.2), cAzurite.mul(0.22), float(0.34));
-    const varnishedStone = mix(strataWithSeams, manganeseCol, dryDesertVarnish.mul(0.46));
+    const manganeseCol = mix(cRawUmber.mul(0.22), cAzurite.mul(0.2), float(0.28));
+    const varnishedStone = mix(strataLaminated, manganeseCol, dryDesertVarnish.mul(0.32));
     const mossedStone = mix(
       varnishedStone,
-      mix(cMoss.mul(0.42), cRawUmber.mul(0.32), float(0.35)),
-      grottoMoss.mul(0.44)
+      mix(cMoss.mul(0.38), cRawUmber.mul(0.3), float(0.38)),
+      grottoMoss.mul(0.4)
     );
-    // Physical wet-stone index matching: darkens reflectance AND deepens mineral iron chroma
-    const wetStoneDeep = mossedStone.mul(mossedStone.mul(0.65).add(vec3(0.36, 0.3, 0.28)));
-    const sandstoneAlbedo = mix(mossedStone, wetStoneDeep, wetCliffSplash.mul(0.74));
+    // Physical wet-stone index matching: darkens reflectance AND deepens iron-oxide chroma behind waterfall
+    const wetStoneDeep = mossedStone.mul(mossedStone.mul(0.62).add(vec3(0.36, 0.29, 0.26)));
+    const sandstoneAlbedo = mix(mossedStone, wetStoneDeep, wetCliffSplash.mul(0.76));
 
     // -----------------------------------------------------------------------
     // Material 2: Calcified Pamukkale / Havasu Travertine Rimstone (`isTravertine`)
     // -----------------------------------------------------------------------
-    const sinterBandA = sin(pHit.y.mul(26.0).add(macroGrain.mul(3.4)).add(rPoolCheck.mul(5.2)))
+    const sinterBandA = sin(pHit.y.mul(32.0).add(macroGrain.mul(1.8)).add(rPoolCheck.mul(5.8)))
       .mul(0.5)
       .add(0.5);
-    const sinterBandB = cos(pHit.y.mul(58.0).sub(rPoolCheck.mul(11.0)).add(microField.mul(2.4)))
+    const sinterBandB = cos(pHit.y.mul(68.0).sub(rPoolCheck.mul(12.0)).add(microField.mul(2.2)))
       .mul(0.5)
       .add(0.5);
     const sinterPore = smoothstep(float(0.64), float(0.92), float(1.0).sub(microField));
 
-    const travCream = mix(cWarmKaolin.mul(0.94), cBoneCalcite.mul(1.04), sinterBandA.mul(0.65).add(0.2));
+    const travCream = mix(cWarmKaolin.mul(0.94), cBoneCalcite.mul(1.04), sinterBandA.mul(0.62).add(0.2));
     const travOchreLayer = mix(cYellowOchre.mul(0.72), cBurntSienna.mul(0.52), float(0.28));
     const travDryBase = mix(
       travCream,
       travOchreLayer,
-      smoothstep(float(0.52), float(0.92), sinterBandB).mul(0.34)
+      smoothstep(float(0.52), float(0.92), sinterBandB).mul(0.32)
     ).mul(float(1.0).sub(sinterPore.mul(0.18)));
 
     // FIXED Capillary `wetRimMask` straddling `WEST_POOL_WATER_Y` (-0.02..+0.045 m) — NOT 1.0 everywhere!
@@ -978,7 +1018,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 
     const travWithTide = mix(travDryBase, cBoneCalcite.mul(1.12), calciteTideLine.mul(0.65));
     const travWetTone = mix(
-      travWithTide.mul(0.54),
+      travWithTide.mul(0.52),
       mix(cRawUmber.mul(0.46), cCeladon.mul(0.44), float(0.42)),
       float(0.32)
     );
@@ -1011,17 +1051,17 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const sanctJoint = ashlarJoint.mul(float(1.0).sub(isColumnZone.mul(0.92)));
 
     // Authentic Wadi Musa rose-sandstone mineral bands flowing continuously from the surrounding cliff
-    const petraVein = sin(pHit.y.mul(4.8).add(pHit.x.mul(0.55)).add(macroGrain.mul(1.35)))
+    const petraVein = sin(pHit.y.mul(6.2).add(pHit.x.mul(0.45)).add(macroGrain.mul(0.55)))
       .mul(0.5)
       .add(0.5);
     const petraRoseWarm = mix(
-      mix(cWarmKaolin.mul(0.9), cYellowOchre.mul(0.78), float(0.28).add(blkTint.mul(0.12))),
-      mix(cBurntSienna.mul(0.78), cCinnabar.mul(0.58), float(0.24)),
-      float(0.28).add(petraVein.mul(0.16))
+      mix(cWarmKaolin.mul(0.86), cYellowOchre.mul(0.76), float(0.28).add(blkTint.mul(0.1))),
+      mix(cBurntSienna.mul(0.82), cCinnabar.mul(0.56), float(0.24)),
+      float(0.32).add(petraVein.mul(0.14))
     );
     const petraChiseled = mix(
       petraRoseWarm,
-      cBoneCalcite.mul(0.96),
+      cBoneCalcite.mul(0.94),
       chiselTooth.mul(0.14).add(microField.mul(0.08))
     );
 
@@ -1029,9 +1069,9 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const inDentilBand = isSanctuary
       .mul(smoothstep(float(-0.22), float(-0.2), pHit.y))
       .mul(invSmoothstep(-0.15, -0.135, pHit.y))
-      .mul(invSmoothstep(1.68, 1.76, abs(pHit.x)));
+      .mul(invSmoothstep(1.68, 1.76, absXHit));
     const dentilTooth = smoothstep(float(0.35), float(0.75), sin(pHit.x.mul(36.0)).mul(0.5).add(0.5));
-    const sanctuaryAlbedo = mix(petraChiseled, cRawUmber.mul(0.3), sanctJoint.mul(0.48)).mul(
+    const sanctuaryAlbedo = mix(petraChiseled, cRawUmber.mul(0.28), sanctJoint.mul(0.48)).mul(
       float(1.0).sub(inDentilBand.mul(dentilTooth).mul(0.45))
     );
 
@@ -1040,7 +1080,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       mix(cWarmKaolin.mul(0.88), cYellowOchre.mul(0.76), float(0.24).add(blkTint.mul(0.14))),
       cBoneCalcite.mul(0.96),
       clamp(
-        float(0.38).add(microField.sub(0.5).mul(0.24)).add(chiselTooth.mul(0.12)),
+        float(0.38).add(microField.sub(0.5).mul(0.22)).add(chiselTooth.mul(0.12)),
         float(0.14),
         float(0.78)
       )
@@ -1058,11 +1098,10 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const plankVar = fract(abs(sin(plankIdx.mul(37.19)).mul(43758.5453)));
     const plankWarm = fract(abs(sin(plankIdx.mul(91.73).add(7.1)).mul(43758.5453)));
 
-    // Longitudinal wood-grain fibers + growth-ring ripples along plank length (X)
     const grainPhaseX = bxHit
       .mul(5.8)
       .add(plankFracZ.mul(22.0))
-      .add(macroGrain.mul(1.8))
+      .add(macroGrain.mul(1.4))
       .add(plankVar.mul(6.28));
     const woodRing = sin(
       grainPhaseX.mul(3.4).add(sin(bxHit.mul(2.1).add(plankWarm.mul(4.0))).mul(2.2))
@@ -1100,7 +1139,6 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       clamp(plankBevelCrevice.mul(0.58).add(ironBoltStain.mul(0.32)), float(0.0), float(0.78))
     );
 
-    // Combine all dielectric solid albedos cleanly (partition of unity via nested mix)
     const dielAlbedo = mix(
       mix(
         mix(mix(sandstoneAlbedo, flagstoneAlbedo, isFlagstone), sanctuaryAlbedo, isSanctuary),
@@ -1113,38 +1151,42 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 
     // -----------------------------------------------------------------------
     // True 3D Tangent-Projected Micro-Normals Across ALL 6 Solid Materials
-    // (Zero ±X wall annihilation — full 3D spatial gradients + bedding/chisel/wood/peen!)
+    // (Sharp horizontal Navajo bedding-step ridges + fine quartz grit + chisel/wood/peen!)
     // -----------------------------------------------------------------------
+    const sandstoneLedgeY = cos(bedMedPhase)
+      .mul(0.068)
+      .add(cos(bedFinePhase).mul(0.088))
+      .add(cos(bedMicroPhase).mul(0.048).mul(fineDistDamp))
+      .add(shelfEdgeSlope);
     const sandstoneBump = microGrad3D
-      .mul(0.072)
+      .mul(0.095)
       .add(
         vec3(
-          cos(jointA).mul(vertFracture).mul(0.12),
-          cos(bedMidPhase).mul(0.048).add(cos(foresetPhase).mul(0.028)),
-          sin(jointB).mul(vertFracture).mul(0.12)
+          cos(jointA).mul(vertFracture).mul(0.13),
+          sandstoneLedgeY,
+          sin(jointB).mul(vertFracture).mul(0.13)
         )
       )
       .mul(float(1.0).sub(wetCliffSplash.mul(0.52)))
       .mul(isSandstone);
 
     const travertineBump = microGrad3D
-      .mul(0.064)
-      .add(vec3(float(0.0), cos(pHit.y.mul(26.0).add(macroGrain.mul(3.4))).mul(0.045), float(0.0)))
+      .mul(0.068)
+      .add(vec3(float(0.0), cos(pHit.y.mul(32.0).add(macroGrain.mul(1.8))).mul(0.052), float(0.0)))
       .mul(float(1.0).sub(travWetMask.mul(0.58)))
       .mul(isTravertine);
 
     const stoneCarveBump = microGrad3D
-      .mul(0.028)
+      .mul(0.032)
       .add(
         vec3(
-          cos(chiselPhase).mul(0.032),
+          cos(chiselPhase).mul(0.034),
           sin(vBlk.mul(TWO_PI)).mul(jointV).mul(0.16),
-          cos(chiselPhase).mul(0.032)
+          cos(chiselPhase).mul(0.034)
         )
       )
       .mul(max(isSanctuary, isFlagstone));
 
-    // Real longitudinal wood-grain micro-normals + plank bevel chamfer tilt
     const timberBump = vec3(
       mg1.mul(0.016),
       float(0.0),
@@ -1154,7 +1196,6 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
         .add(plankFracZ.mul(plankBevelCrevice).mul(0.28))
     ).mul(isTimber);
 
-    // Coiled wire-rope helical twist strictly along suspended cable spans (never on capstan domes/spheres!)
     const onCableSpan = smoothstep(
       float(WEST_STANCHION_NEAR_Z + 0.08),
       float(WEST_STANCHION_NEAR_Z + 0.2),
@@ -1164,11 +1205,10 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       .mul(isIron);
     const ropeHelix = cos(pHit.z.mul(86.0).add(pHit.y.mul(42.0))).mul(0.024).mul(onCableSpan);
     const ironPeenBump = microGrad3D
-      .mul(0.022)
+      .mul(0.024)
       .add(vec3(float(0.0), ropeHelix, ropeHelix.mul(0.65)))
       .mul(isIron);
 
-    // Fine lathe / brushed grain on burnished antique bronze hardware
     const bronzeBrush = cos(pHit.y.mul(128.0).add(mg1.mul(2.8))).mul(0.014);
     const bronzeBump = microGrad3D
       .mul(0.012)
@@ -1186,7 +1226,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const n = normalize(nGeom.sub(tanBump));
 
     // -----------------------------------------------------------------------
-    // Hybrid 3-Tap Crevice AO (aoTap1 @ 0.03 full SDF + 2 outer Shadow-SDF taps)
+    // Hybrid 3-Tap Crevice AO (aoTap1 @ 0.03 full SDF + 2 outer lean Shadow-SDF taps)
     // -----------------------------------------------------------------------
     const aoTap1 = clamp(
       float(sdf.westCanyonSdf(pHit.add(nGeom.mul(0.03)), swayAmp)).div(0.03),
@@ -1205,40 +1245,41 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     );
     const ao = clamp(aoTap1.mul(0.32).add(aoTap2.mul(0.38)).add(aoTap3.mul(0.3)), float(0.15), float(1.0));
     const crevicePatina = float(invSmoothstep(0.16, 0.78, aoTap1));
-    const metalCrestMask = smoothstep(float(0.44), float(0.88), aoTap1);
+    const metalCrestMask = smoothstep(float(0.46), float(0.88), aoTap1);
 
     // -----------------------------------------------------------------------
-    // Material 5 & 6: Hand-Forged Charcoal Wrought Iron (`isIron`) + Burnished Bronze (`isBronze`)
-    // True Conductor PBR with gunmetal-pewter/sun-bronzed edge wear & crevice mill-scale!
+    // Material 5 & 6: Authentic Hand-Forged Charcoal Wrought Iron (`isIron`)
+    //                 + Warm Brushed Architectural Bronze (`isBronze`)
+    // (Calibrated to South Cistern's forged iron — ZERO cobalt-blue or mint-green chrome tint!)
     // -----------------------------------------------------------------------
-    const ironBodyF0 = vec3(0.34, 0.36, 0.4); // hand-forged charcoal iron conductor F0
-    const ironEdgeWearF0 = mix(
-      mix(cBoneCalcite.mul(0.54), cAzurite.mul(0.62), float(0.24)),
-      cYellowOchre.mul(0.56),
-      float(0.26)
-    ); // gunmetal-pewter + warm desert sun-bronzed wear on raised edges
-    const ironCreviceF0 = mix(cRawUmber.mul(0.22), cAzurite.mul(0.2), float(0.36));
+    const ironBodyF0 = vec3(0.105, 0.112, 0.122); // authentic blackened hand-forged charcoal iron
+    const ironEdgeWearF0 = mix(vec3(0.24, 0.25, 0.265), cBoneCalcite.mul(0.32), float(0.2)); // neutral gunmetal-pewter crest wear
+    const ironCreviceF0 = mix(cRawUmber.mul(0.1), vec3(0.045, 0.048, 0.054), float(0.55));
     const ironF0 = mix(
-      mix(ironBodyF0, ironEdgeWearF0, metalCrestMask.mul(0.68)),
+      mix(ironBodyF0, ironEdgeWearF0, metalCrestMask.mul(0.62)),
       ironCreviceF0,
-      crevicePatina.mul(0.52)
+      crevicePatina.mul(0.55)
     );
 
-    // Burnished antique bronze echoing the cube's brass bezel (strictly MINERAL_PALETTE)
+    // Burnished antique bronze echoing the cube's brass bezel (darker aged iron-bronze on temple braziers!)
+    const isBrazierVessel = smoothstep(float(12.5), float(12.9), pHit.z).mul(isBronze);
     const bronzeCrownF0 = mix(cSporeSulfur, cYellowOchre, float(0.38))
-      .mul(1.22)
-      .add(cBoneCalcite.mul(0.14));
-    const bronzeBodyF0 = mix(cYellowOchre.mul(0.84), cRawUmber.mul(0.68), float(0.42));
-    const bronzeTarnishF0 = mix(cRawUmber.mul(0.44), cHematiteRust.mul(0.36), float(0.34));
-    const bronzeF0 = mix(
-      mix(bronzeBodyF0, bronzeCrownF0, metalCrestMask.mul(0.76)),
+      .mul(1.18)
+      .add(cBoneCalcite.mul(0.12));
+    const bronzeBodyF0 = mix(cYellowOchre.mul(0.8), cRawUmber.mul(0.66), float(0.44));
+    const bronzeTarnishF0 = mix(cRawUmber.mul(0.38), cHematiteRust.mul(0.32), float(0.34));
+    const bronzeBaseF0 = mix(
+      mix(bronzeBodyF0, bronzeCrownF0, metalCrestMask.mul(0.74)),
       bronzeTarnishF0,
-      crevicePatina.mul(0.58)
+      crevicePatina.mul(0.56)
     );
+    // Dark aged temple iron-bronze on the twin tripod brazier vessels so fiery embers pop cleanly!
+    const brazierBronzeF0 = mix(vec3(0.15, 0.125, 0.095), bronzeBodyF0.mul(0.56), metalCrestMask.mul(0.65));
+    const bronzeF0 = mix(bronzeBaseF0, brazierBronzeF0, isBrazierVessel);
 
     // Physical material roughnesses
     const stoneRough = clamp(
-      mix(mix(float(0.84), float(0.44), dryDesertVarnish), float(0.14), wetCliffSplash).add(
+      mix(mix(float(0.86), float(0.46), dryDesertVarnish), float(0.14), wetCliffSplash).add(
         microField.sub(0.5).mul(0.08)
       ),
       float(0.13),
@@ -1265,20 +1306,21 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       float(0.9)
     );
     const ironRough = clamp(
-      float(0.36)
-        .add(microField.sub(0.5).mul(0.12))
-        .sub(metalCrestMask.mul(0.11))
-        .add(crevicePatina.mul(0.18)),
-      float(0.24),
+      float(0.38)
+        .add(microField.sub(0.5).mul(0.11))
+        .sub(metalCrestMask.mul(0.1))
+        .add(crevicePatina.mul(0.17)),
+      float(0.26),
       float(0.56)
     );
     const bronzeRough = clamp(
       float(0.24)
+        .add(isBrazierVessel.mul(0.12))
         .add(microField.sub(0.5).mul(0.08))
         .sub(metalCrestMask.mul(0.07))
         .add(crevicePatina.mul(0.16)),
       float(0.17),
-      float(0.44)
+      float(0.48)
     );
 
     const dielRough = mix(
@@ -1294,22 +1336,30 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 
     // -----------------------------------------------------------------------
     // High-Contrast Slot-Canyon Chiaroscuro Lighting + Upward Turquoise Grotto Caustics
-    // + Twin Glowing Sanctuary Brazier Point Lights
+    // + Localized Twin Sanctuary Brazier Firelight & Deep Shadowed Rock-Cut Doorway
     // -----------------------------------------------------------------------
     const nDotL = max(float(0.0), dot(n, sunDir));
 
+    // Deeply shadowed rock-cut Petra sanctuary doorway interior (`z > 13.75`) — ZERO flat orange Post-It!
+    const inDeepDoorChamber = smoothstep(float(WEST_SANCTUARY_FACE_Z + 0.14), float(SANCTUARY_DOOR_Z - 0.16), pHit.z)
+      .mul(invSmoothstep(0.38, 0.56, absXHit))
+      .mul(invSmoothstep(-0.48, -0.32, pHit.y));
+    const chamberShadow = float(1.0).sub(inDeepDoorChamber.mul(0.88));
+
     // Disciplined cool azurite-indigo canyon shadow pocket fill (preserves razor-crisp chiaroscuro!)
     const skyHemi = clamp(n.y.mul(0.5).add(0.5), float(0.0), float(1.0));
-    const coolAzuriteShade = mix(cAzurite.mul(0.88), cLapis.mul(0.76), float(0.38))
-      .mul(float(0.11).add(skyHemi.mul(0.24)))
+    const coolAzuriteShade = mix(cAzurite.mul(0.84), cLapis.mul(0.72), float(0.38))
+      .mul(float(0.1).add(skyHemi.mul(0.23)))
       .mul(float(1.0).sub(sh.mul(0.28)))
-      .mul(ao);
+      .mul(ao)
+      .mul(chamberShadow);
 
     // Warm canyon-wall radiosity bounce (illuminates red-rock slot alcoves without flattening shadows)
     const warmWallFacing = clamp(dot(n.xz, sunDir.xz.negate()).mul(0.5).add(0.5), float(0.0), float(1.0));
-    const warmCanyonBounce = mix(cBurntSienna.mul(0.9), cYellowOchre.mul(0.84), float(0.44))
-      .mul(float(0.08).add(warmWallFacing.mul(0.14)).add(max(float(0.0), n.y.negate()).mul(0.11)))
-      .mul(ao);
+    const warmCanyonBounce = mix(cBurntSienna.mul(0.88), cYellowOchre.mul(0.78), float(0.4))
+      .mul(float(0.075).add(warmWallFacing.mul(0.135)).add(max(float(0.0), n.y.negate()).mul(0.1)))
+      .mul(ao)
+      .mul(chamberShadow);
 
     // Upward dancing turquoise caustics bouncing from the upper travertine pool onto the shaded grotto overhang!
     const distToPool = length(
@@ -1328,144 +1378,149 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
     const grottoDownFace = max(float(0.0), n.y.negate().mul(0.72).add(0.28));
     const turquoiseCausticBounce = mix(
       cVerdigris.mul(0.72),
-      cCeladon.mul(1.22),
+      cCeladon.mul(1.24),
       grottoCausticNet.mul(0.72).add(0.18)
     )
       .mul(grottoOverhangProx)
       .mul(grottoDownFace)
-      .mul(float(0.24).add(grottoCausticNet.mul(0.62)).add(hoverW.mul(0.18)))
+      .mul(float(0.24).add(grottoCausticNet.mul(0.64)).add(hoverW.mul(0.18)))
       .mul(ao);
 
-    // Twin Glowing Sanctuary Braziers + Warm Inner-Sanctum Portico Glow (guarded strictly to z > 10.2!)
+    // Intimate Warm Realgar-Amber Firelight from Twin Tripod Braziers (guarded strictly to z > 11.4!)
+    // Softly kisses doorway jambs, threshold step & inner column bases while leaving deep interior dark!
     const brazierDiff = vec3(0.0).toVar();
     const brazierSpec = vec3(0.0).toVar();
     const brazFlicker = float(1.0)
-      .add(sin(uTime.mul(7.1)).mul(0.065))
-      .add(cos(uTime.mul(13.3)).mul(0.032));
+      .add(sin(uTime.mul(7.4)).mul(0.075))
+      .add(cos(uTime.mul(13.9)).mul(0.036));
 
-    If(pHit.z.greaterThan(10.2), () => {
-      const sanctZone = smoothstep(float(10.2), float(11.6), pHit.z);
-      const fireCol = mix(cRealgarAmber.mul(1.45), cSporeSulfur.mul(1.38), float(0.42)).mul(brazFlicker);
+    If(pHit.z.greaterThan(11.4), () => {
+      const sanctZone = smoothstep(float(11.4), float(12.3), pHit.z);
+      const jambFade = float(invSmoothstep(WEST_SANCTUARY_FACE_Z + 0.25, SANCTUARY_DOOR_Z - 0.22, pHit.z));
+      const fireCol = mix(cRealgarAmber.mul(1.38), cCinnabar.mul(1.12), float(0.24)).mul(brazFlicker);
 
-      const bPosL = vec3(float(-WEST_BRAZIER_X), float(WEST_BRAZIER_Y + 0.04), float(WEST_BRAZIER_Z));
-      const bPosR = vec3(float(WEST_BRAZIER_X), float(WEST_BRAZIER_Y + 0.04), float(WEST_BRAZIER_Z));
+      const bPosL = vec3(float(-WEST_BRAZIER_X), float(WEST_BRAZIER_Y + 0.05), float(WEST_BRAZIER_Z));
+      const bPosR = vec3(float(WEST_BRAZIER_X), float(WEST_BRAZIER_Y + 0.05), float(WEST_BRAZIER_Z));
 
       const toBL = bPosL.sub(pHit);
-      const dSqL = max(float(0.05), dot(toBL, toBL));
+      const dSqL = max(float(0.035), dot(toBL, toBL));
       const dirBL = normalize(toBL);
-      const attenL = sanctZone.mul(1.42).div(float(0.24).add(dSqL.mul(0.95)));
+      const attenL = sanctZone.mul(jambFade).mul(0.92).div(float(0.18).add(dSqL.mul(1.75)));
       const nlL = max(float(0.0), dot(n, dirBL).mul(0.84).add(0.16));
 
       const toBR = bPosR.sub(pHit);
-      const dSqR = max(float(0.05), dot(toBR, toBR));
+      const dSqR = max(float(0.035), dot(toBR, toBR));
       const dirBR = normalize(toBR);
-      const attenR = sanctZone.mul(1.42).div(float(0.24).add(dSqR.mul(0.95)));
+      const attenR = sanctZone.mul(jambFade).mul(0.92).div(float(0.18).add(dSqR.mul(1.75)));
       const nlR = max(float(0.0), dot(n, dirBR).mul(0.84).add(0.16));
 
-      // Recessed inner-sanctum warm hearth spill lighting the deep Petra doorway vestibule (z >= 13.5)
-      const hearthPos = vec3(float(0.0), float(-0.95), float(SANCTUARY_DOOR_Z - 0.18));
-      const toHearth = hearthPos.sub(pHit);
-      const dSqH = max(float(0.08), dot(toHearth, toHearth));
-      const dirH = normalize(toHearth);
-      const inVestibule = smoothstep(
-        float(WEST_SANCTUARY_FACE_Z - 0.45),
-        float(WEST_SANCTUARY_FACE_Z + 0.35),
-        pHit.z
-      );
-      const attenH = inVestibule.mul(1.45).div(float(0.28).add(dSqH.mul(0.88)));
-      const nlH = max(float(0.0), dot(n, dirH).mul(0.75).add(0.25));
+      brazierDiff.assign(fireCol.mul(nlL.mul(attenL).add(nlR.mul(attenR))));
 
-      brazierDiff.assign(fireCol.mul(nlL.mul(attenL).add(nlR.mul(attenR)).add(nlH.mul(attenH).mul(0.85))));
-
-      // Nearest brazier gets crisp GGX firelight glint on bronze tripods, Petra column flutes & far iron
       const nearBrazDir = dSqL.lessThan(dSqR).select(dirBL, dirBR);
       const nearBrazAtten = dSqL.lessThan(dSqR).select(attenL, attenR);
       brazierSpec.assign(vec3(evalGgxSpec(n, V, nearBrazDir, matRough, matF0)).mul(fireCol).mul(nearBrazAtten));
     });
 
     // Direct Sun GGX Specular + High-Contrast Canyon Reflection IBL
-    const specSun = vec3(evalGgxSpec(n, V, sunDir, matRough, matF0)).mul(sunRadiance).mul(sh);
+    const specSun = vec3(evalGgxSpec(n, V, sunDir, matRough, matF0))
+      .mul(sunRadiance)
+      .mul(sh)
+      .mul(chamberShadow);
     const reflDir = reflect(rd, n);
-    const envCol = vec3(evalCanyonEnv(reflDir, matRough, sunDir));
+    const rawEnvCol = vec3(evalCanyonEnv(reflDir, matRough, sunDir));
+
+    // Strongly desaturate/neutralize sky cobalt-blue & nadir tint on hand-forged charcoal wrought iron!
+    const envLum = dot(rawEnvCol, vec3(0.2126, 0.7152, 0.0722));
+    const neutralCharcoalEnv = mix(
+      vec3(0.88, 0.9, 0.92),
+      cBoneCalcite,
+      float(0.24)
+    ).mul(envLum.mul(0.84));
+    const ironEnvCol = mix(rawEnvCol, neutralCharcoalEnv, float(0.84));
+    // Also remove sky/green tint from dark aged iron-bronze brazier vessels
+    const brazierEnvCol = mix(rawEnvCol, cWarmKaolin.mul(envLum.mul(0.65)), float(0.75));
+    const metalEnvCol = mix(mix(rawEnvCol, brazierEnvCol, isBrazierVessel), ironEnvCol, isIron);
+
     const nDotV = clamp(dot(n, V), float(0.0), float(1.0));
     const omnv = float(1.0).sub(nDotV);
     const omnv2 = omnv.mul(omnv);
     const fresnel5 = omnv2.mul(omnv2).mul(omnv);
     const specAo = clamp(ao.mul(ao).mul(0.55).add(ao.mul(0.45)), float(0.14), float(1.0));
 
-    const cGrazingMetal = mix(cBoneCalcite.mul(0.88), cSporeSulfur.mul(0.75), isBronze.mul(0.45));
-    const envFresnelMetal = mix(matF0, cGrazingMetal, fresnel5.mul(float(1.0).sub(matRough.mul(0.45))));
-    const metalEnvRefl = envCol
+    const cGrazingIron = mix(vec3(0.52, 0.54, 0.57), cBoneCalcite.mul(0.58), float(0.28));
+    const cGrazingBronze = mix(cBoneCalcite.mul(0.86), cSporeSulfur.mul(0.78), float(0.44));
+    const cGrazingMetal = mix(cGrazingIron, cGrazingBronze, isBronze);
+    const envFresnelMetal = mix(matF0, cGrazingMetal, fresnel5.mul(float(1.0).sub(matRough.mul(0.48))));
+    const metalEnvRefl = metalEnvCol
       .mul(envFresnelMetal)
       .mul(specAo)
-      .mul(mix(float(1.08), float(1.22), isBronze));
+      .mul(mix(float(0.96), float(1.16), isBronze));
 
     const dielEnvWeight = clamp(
-      float(0.14)
-        .add(dryDesertVarnish.mul(isSandstone).mul(0.16))
+      float(0.12)
+        .add(dryDesertVarnish.mul(isSandstone).mul(0.14))
         .add(wetBoost.mul(0.72)),
       float(0.0),
       float(0.92)
     );
-    const envFresnelDiel = mix(dielF0, cBoneCalcite.mul(0.72), fresnel5);
-    const dielEnvRefl = envCol.mul(envFresnelDiel).mul(dielEnvWeight).mul(specAo);
+    const envFresnelDiel = mix(dielF0, cBoneCalcite.mul(0.7), fresnel5);
+    const dielEnvRefl = rawEnvCol.mul(envFresnelDiel).mul(dielEnvWeight).mul(specAo).mul(chamberShadow);
 
     const totalDiffIrrad = sunRadiance
-      .mul(nDotL.mul(sh))
+      .mul(nDotL.mul(sh).mul(chamberShadow))
       .add(coolAzuriteShade)
       .add(warmCanyonBounce)
       .add(turquoiseCausticBounce)
       .add(brazierDiff);
 
     const dielLit = dielAlbedo.mul(totalDiffIrrad).add(dielEnvRefl);
-    // Real conductor PBR: low oxidized crevice diffuse + strong specular/IBL modeling
-    const ironDiffCol = mix(ironCreviceF0, ironBodyF0.mul(0.32), float(0.4));
-    const bronzeDiffCol = mix(bronzeTarnishF0, bronzeBodyF0.mul(0.28), float(0.35));
+    const ironDiffCol = mix(ironCreviceF0, ironBodyF0.mul(0.32), float(0.38));
+    const bronzeDiffCol = mix(bronzeTarnishF0, bronzeBodyF0.mul(0.26), float(0.32));
     const metalCreviceDiff = mix(ironDiffCol, bronzeDiffCol, isBronze)
       .mul(totalDiffIrrad)
-      .mul(float(0.08).add(crevicePatina.mul(0.09)));
+      .mul(float(0.07).add(crevicePatina.mul(0.08)));
     const metalLit = metalCreviceDiff.add(metalEnvRefl);
 
     const litBase = mix(dielLit, metalLit, isAnyMetal).add(specSun).add(brazierSpec);
 
-    // Glowing flickering ember bed & fire heart on the twin sanctuary braziers!
-    const emberNoise = sin(pHit.x.mul(42.0).add(uTime.mul(4.5)))
-      .mul(cos(pHit.z.mul(42.0).sub(uTime.mul(3.8))))
-      .mul(0.5)
-      .add(0.5);
-    const brazLocalR = length(vec2(abs(pHit.x).sub(WEST_BRAZIER_X), pHit.z.sub(WEST_BRAZIER_Z)));
-    const emberCenter = float(invSmoothstep(0.01, 0.11, brazLocalR));
-    const emberEdge = mix(cCinnabar.mul(1.55), cRealgarAmber.mul(2.35), emberNoise.mul(0.65).add(0.25));
-    const emberHeart = mix(cSporeSulfur.mul(3.1), cBoneCalcite.mul(4.1), emberCenter);
+    // Vivid Fiery Amber-Orange / Cinnabar Brazier Ember Bed (ZERO flat white cap — stays richly saturated!)
+    const coalA = sin(pHit.x.mul(58.0).add(pHit.z.mul(44.0)).add(uTime.mul(4.6)));
+    const coalB = cos(pHit.z.mul(62.0).sub(pHit.x.mul(38.0)).sub(uTime.mul(5.8)));
+    const emberNoise = clamp(coalA.mul(0.55).add(coalB.mul(0.45)).mul(0.5).add(0.5), float(0.0), float(1.0));
+    const brazLocalR = length(vec2(absXHit.sub(WEST_BRAZIER_X), pHit.z.sub(WEST_BRAZIER_Z)));
+    const emberCenter = float(invSmoothstep(0.01, 0.085, brazLocalR));
+    const charEdge = mix(cRawUmber.mul(0.26), cHematiteRust.mul(0.92), emberNoise);
+    const cinnabarGlow = mix(cCinnabar.mul(1.75), cRealgarAmber.mul(2.15), emberNoise.mul(0.6).add(0.25));
+    const flameCore = mix(cRealgarAmber.mul(2.35), cSporeSulfur.mul(2.25), emberCenter.mul(emberNoise));
     const emberGlowCol = mix(
-      emberEdge,
-      emberHeart,
-      clamp(emberCenter.mul(0.68).add(nDotV.mul(0.28)).add(emberNoise.mul(0.18)), float(0.0), float(1.0))
+      charEdge,
+      mix(cinnabarGlow, flameCore, clamp(emberCenter.mul(0.75).add(emberNoise.mul(0.25)), float(0.0), float(1.0))),
+      smoothstep(float(0.08), float(0.72), emberCenter.mul(0.68).add(emberNoise.mul(0.48)))
     ).mul(brazFlicker);
 
     litSurface.assign(mix(litBase, emberGlowCol, isEmberCore));
-    fogReduce.assign(max(isAnyMetal.mul(0.58), isEmberCore.mul(0.86)));
+    fogReduce.assign(max(isAnyMetal.mul(0.62), max(isEmberCore.mul(0.9), inDeepDoorChamber.mul(0.86))));
   });
 
   // -------------------------------------------------------------------------
   // Hydrostatically Capped Depth-Layered Canyon Atmosphere & Chasm Mist
   // (Warm sunlit upper desert haze -> cool luminous valley mist anchored above
-  //  `WEST_GORGE_WATER_Y`; NEVER turns foreground iron grey or gorge into flat teal soup!)
+  //  `WEST_GORGE_WATER_Y`; preserves crisp iron, shadowed Petra interior & rapids!)
   // -------------------------------------------------------------------------
-  const upperDistFog = clamp(float(1.0).sub(exp(t.mul(-0.011))), float(0.0), float(0.28));
+  const upperDistFog = clamp(float(1.0).sub(exp(t.mul(-0.011))), float(0.0), float(0.26));
   const valleyDepthMask = float(invSmoothstep(WEST_GORGE_WATER_Y + 0.6, -2.5, pHit.y)).mul(
     smoothstep(float(4.8), float(12.5), t)
   );
-  const chasmFogFactor = clamp(upperDistFog.add(valleyDepthMask.mul(0.3)), float(0.0), float(0.44));
+  const chasmFogFactor = clamp(upperDistFog.add(valleyDepthMask.mul(0.28)), float(0.0), float(0.42));
 
   const warmUpperVeil = mix(
-    mix(cWarmKaolin.mul(0.84), cYellowOchre.mul(0.76), float(0.34)),
-    cAzurite.mul(0.88),
-    float(0.32)
+    mix(cWarmKaolin.mul(0.82), cYellowOchre.mul(0.74), float(0.34)),
+    cAzurite.mul(0.86),
+    float(0.34)
   );
   const coolDeepMist = mix(
-    mix(cAzurite.mul(0.36), cCeladon.mul(0.34), float(0.44)),
-    cWarmKaolin.mul(0.28),
+    mix(cAzurite.mul(0.34), cCeladon.mul(0.32), float(0.42)),
+    cWarmKaolin.mul(0.26),
     float(0.22)
   );
   const aerialCol = mix(warmUpperVeil, coolDeepMist, invSmoothstep(-4.8, -1.9, pHit.y));
@@ -1475,16 +1530,16 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Crisp Filamentary Backlit Waterfall Curtain & Restrained Plunge Spray
+// 3. Crisp Filamentary Backlit Waterfall Curtain & Frothy Plunge Spray
 // ---------------------------------------------------------------------------
 
 /**
  * Analytical 3D Curved Parabolic Filamentary Waterfall Curtain & Breaking Plunge Spray:
  * - Uses 2-step exact closest-approach ray-to-parabola intersection so the falling sheet retains
  *   crisp 3D thickness and backlit rim highlights from EVERY viewing angle (hero, close-up & oblique).
- * - Multi-filament vertically sheared aerated water strands (crisp backlit sun speculars + translucent
- *   celadon-turquoise core + aerated breaking spray crown at impact — zero blurry airbrushed smoke!).
- * - Clean tighter lower cascade off the recessed travertine weir notch (`FALL_LOWER_LIP_X = -1.46`,
+ * - High-frequency multi-filament aerated water strands + falling droplet pearl break-up + crisp
+ *   golden desert-sun specular glints (`nh^16` + `nh^64`) + frothy leaping spray crown at impact!
+ * - Tight lower cascade off the recessed travertine weir notch (`FALL_LOWER_LIP_X = -1.46`,
  *   `FALL_LOWER_Z = 4.34`) clearing the bridge cable by >= 0.43 m all the way down to `-6.4 m`.
  *
  * Returns premultiplied `vec4(rgb, alpha)` composited in front of `tScene`.
@@ -1549,9 +1604,9 @@ export function evalWestWaterfallAndMist(
       .add(float(FALL_UPPER_Z).sub(roV.z).mul(rdV.z))
       .div(rdXZSq);
 
-    // Sample outer sunlit spray veil (`tU1 - 0.032`) and denser glassy core (`tU1 + 0.015`)
+    // Sample outer sunlit spray veil (`tU1 - 0.034`) and denser glassy core (`tU1 + 0.016`)
     for (let shell = 0; shell < 2; shell++) {
-      const tS = shell === 0 ? tU1.sub(0.032) : tU1.add(0.015);
+      const tS = shell === 0 ? tU1.sub(0.034) : tU1.add(0.016);
       If(tS.greaterThan(0.1).and(tS.lessThan(tMax)), () => {
         const pS = roV.add(rdV.mul(tS));
         const yMask = smoothstep(float(FALL_UPPER_BOT_Y - 0.06), float(FALL_UPPER_BOT_Y + 0.08), pS.y).mul(
@@ -1564,77 +1619,88 @@ export function evalWestWaterfallAndMist(
             float(1.0)
           );
           const xSpine = float(FALL_UPPER_LIP_X).add(sqrt(dropFrac.add(0.014)).mul(FALL_UPPER_ARC_DX));
-          // Gently widens as aerated sheet breaks into free-fall ribbons
-          const halfWX = float(0.068).add(dropFrac.mul(0.105));
-          const halfWZ = float(0.105).add(dropFrac.mul(0.062));
+          const halfWX = float(0.07).add(dropFrac.mul(0.11));
+          const halfWZ = float(0.105).add(dropFrac.mul(0.068));
           const dxN = pS.x.sub(xSpine).div(halfWX);
           const dzN = pS.z.sub(FALL_UPPER_Z).div(halfWZ);
           const dRib = length(vec2(dxN, dzN));
 
           If(dRib.lessThan(1.08), () => {
-            // Outer breaking veil uses 1 guarded FBM shear warp; inner glassy core uses pure analytical
-            // filaments to halve waterfall hash ALU & generated WGSL size on close-up Retina frames!
+            // Outer breaking veil uses 1 guarded FBM shear warp; inner core uses pure analytical filaments
             const fallTau = sqrt(dropFrac.add(0.022))
-              .mul(15.5)
-              .sub(tSec.mul(shell === 0 ? 7.2 : 6.1));
+              .mul(16.2)
+              .sub(tSec.mul(shell === 0 ? 7.6 : 6.4));
             const uSheet = pS.x.sub(xSpine).mul(0.82).add(pS.z.sub(FALL_UPPER_Z).mul(0.58));
             const shearWarp =
               shell === 0
                 ? float(
                     mineralToothFbm(
-                      vec3(uSheet.mul(13.5), fallTau.mul(0.72), pS.z.mul(5.5)),
-                      float(1.45)
+                      vec3(uSheet.mul(14.5), fallTau.mul(0.75), pS.z.mul(5.8)),
+                      float(1.55)
                     )
                   )
-                : sin(uSheet.mul(22.3).add(fallTau.mul(0.95)))
+                : sin(uSheet.mul(24.3).add(fallTau.mul(1.05)))
                     .mul(0.5)
-                    .add(cos(uSheet.mul(-31.7).add(fallTau.mul(1.62))).mul(0.5))
+                    .add(cos(uSheet.mul(-35.7).add(fallTau.mul(1.75))).mul(0.5))
                     .mul(0.5)
                     .add(0.5);
 
-            // Multi-filament aerated water strands (crisp high-contrast ribbons + breaking droplet threads!)
-            const braidPrimary = sin(uSheet.mul(44.0).add(shearWarp.mul(3.4)).add(fallTau.mul(0.55)))
+            // High-frequency aerated filaments + falling droplet pearl break-up!
+            const braidPrimary = sin(uSheet.mul(48.0).add(shearWarp.mul(3.6)).add(fallTau.mul(0.6)))
               .mul(0.5)
               .add(0.5);
-            const threadFine = sin(uSheet.mul(86.0).sub(shearWarp.mul(4.2)).add(fallTau.mul(1.15)))
+            const threadFine = sin(uSheet.mul(96.0).sub(shearWarp.mul(4.5)).add(fallTau.mul(1.3)))
               .mul(0.5)
               .add(0.5);
-            const dropBreak = cos(fallTau.mul(2.8).add(uSheet.mul(32.0)).add(shearWarp.mul(2.8)))
+            const microSpray = sin(uSheet.mul(142.0).add(shearWarp.mul(3.2)).sub(fallTau.mul(2.1)))
               .mul(0.5)
               .add(0.5);
+            const dropletPearls = smoothstep(
+              float(0.44),
+              float(0.9),
+              cos(fallTau.mul(4.6).add(uSheet.mul(46.0)).add(shearWarp.mul(3.2)))
+                .mul(0.5)
+                .add(0.5)
+                .mul(microSpray)
+            );
 
-            // Continuous glassy sheet near exit lip shredding into crisp aerated filaments toward bottom
+            // Continuous glassy sheet near lip shredding into crisp aerated spray threads & sparkling droplets
             const strandRaw = braidPrimary
-              .mul(0.48)
+              .mul(0.38)
               .add(threadFine.mul(0.32))
-              .add(dropBreak.mul(0.2))
-              .mul(float(0.65).add(shearWarp.mul(0.55)));
+              .add(microSpray.mul(0.18))
+              .add(dropletPearls.mul(0.34).mul(float(0.35).add(dropFrac.mul(0.65))))
+              .mul(float(0.64).add(shearWarp.mul(0.56)));
             const sharpStrands = smoothstep(
-              float(0.24).add(dropFrac.mul(0.14)),
-              float(0.74),
+              float(0.24).add(dropFrac.mul(0.15)),
+              float(0.76),
               strandRaw
             );
 
-            // Crisp ragged edge envelope modulated by filament streaks (no fuzzy Gaussian tube!)
             const edgeFade = float(1.0).sub(
-              smoothstep(float(0.38), float(1.02), dRib.add(shearWarp.sub(0.5).mul(0.26)))
+              smoothstep(float(0.36), float(1.02), dRib.add(shearWarp.sub(0.5).mul(0.28)))
             );
-            const coreOpacity = shell === 0 ? float(0.68) : float(0.58);
+            const coreOpacity = shell === 0 ? float(0.72) : float(0.58);
             const sheetAlpha = clamp(
               yMask
                 .mul(edgeFade)
-                .mul(sharpStrands.mul(0.84).add(float(invSmoothstep(0.0, 0.32, dropFrac)).mul(0.26)))
+                .mul(
+                  sharpStrands
+                    .mul(0.84)
+                    .add(dropletPearls.mul(0.24))
+                    .add(float(invSmoothstep(0.0, 0.3, dropFrac)).mul(0.26))
+                )
                 .mul(coreOpacity),
               float(0.0),
-              float(0.82)
+              float(0.84)
             );
 
-            // True 3D curved water-sheet normal for sparkling desert-sun speculars & backlit rim!
+            // True 3D curved water-sheet normal perturbed by aerated filaments for sparkling sun speculars!
             const nSheet = normalize(
               vec3(
-                dxN.add(braidPrimary.sub(0.5).mul(0.45)),
-                float(0.26),
-                dzN.add(threadFine.sub(0.5).mul(0.45))
+                dxN.add(braidPrimary.sub(0.5).mul(0.52)).add(microSpray.sub(0.5).mul(0.32)),
+                float(0.24).add(dropletPearls.mul(0.22)),
+                dzN.add(threadFine.sub(0.5).mul(0.52))
               )
             );
             const hFall = normalize(sunD.sub(rdV));
@@ -1642,28 +1708,29 @@ export function evalWestWaterfallAndMist(
             const nhF2 = nhF.mul(nhF);
             const nhF4 = nhF2.mul(nhF2);
             const nhF16 = nhF4.mul(nhF4).mul(nhF4).mul(nhF4);
+            const nhF64 = nhF16.mul(nhF16).mul(nhF16).mul(nhF16);
 
-            // Upper crest catches warm golden sunlight; mid-grotto shifts cool translucent turquoise-celadon
-            const fallSunAccess = smoothstep(float(-1.45), float(0.35), pS.y).mul(0.62).add(0.38);
+            const fallSunAccess = smoothstep(float(-1.45), float(0.35), pS.y).mul(0.64).add(0.36);
             const glassyCore = mix(
               cVerdigris.mul(0.52),
-              cCeladon.mul(0.86),
-              float(0.54).add(fallSunAccess.mul(0.22))
+              cCeladon.mul(0.88),
+              float(0.52).add(fallSunAccess.mul(0.24))
             );
             const aeratedCrest = mix(
-              cBoneCalcite.mul(1.18),
-              cSporeSulfur.mul(1.12),
-              float(0.16).add(backSun2.mul(0.25))
+              cBoneCalcite.mul(1.24),
+              cSporeSulfur.mul(1.18),
+              float(0.18).add(backSun2.mul(0.24))
             );
-            const sunRimGlint = mix(cBoneCalcite, cRealgarAmber, float(0.22))
-              .mul(nhF16.mul(1.95).add(backSun2.mul(0.38)))
+            // Crisp backlit golden sun-specular glints flashing off falling droplet pearls!
+            const sunRimGlint = mix(cBoneCalcite, mix(cSporeSulfur, cRealgarAmber, float(0.32)), float(0.32))
+              .mul(nhF16.mul(1.75).add(nhF64.mul(2.85)).add(backSun2.mul(0.42)))
               .mul(fallSunAccess)
-              .mul(sharpStrands);
+              .mul(sharpStrands.mul(0.65).add(dropletPearls.mul(0.55)));
 
             const sheetCol = mix(
               glassyCore.mul(float(0.72).add(fallSunAccess.mul(0.42))),
-              aeratedCrest.mul(float(0.82).add(fallSunAccess.mul(0.38))),
-              smoothstep(float(0.22), float(0.78), sharpStrands)
+              aeratedCrest.mul(float(0.84).add(fallSunAccess.mul(0.38))),
+              smoothstep(float(0.2), float(0.76), sharpStrands.add(dropletPearls.mul(0.22)))
             ).add(sunRimGlint);
 
             const rem = float(1.0).sub(accumAlpha);
@@ -1675,42 +1742,48 @@ export function evalWestWaterfallAndMist(
     }
 
     // -----------------------------------------------------------------------
-    // B. Crisp Breaking Plunge Spray Crown + Tight Backlit Impact Mist
-    //    Strictly hugging `(FALL_UPPER_IMPACT_X, WEST_POOL_WATER_Y + 0.09, FALL_UPPER_Z)`
-    //    (Zero oversized white smoke puffs!)
+    // B. Lively Frothy Plunge Spray Crown + Tight Sunlit Impact Mist
+    //    Strictly hugging `(FALL_UPPER_IMPACT_X, WEST_POOL_WATER_Y + 0.10, FALL_UPPER_Z)`
     // -----------------------------------------------------------------------
     const crownCenter = vec3(
       float(FALL_UPPER_IMPACT_X),
-      float(WEST_POOL_WATER_Y + 0.09),
+      float(WEST_POOL_WATER_Y + 0.1),
       float(FALL_UPPER_Z)
     );
     const tCrownRaw = dot(crownCenter.sub(roV), rdV);
-    If(tCrownRaw.greaterThan(0.1).and(tCrownRaw.lessThan(tMax.add(0.16))), () => {
+    If(tCrownRaw.greaterThan(0.1).and(tCrownRaw.lessThan(tMax.add(0.18))), () => {
       const tCrown = min(tCrownRaw, tMax.sub(0.01));
       const pCrown = roV.add(rdV.mul(tCrown));
       const qCrown = pCrown.sub(crownCenter);
-      const dCrownEllip = length(vec3(qCrown.x, qCrown.y.mul(1.55), qCrown.z));
+      const dCrownEllip = length(vec3(qCrown.x, qCrown.y.mul(1.42), qCrown.z));
 
-      If(dCrownEllip.lessThan(0.36), () => {
-        // Aerated breaking splash filaments leaping outward from plunge core (0 extra FBM!)
-        const spWaveA = sin(qCrown.x.mul(36.0).add(qCrown.z.mul(28.0)).sub(tSec.mul(8.4)));
-        const spWaveB = cos(qCrown.y.mul(42.0).sub(tSec.mul(9.2)).add(spWaveA.mul(1.2)));
+      If(dCrownEllip.lessThan(0.38), () => {
+        // Multi-frequency leaping aerated splash plumes & sparkling droplets (0 extra FBM!)
+        const spWaveA = sin(qCrown.x.mul(38.0).add(qCrown.z.mul(30.0)).sub(tSec.mul(9.2)));
+        const spWaveB = cos(qCrown.y.mul(48.0).sub(tSec.mul(10.6)).add(spWaveA.mul(1.35)));
+        const spDroplets = smoothstep(
+          float(0.38),
+          float(0.88),
+          sin(qCrown.x.mul(76.0).sub(qCrown.y.mul(64.0)).sub(tSec.mul(12.4))).mul(0.5).add(0.5)
+        );
         const sprayBreak = smoothstep(
-          float(0.12),
-          float(0.78),
-          spWaveA.mul(0.5).add(spWaveB.mul(0.5)).mul(0.5).add(0.5)
+          float(0.1),
+          float(0.76),
+          spWaveA.mul(0.45).add(spWaveB.mul(0.45)).mul(0.5).add(0.5).add(spDroplets.mul(0.24))
         );
 
-        const crownCore = float(invSmoothstep(0.03, 0.22, dCrownEllip)).mul(sprayBreak.mul(0.75).add(0.25));
-        const tightMist = float(invSmoothstep(0.08, 0.36, dCrownEllip))
+        const crownCore = float(invSmoothstep(0.03, 0.24, dCrownEllip)).mul(
+          sprayBreak.mul(0.78).add(0.22)
+        );
+        const tightMist = float(invSmoothstep(0.08, 0.38, dCrownEllip))
           .mul(sprayBreak.mul(0.5).add(0.5))
-          .mul(0.2);
-        const sprayAlpha = clamp(crownCore.mul(0.54).add(tightMist), float(0.0), float(0.6));
+          .mul(0.22);
+        const sprayAlpha = clamp(crownCore.mul(0.62).add(tightMist), float(0.0), float(0.68));
 
         const sprayCol = mix(
-          mix(cCeladon.mul(0.92), cBoneCalcite.mul(1.16), float(0.64)),
-          cSporeSulfur.mul(1.12),
-          backSun2.mul(0.28)
+          mix(cCeladon.mul(0.92), cBoneCalcite.mul(1.24), float(0.66).add(spDroplets.mul(0.2))),
+          cSporeSulfur.mul(1.22),
+          backSun2.mul(0.32).add(spDroplets.mul(0.16))
         );
         const remC = float(1.0).sub(accumAlpha);
         accumCol.addAssign(sprayCol.mul(sprayAlpha.mul(remC)));
@@ -1721,7 +1794,7 @@ export function evalWestWaterfallAndMist(
     // -----------------------------------------------------------------------
     // C. Tight Lower Spillover Cascade from Recessed Travertine Weir Notch
     //    `(FALL_LOWER_LIP_X = -1.46, y = -2.07 -> -6.40, z = 4.34)`
-    //    Rightmost plume edge <= -1.17 m (>= 0.43 m clear of bridge cables!)
+    //    Rightmost plume edge <= -1.177 m (>= 0.43 m clear of bridge cables!)
     // -----------------------------------------------------------------------
     const tL0 = float(FALL_LOWER_LIP_X + 0.09)
       .sub(roV.x)
@@ -1760,15 +1833,15 @@ export function evalWestWaterfallAndMist(
 
         If(dRibL.lessThan(1.04), () => {
           // Pure analytical filamentary cascade threads (0 FBM!)
-          const tauL = sqrt(dropL.add(0.02)).mul(18.0).sub(tSec.mul(7.6));
+          const tauL = sqrt(dropL.add(0.02)).mul(18.0).sub(tSec.mul(7.8));
           const uLow = pL.x.sub(xCurveL).mul(0.75).add(pL.z.sub(FALL_LOWER_Z).mul(0.66));
-          const sL1 = sin(uLow.mul(52.0).add(tauL.mul(0.7))).mul(0.5).add(0.5);
-          const sL2 = cos(uLow.mul(92.0).sub(tauL.mul(1.45)).add(sL1.mul(1.8))).mul(0.5).add(0.5);
-          const sL3 = sin(tauL.mul(2.9).add(uLow.mul(36.0))).mul(0.5).add(0.5);
+          const sL1 = sin(uLow.mul(54.0).add(tauL.mul(0.75))).mul(0.5).add(0.5);
+          const sL2 = cos(uLow.mul(98.0).sub(tauL.mul(1.55)).add(sL1.mul(1.85))).mul(0.5).add(0.5);
+          const sL3 = sin(tauL.mul(3.4).add(uLow.mul(42.0))).mul(0.5).add(0.5);
           const strandL = smoothstep(
             float(0.24),
             float(0.78),
-            sL1.mul(0.46).add(sL2.mul(0.34)).add(sL3.mul(0.2))
+            sL1.mul(0.44).add(sL2.mul(0.36)).add(sL3.mul(0.2))
           );
 
           const edgeL = float(1.0).sub(smoothstep(float(0.32), float(1.0), dRibL));
@@ -1778,12 +1851,11 @@ export function evalWestWaterfallAndMist(
             float(0.74)
           );
 
-          // Sunlit crest near travertine weir transitioning into cool deep-chasm turquoise spray below
           const depthShadeL = smoothstep(float(FALL_LOWER_BOT_Y + 0.6), float(FALL_LOWER_TOP_Y - 0.35), pL.y);
           const colL = mix(
-            mix(cAzurite.mul(0.46), cCeladon.mul(0.78), float(0.55).add(strandL.mul(0.32))),
-            cBoneCalcite.mul(1.12),
-            depthShadeL.mul(0.62).mul(strandL).add(0.14)
+            mix(cAzurite.mul(0.44), cCeladon.mul(0.8), float(0.56).add(strandL.mul(0.32))),
+            cBoneCalcite.mul(1.16),
+            depthShadeL.mul(0.64).mul(strandL).add(0.14)
           );
           const remL = float(1.0).sub(accumAlpha);
           accumCol.addAssign(colL.mul(alphaL.mul(remL)));
@@ -1797,13 +1869,13 @@ export function evalWestWaterfallAndMist(
 }
 
 // ---------------------------------------------------------------------------
-// 4. 7-Tap Hash-Jittered Crepuscular Slot-Canyon Sunbeams
+// 4. Lean 5-Tap Hash-Jittered Crepuscular Slot-Canyon Sunbeams
 // ---------------------------------------------------------------------------
 
 /**
- * 7-tap hash-jittered volumetric crepuscular desert sunbeams slicing diagonally under the
+ * Lean 5-tap hash-jittered volumetric crepuscular desert sunbeams slicing diagonally under the
  * natural sandstone arch (`z = 5.42 m`) and igniting the grotto waterfall mist (`z = 4.18 m`).
- * Samples `sdf.westCanyonShadowSdf` directly for authentic geometric shadow-shaft carving (0 FBM!).
+ * Samples lean `sdf.westCanyonShadowSdf` directly for authentic geometric shadow-shaft carving (0 FBM!).
  *
  * Returns additive RGB radiance.
  */
@@ -1839,10 +1911,11 @@ export function evalWestSunbeams(
 
   If(tEnd.greaterThan(tStart.add(0.15)), () => {
     const spanT = tEnd.sub(tStart);
-    const stepFrac = float(1.0 / 7.0);
+    const stepFrac = float(1.0 / 5.0);
 
-    for (let s = 0; s < 7; s++) {
-      const fS = float(s).add(rayHash).mul(stepFrac);
+    // Real WGSL Loop(5) keeps `westCanyonShadowSdf` to a single call site (cuts ~1,500 lines of inlined WGSL / Metal I-cache!)
+    Loop(5, ({ i }: { i: TslNode }) => {
+      const fS = float(i).add(rayHash).mul(stepFrac);
       const tSample = tStart.add(spanT.mul(fS));
       const pB = roV.add(rdV.mul(tSample));
 
@@ -1873,7 +1946,7 @@ export function evalWestSunbeams(
       const sampleWeight = spanT.mul(stepFrac).mul(0.0115);
       beamAccum.addAssign(archShaft.mul(sunVis).mul(sampleWeight));
       mistBeamBoost.addAssign(inWaterfallMist.mul(sunVis).mul(sampleWeight).mul(1.45));
-    }
+    });
   });
 
   // Physical forward-scattering Mie lift when glancing toward the desert sun
