@@ -138,6 +138,7 @@ const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, 
   // Stage 1: Strictly conservative coarse-envelope empty-space sphere tracing (16 steps)
   const t = float(0.02).toVar();
   const hit = float(0.0).toVar();
+  const dLast = float(1e4).toVar();
 
   Loop(16, () => {
     const p = ro.add(rd.mul(t));
@@ -148,12 +149,13 @@ const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, 
     t.addAssign(dEnv.mul(0.95));
   });
 
-  // Stage 2: Lean scalar exact detail sphere tracing (64 steps, zero dead prevD register)
+  // Stage 2: Lean scalar exact detail sphere tracing (52 steps, tightened hitEps for Metal speed)
   If(t.lessThanEqual(maxDist), () => {
-    Loop(64, () => {
+    Loop(52, () => {
       const p = ro.add(rd.mul(t));
       const d = float(WEST_CANYON_SDF.westCanyonSdf(p, swayAmp));
-      const hitEps = max(float(0.0015), t.mul(0.00125));
+      dLast.assign(d);
+      const hitEps = max(float(0.0018), t.mul(0.00145));
       If(d.lessThan(hitEps), () => {
         hit.assign(1.0);
         Break();
@@ -166,45 +168,67 @@ const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, 
     });
   });
 
-  // Clean analytical gorge-river completion if a grazing downward ray approaches the -6.4 m river plane
-  If(hit.lessThan(0.5).and(hitsRiverFlag.greaterThan(0.5)).and(t.greaterThan(tRiver.sub(0.55))), () => {
-    t.assign(tRiver);
-    hit.assign(1.0);
-  });
+  // Exhausted-ray completion guards (runs ONLY on non-converged rays; zero cost on converged hits)
+  If(hit.lessThan(0.5), () => {
+    const pLast = ro.add(rd.mul(t));
+    const lastHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
+      ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(pLast.y, pLast.z))
+      : float(1.55).add(smoothstep(float(6.4), float(11.0), pLast.z).mul(2.5));
+    const notCliffStalled = dLast
+      .greaterThanEqual(0.15)
+      .and(abs(pLast.x.sub(evalCanyonCurveXTsl(pLast.z))).lessThanEqual(lastHalfW.sub(0.12)))
+      .select(float(1.0), float(0.0))
+      .toVar();
 
-  // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
-  // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
-  If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
-    const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
-    const pRearEst = ro.add(rd.mul(tRearEst));
-    const absRearX = abs(pRearEst.x);
-    const rearRimSafeY = float(1.4)
-      .add(bellTsl(absRearX.div(0.92)).mul(0.98))
-      .add(smoothstep(float(2.65), float(4.45), absRearX).mul(SANCTUARY_CLIFF_RIM_Y - 1.46));
+    // Clean analytical gorge-river completion if a grazing downward ray approaches the -6.4 m river plane
+    // (never snaps rays stalled tightly against a cliff silhouette past the cliff edge).
     If(
-      pRearEst.y
-        .lessThan(rearRimSafeY)
-        .and(pRearEst.y.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
+      hitsRiverFlag
+        .greaterThan(0.5)
+        .and(notCliffStalled.greaterThan(0.5))
+        .and(t.greaterThan(tRiver.sub(0.55))),
       () => {
-        t.assign(tRearEst);
+        t.assign(tRiver);
         hit.assign(1.0);
       }
     );
-  });
 
-  // Zero bright sky tears below the horizon: any remaining exhausted downward ray (`rd.y < -0.02`)
-  // resolves cleanly to the `-6.4 m` gorge river if inside open chasm walls, or onto the stalled cliff surface.
-  If(hit.lessThan(0.5).and(rd.y.lessThan(-0.02)), () => {
-    const pRiver = ro.add(rd.mul(tRiver));
-    const riverHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
-      ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(riverY, pRiver.z))
-      : float(1.55).add(smoothstep(float(6.4), float(11.0), pRiver.z).mul(2.5));
-    const inRiverChasm = hitsRiverFlag
-      .greaterThan(0.5)
-      .and(tRiver.greaterThan(t.mul(0.5)))
-      .and(abs(pRiver.x.sub(evalCanyonCurveXTsl(pRiver.z))).lessThan(riverHalfW));
-    t.assign(inRiverChasm.select(tRiver, min(t, maxDist)));
-    hit.assign(1.0);
+    // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
+    // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
+    If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
+      const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
+      const pRearEst = ro.add(rd.mul(tRearEst));
+      const absRearX = abs(pRearEst.x);
+      const rearRimSafeY = float(1.4)
+        .add(bellTsl(absRearX.div(0.92)).mul(0.98))
+        .add(smoothstep(float(2.65), float(4.45), absRearX).mul(SANCTUARY_CLIFF_RIM_Y - 1.46));
+      If(
+        pRearEst.y
+          .lessThan(rearRimSafeY)
+          .and(pRearEst.y.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
+        () => {
+          t.assign(tRearEst);
+          hit.assign(1.0);
+        }
+      );
+    });
+
+    // Zero bright sky tears below the horizon: any remaining exhausted downward ray (`rd.y < -0.02`)
+    // resolves cleanly to the `-6.4 m` gorge river ONLY when clear of cliff overhangs (`notCliffStalled`),
+    // otherwise stays cleanly on the shaded cliff surface at `min(t, maxDist)` (zero right-cliff river slits).
+    If(hit.lessThan(0.5).and(rd.y.lessThan(-0.02)), () => {
+      const pRiver = ro.add(rd.mul(tRiver));
+      const riverHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
+        ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(riverY, pRiver.z))
+        : float(1.55).add(smoothstep(float(6.4), float(11.0), pRiver.z).mul(2.5));
+      const inRiverChasm = hitsRiverFlag
+        .greaterThan(0.5)
+        .and(notCliffStalled.greaterThan(0.5))
+        .and(tRiver.greaterThan(t.mul(0.5)))
+        .and(abs(pRiver.x.sub(evalCanyonCurveXTsl(pRiver.z))).lessThan(riverHalfW));
+      t.assign(inRiverChasm.select(tRiver, min(t, maxDist)));
+      hit.assign(1.0);
+    });
   });
 
   return vec2(t, hit);
@@ -228,7 +252,7 @@ const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, 
  * Rimstone Terrace, Filamentary Backlit Waterfall Curtain, Watertight Catenary Timber-Iron-Bronze
  * Suspension Bridge, Sculpted Natural Rock Arch, and Towering Nabataean Petra Cliff Sanctuary.
  *
- * Uses an outlined 2-stage sphere tracer (16 conservative envelope steps + 64 scalar detail steps)
+ * Uses an outlined 2-stage sphere tracer (16 conservative envelope steps + 52 scalar detail steps)
  * paired with an analytical `-6.4 m` gorge-river plane guard and outlined per-material shading.
  */
 export function createWestPortalMaterial(
