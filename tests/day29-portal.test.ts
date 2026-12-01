@@ -36,6 +36,21 @@ import {
   createChamferedBasaltBlockGeometry,
 } from '../src/days/29-portal/geometry';
 import { createPortalMaterials } from '../src/days/29-portal/materials';
+import {
+  WEST_BRIDGE_TOWER_X,
+  WEST_BRIDGE_Z0,
+  WEST_CAPSTAN_X,
+  WEST_CAPSTAN_Z,
+  WEST_GORGE_WATER_Y,
+  WEST_POOL_WATER_Y,
+  WEST_POOL_X,
+  WEST_POOL_Z,
+  WEST_STANCHION_FAR_Z,
+  WEST_STANCHION_NEAR_Z,
+  evalBridgeCableXCpu,
+  evalBridgeCableYCpu,
+  evalBridgeDeckYCpu,
+} from '../src/days/29-portal/westCanyon';
 
 describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => {
   it('defines orthonormal right-handed cardinal bases and exact 3D camera-parallax ray transforms', () => {
@@ -691,6 +706,77 @@ describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => 
       const gy = (evalSouthCisternSdfCpu(px, py + epsS, pz) - evalSouthCisternSdfCpu(px, py - epsS, pz)) / (2 * epsS);
       const gz = (evalSouthCisternSdfCpu(px, py, pz + epsS) - evalSouthCisternSdfCpu(px, py, pz - epsS)) / (2 * epsS);
       expect(Math.hypot(gx, gy, gz), `South SDF grad at (${px},${py},${pz})`).toBeLessThanOrEqual(1.08);
+    }
+  });
+
+  it('crafts the West catenary suspension bridge, iron capstans, waterfall travertine pool, deep gorge river, and Petra cliff sanctuary', () => {
+    // 1. Twin foreground forged-iron cable capstans & seated bridge stanchion piers (zero floating towers!)
+    expect(evalWestCanyonSdfCpu(WEST_CAPSTAN_X, -1.55, WEST_CAPSTAN_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-WEST_CAPSTAN_X, -1.55, WEST_CAPSTAN_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(0.0, -1.5, WEST_CAPSTAN_Z)).toBeGreaterThan(0.2);
+
+    // Near & far stanchion posts sit squarely on solid stone piers (never hovering past cliff edges)
+    expect(evalWestCanyonSdfCpu(WEST_BRIDGE_TOWER_X, -1.7, WEST_STANCHION_NEAR_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-WEST_BRIDGE_TOWER_X, -1.7, WEST_STANCHION_NEAR_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(WEST_BRIDGE_TOWER_X, -1.61, WEST_STANCHION_FAR_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-WEST_BRIDGE_TOWER_X, -1.61, WEST_STANCHION_FAR_Z)).toBeLessThan(0);
+
+    // 2. True gravitational catenary sag & Roebling inward cable cradle across the gorge span
+    const yNear = evalBridgeDeckYCpu(1.15);
+    const yMid = evalBridgeDeckYCpu(5.8);
+    const yFar = evalBridgeDeckYCpu(11.0);
+    expect(yMid).toBeLessThan(yNear - 0.15);
+    expect(yMid).toBeLessThan(yFar - 0.35);
+    expect(evalBridgeCableXCpu(6.08)).toBeLessThan(evalBridgeCableXCpu(WEST_STANCHION_NEAR_Z) - 0.12);
+
+    // Solid weathered cedar plank at plank center vs open physical air gap between slats!
+    const zPlank12 = WEST_BRIDGE_Z0 + 12 * 0.24; // 3.98 m
+    const yPlank12 = evalBridgeDeckYCpu(zPlank12);
+    expect(evalWestCanyonSdfCpu(0.0, yPlank12, zPlank12)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(0.0, yPlank12, zPlank12 + 0.12)).toBeGreaterThan(0.008);
+
+    // 3. Recessed left-cliff travertine catch-basin & strict chasm clearance from suspension bridge!
+    expect(evalWestCanyonSdfCpu(WEST_POOL_X + 0.25, WEST_POOL_WATER_Y - 0.05, WEST_POOL_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(WEST_POOL_X + 0.25, WEST_POOL_WATER_Y + 0.12, WEST_POOL_Z)).toBeGreaterThan(0.08);
+    // Open chasm air gap between travertine rimstone shelf (x <= -1.25 m) and left bridge cables (x >= -0.80 m)
+    expect(evalWestCanyonSdfCpu(-1.02, WEST_POOL_WATER_Y, WEST_POOL_Z)).toBeGreaterThan(0.14);
+
+    // Steep downward gaze past the suspension bridge plunges all the way to the -6.4 m gorge river
+    const deepGorgeRay = raymarchPortalWorldCpu(
+      'west',
+      [0.98, -1.1, 1.35],
+      [0.02, -0.82, 0.572],
+      0,
+      96,
+      28
+    );
+    expect(deepGorgeRay.hit).toBe(true);
+    expect(deepGorgeRay.hitPos[1]).toBeCloseTo(WEST_GORGE_WATER_Y, 1);
+
+    // 4. Sunlit Petra rock-cut cliff sanctuary: fluted columns solid, central doorway deep (> 14.5 m),
+    //    and zero rectangular back-wall sticking up above the sloping triangular pediment!
+    expect(evalWestCanyonSdfCpu(0.68, -0.86, 13.38)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-0.68, -0.86, 13.38)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(0.0, 0.08, 13.42)).toBeLessThan(0); // Triangular pediment tympanum
+    expect(evalWestCanyonSdfCpu(1.45, 0.12, 13.58)).toBeGreaterThan(0.05); // Clipped above sloping raking cornice!
+    const doorwayRay = raymarchPortalWorldCpu('west', [0.0, -0.98, 11.5], [0, 0, 1], 0, 96, 28);
+    expect(doorwayRay.hit).toBe(true);
+    expect(doorwayRay.hitPos[2]).toBeGreaterThan(14.5);
+
+    // 5. Lipschitz gradient safety (|grad d| <= 1.08) across iron capstan, catenary cable, bridge plank, arch & cliff column
+    const epsW = 0.002;
+    const westGradPoints: ReadonlyArray<[number, number, number]> = [
+      [WEST_CAPSTAN_X + 0.16, -1.55, WEST_CAPSTAN_Z],
+      [evalBridgeCableXCpu(4.5) + 0.05, evalBridgeCableYCpu(4.5) + 0.04, 4.5],
+      [0.2, yPlank12 + 0.06, zPlank12],
+      [0.0, 0.48, 5.42],
+      [0.68, -0.86, 13.22],
+    ];
+    for (const [px, py, pz] of westGradPoints) {
+      const gx = (evalWestCanyonSdfCpu(px + epsW, py, pz) - evalWestCanyonSdfCpu(px - epsW, py, pz)) / (2 * epsW);
+      const gy = (evalWestCanyonSdfCpu(px, py + epsW, pz) - evalWestCanyonSdfCpu(px, py - epsW, pz)) / (2 * epsW);
+      const gz = (evalWestCanyonSdfCpu(px, py, pz + epsW) - evalWestCanyonSdfCpu(px, py, pz - epsW)) / (2 * epsW);
+      expect(Math.hypot(gx, gy, gz), `West SDF grad at (${px},${py},${pz})`).toBeLessThanOrEqual(1.08);
     }
   });
 });

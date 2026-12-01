@@ -1,8 +1,9 @@
 import * as THREE from 'three/webgpu';
 import { evalEastStairwellSdfCpu } from './eastStairwell';
 import { evalSouthCisternSdfCpu } from './southCistern';
+import { evalWestCanyonSdfCpu } from './westCanyon';
 
-export { evalEastStairwellSdfCpu, evalSouthCisternSdfCpu };
+export { evalEastStairwellSdfCpu, evalSouthCisternSdfCpu, evalWestCanyonSdfCpu };
 
 /**
  * Day 29 - Portal — Non-Euclidean Four-World Architectural Math & Reference SDFs
@@ -145,7 +146,7 @@ export const PORTAL_FACES: Readonly<Record<PortalFaceId, PortalFaceSpec>> = {
   west: {
     id: 'west',
     label: 'West (-X)',
-    worldTitle: 'Warm Ochre Desert Slot-Canyon Arch',
+    worldTitle: 'Catenary Canyon Bridge & Rock-Cut Sanctuary',
     normal: [-1, 0, 0],
     inward: [1, 0, 0],
     right: [0, 0, 1],
@@ -395,16 +396,6 @@ function sdBox3(
   return outLen + inDist;
 }
 
-function smin(a: number, b: number, k: number): number {
-  const h = Math.max(k - Math.abs(a - b), 0) / k;
-  return Math.min(a, b) - h * h * k * 0.25;
-}
-
-function smoothstepCpu(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
 /**
  * World 0 — North (`+Z`): Mirror-Polished Veined White Marble & Chisel-Sculpted Bleached Sandstone Colonnade.
  * 16-flute classical columns with refined Attic bases & chiseled capitals, profiled arcade archivolts + keystones,
@@ -525,92 +516,7 @@ export function evalNorthColonnadeSdfCpu(
 
 // World 1 — East (`+X`): `evalEastStairwellSdfCpu` is imported & re-exported from `./eastStairwell`.
 // World 2 — South (`-Z`): `evalSouthCisternSdfCpu` is imported & re-exported from `./southCistern`.
-
-/**
- * World 3 — West (`-X`): Crisp Stratified Rose-Sandstone Canyon, High Natural Bridge & Sunlit Rock-Hewn Desert Sanctuary.
- * Three crystal-clear spatial planes (zero melted wax blobs):
- *  1. Foreground: Wind-sculpted sand floor + carved sandstone stepped causeway flanked by stratified tabular canyon cliffs.
- *  2. Midground (`z = 5.85`): High sculpted natural red-sandstone bridge framing a wide open sunlit vista.
- *  3. Focal Vista (`z = 11..22`): Monumental rock-hewn stepped sun-temple staircase, twin chiseled pylons, cavetto cornice,
- *     sanctuary doorway & flat-topped desert mesas under golden-hour shadows.
- */
-export function evalWestCanyonSdfCpu(
-  px: number,
-  py: number,
-  pz: number
-): number {
-  const depthRamp = smoothstepCpu(0.0, 2.0, pz);
-
-  // Wind-rippled desert sand floor strictly below portal sill at z = 0
-  const floorH =
-    -1.78 +
-    depthRamp * (0.075 * Math.sin(pz * 0.34) + 0.045 * Math.cos(px * 0.78 - pz * 0.18));
-  const dFloor = (py - floorH) * 0.94;
-
-  // Carved rose-sandstone stepped processional causeway flagstones leading straight toward the sunlit desert temple
-  const dCauseway = sdBox3(px, py + 1.72, pz - 6.0, 0.76, 0.068, 5.5) - 0.014;
-
-  // Crisp stratified tabular rose-sandstone canyon walls (horizontal stepped sedimentary shelves, zero blobby swells!)
-  const centerLineX = depthRamp * (0.28 * Math.sin(pz * 0.22 - 0.25));
-  const relX = px - centerLineX;
-  const strataShelf =
-    0.048 * Math.sin(py * 4.2 + 0.22 * Math.sin(pz * 0.35)) +
-    0.018 * Math.sin(py * 8.4);
-  const sweepWave = depthRamp * (0.22 * Math.cos(pz * 0.26) + 0.14 * Math.sin(py * 0.62 + pz * 0.18));
-  // Crisp sculpted canyon-wall buttresses at z = 2.85 / 3.22 framing the 45° corners cleanly
-  const sideR = smoothstepCpu(-0.2, 0.6, relX);
-  const sideL = smoothstepCpu(-0.2, 0.6, -relX);
-  const zR = (pz - 3.22) / 1.12;
-  const zL = (pz - 2.86) / 1.08;
-  const finPinch =
-    sideR * 0.44 * Math.exp(-zR * zR) * (0.82 + 0.18 * Math.sin(py * 1.4 + 0.4)) +
-    sideL * 0.42 * Math.exp(-zL * zL) * (0.82 + 0.18 * Math.cos(py * 1.4 - 0.3));
-  const mouthOpen = 0.72 * Math.exp(-Math.max(0, pz) * 0.52);
-  const rimT = Math.max(0, py - 1.30);
-  const skyFlare = rimT * 0.56 + rimT * rimT * 0.26;
-  const basinOpen = smoothstepCpu(7.4, 12.6, pz) * 3.45;
-  const canyonHalfW = 1.74 + mouthOpen + sweepWave + strataShelf + skyFlare + basinOpen - finPinch;
-  const dWalls = (canyonHalfW - Math.abs(relX)) * 0.80;
-
-  // High sculpted natural sandstone bridge spanning cleanly over the canyon at z = 5.85 (crisp stratified soffit at y ~ +0.44)
-  const ax = px - 0.04;
-  const az = pz - 5.85;
-  const archCrownY = 0.86 - 0.22 * ax * ax + 0.025 * Math.sin(ax * 2.2);
-  const archHalfThickY = 0.16 + 0.045 * Math.cos(ax * 1.4);
-  const archHalfThickZ = 0.24 + 0.04 * Math.cos(ax * 1.2);
-  const dArchCore = sdBox3(ax, py - archCrownY, az, 3.65, archHalfThickY, archHalfThickZ) - 0.26;
-  const dArch = dArchCore * 0.84;
-
-  // Monumental Sunlit Rock-Hewn Desert Sun-Sanctuary Facade framed squarely beneath the natural bridge (z = 11.4..14.6)
-  const dStair1 = sdBox3(px, py + 1.62, pz - 11.6, 1.55, 0.16, 0.95) - 0.015;
-  const dStair2 = sdBox3(px, py + 1.38, pz - 12.3, 1.28, 0.16, 0.72) - 0.015;
-  const dStair3 = sdBox3(px, py + 1.14, pz - 12.9, 1.02, 0.16, 0.52) - 0.015;
-  const dSanctuaryStairs = Math.min(dStair1, Math.min(dStair2, dStair3));
-
-  // Twin chiseled rose-sandstone temple pylon towers + overhanging cavetto cornice + carved dark sanctuary portal
-  const pyTowerX = Math.abs(px) - 1.32;
-  const dPylons = sdBox3(pyTowerX, py + 0.02, pz - 14.0, 0.68, 1.78, 0.68) - 0.04;
-  const dLintelMain = sdBox3(px, py - 0.98, pz - 13.95, 2.08, 0.24, 0.74) - 0.03;
-  const dCorniceTop = sdBox3(px, py - 1.34, pz - 13.86, 2.24, 0.14, 0.86) - 0.025;
-  const dTempleBack = sdBox3(px, py + 0.05, pz - 14.62, 1.45, 1.72, 0.42) - 0.02;
-  const dPortalCut = sdBox3(px, py + 0.42, pz - 14.22, 0.64, 1.12, 0.56);
-  const dTempleWall = Math.max(dTempleBack, -dPortalCut);
-  // Central sunlit carved sandstone obelisk/stele rising cleanly above the temple entablature
-  const dStele = sdBox3(px, py - 1.88, pz - 14.1, 0.34, 0.46, 0.34) - 0.03;
-  const dTemple = Math.min(
-    dSanctuaryStairs,
-    Math.min(dPylons, Math.min(dLintelMain, Math.min(dCorniceTop, Math.min(dTempleWall, dStele))))
-  );
-
-  // Crisp flat-topped Monument-Valley stratified red-rock mesas framing the sunset horizon beyond the sanctuary
-  const butteLeft = sdBox3(px + 3.85, py - 0.35, pz - 18.2, 1.55, 2.35, 1.55) - 0.14;
-  const butteRight = sdBox3(px - 4.15, py - 0.55, pz - 19.6, 1.65, 2.65, 1.65) - 0.14;
-  const dMesaBack = sdBox3(px, py - 0.45, pz - 23.6, 12.0, 2.45, 1.6) - 0.18;
-  const dMesas = Math.min(dMesaBack, Math.min(butteLeft, butteRight));
-
-  const dRock = smin(dWalls, dArch, 0.08);
-  return Math.min(dFloor, Math.min(dCauseway, Math.min(dRock, Math.min(dTemple, dMesas))));
-}
+// World 3 — West (`-X`): `evalWestCanyonSdfCpu` is imported & re-exported from `./westCanyon`.
 
 /**
  * Evaluates the CPU reference SDF for any of the 4 cardinal portal worlds.
@@ -630,7 +536,7 @@ export function evalPortalWorldSdfCpu(
     case 'south':
       return evalSouthCisternSdfCpu(px, py, pz, timeSec);
     case 'west':
-      return evalWestCanyonSdfCpu(px, py, pz);
+      return evalWestCanyonSdfCpu(px, py, pz, timeSec);
   }
 }
 
@@ -662,7 +568,7 @@ export function raymarchPortalWorldCpu(
   const stepScale =
     faceId === 'west' ? 0.92 : faceId === 'north' ? 0.88 : 0.84;
   const epsSlope =
-    faceId === 'west' ? 0.0018 : faceId === 'east' ? 0.0012 : 0.0011;
+    faceId === 'west' ? 0.00165 : faceId === 'east' ? 0.0012 : 0.0011;
 
   // Mirror GPU analytical floor (north) / water (south) plane guards at y = -1.76
   const hasHorizPlane = faceId === 'north' || faceId === 'south';

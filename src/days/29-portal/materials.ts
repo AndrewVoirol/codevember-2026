@@ -46,6 +46,7 @@ import {
 import { type PortalMaterialsContract } from './geometry';
 import { createEastPortalMaterial } from './eastStairwell';
 import { createSouthPortalMaterial } from './southCistern';
+import { createWestPortalMaterial } from './westCanyon';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type TslNode = any;
@@ -319,12 +320,24 @@ const computeRecessedPortalSpill = Fn(([p_in, n_in, uTime_in, gain_in]: [TslNode
   const southWaterMask = float(1.0).sub(smoothstep(float(ARCH_SILL_Y + 0.015), float(ARCH_SILL_Y + 0.36), p.y));
   const cSouthBounce = mix(cSouthIvory, cSouthCaustic, southWaterMask.mul(0.72));
 
-  // West (-X) Warm Ochre Desert Slot-Canyon Arch: sunlit burnt-sienna & ochre bounce
-  const cWestBounce = mix(
-    vec3(...MINERAL_PALETTE.burntSienna.rInfLinear),
-    vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear),
-    float(0.48)
-  ).add(vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear).mul(0.18));
+  // West (-X) Canyon Bridge & Waterfall Sanctuary: sunlit sandstone/calcite arch bounce + subtle turquoise pool & pale landing kiss on sill
+  const westPoolShimmer = sin(p.z.mul(12.0).sub(t.mul(3.1))).mul(0.5).add(0.5);
+  const cWestUpper = mix(
+    vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear).mul(1.05),
+    mix(
+      vec3(...MINERAL_PALETTE.burntSienna.rInfLinear),
+      vec3(...MINERAL_PALETTE.azuritePrussian.rInfLinear).mul(1.35),
+      float(0.32)
+    ),
+    float(0.45)
+  );
+  const cWestLower = mix(
+    vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear).mul(0.95),
+    vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear).mul(1.18),
+    westPoolShimmer.mul(0.42).mul(smoothstep(float(0.0), float(0.38), p.z.negate()))
+  );
+  const westLowerMask = float(1.0).sub(smoothstep(float(ARCH_SILL_Y + 0.02), float(ARCH_SILL_Y + 0.34), p.y));
+  const cWestBounce = mix(cWestUpper, cWestLower, westLowerMask.mul(0.65));
 
   // Exact arch-contour aperture-facing weight strictly inside each face's window reveal
   const evalFaceWeight = (
@@ -395,14 +408,6 @@ const computeRecessedPortalSpill = Fn(([p_in, n_in, uTime_in, gain_in]: [TslNode
 const sdBox3Tsl = Fn(([p_in, b_in]: [TslNode, TslNode]) => {
   const q = abs(vec3(p_in)).sub(vec3(b_in));
   return length(max(q, vec3(0.0))).add(min(max(q.x, max(q.y, q.z)), float(0.0)));
-});
-
-const sminTsl = Fn(([a_in, b_in, k_in]: [TslNode, TslNode, TslNode]) => {
-  const a = float(a_in);
-  const b = float(b_in);
-  const k = float(k_in);
-  const h = max(k.sub(abs(a.sub(b))), float(0.0)).div(k);
-  return min(a, b).sub(h.mul(h).mul(k).mul(0.25));
 });
 
 /** Safe atan2 avoiding atan(0, 0) singularity on Apple Silicon / Dawn fast-math. */
@@ -628,133 +633,8 @@ const northColonnadeNormal = Fn(([p_in]: [TslNode]) => {
 // ---------------------------------------------------------------------------
 // World 1 — East (`+X`): Delegated to `./eastStairwell.ts`
 // World 2 — South (`-Z`): Delegated to `./southCistern.ts`
+// World 3 — West (`-X`): Delegated to `./westCanyon.ts`
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// World 3 — West (`-X`): Stratified Rose-Sandstone Canyon, Natural Bridge & Rock-Hewn Desert Sun-Sanctuary
-// ---------------------------------------------------------------------------
-
-/**
- * Exact 1:1 mirror of `evalWestCanyonSdfCpu`.
- * Returns `vec4(dTotal, dSandFloor, dTempleAndCauseway, dMesas)` for crisp material discrimination.
- */
-const westCanyonParts = Fn(([p_in]: [TslNode]) => {
-  const p = vec3(p_in);
-  const depthRamp = smoothstep(float(0.0), float(2.0), p.z);
-
-  // Wind-rippled desert sand floor strictly below portal sill at z = 0
-  const floorH = float(-1.78).add(
-    depthRamp.mul(
-      sin(p.z.mul(0.34)).mul(0.075).add(cos(p.x.mul(0.78).sub(p.z.mul(0.18))).mul(0.045))
-    )
-  );
-  const dFloor = p.y.sub(floorH).mul(0.94);
-
-  // Carved rose-sandstone stepped processional causeway flagstones leading straight toward the sunlit desert temple
-  const dCauseway = sdBox3Tsl(vec3(p.x, p.y.add(1.72), p.z.sub(6.0)), vec3(0.76, 0.068, 5.5)).sub(0.014);
-
-  // Crisp stratified tabular rose-sandstone canyon walls (horizontal stepped sedimentary shelves)
-  const centerLineX = depthRamp.mul(sin(p.z.mul(0.22).sub(0.25)).mul(0.28));
-  const relX = p.x.sub(centerLineX);
-  const strataShelf = sin(p.y.mul(4.2).add(sin(p.z.mul(0.35)).mul(0.22)))
-    .mul(0.048)
-    .add(sin(p.y.mul(8.4)).mul(0.018));
-  const sweepWave = depthRamp.mul(
-    cos(p.z.mul(0.26)).mul(0.22).add(sin(p.y.mul(0.62).add(p.z.mul(0.18))).mul(0.14))
-  );
-
-  // Crisp sculpted canyon-wall buttresses at z = 2.86 / 3.22 framing 45° corners cleanly
-  const sideR = smoothstep(float(-0.2), float(0.6), relX);
-  const sideL = smoothstep(float(-0.2), float(0.6), relX.negate());
-  const zR = p.z.sub(3.22).div(1.12);
-  const zL = p.z.sub(2.86).div(1.08);
-  const finPinch = sideR
-    .mul(0.44)
-    .mul(exp(zR.mul(zR).negate()))
-    .mul(float(0.82).add(sin(p.y.mul(1.4).add(0.4)).mul(0.18)))
-    .add(
-      sideL
-        .mul(0.42)
-        .mul(exp(zL.mul(zL).negate()))
-        .mul(float(0.82).add(cos(p.y.mul(1.4).sub(0.3)).mul(0.18)))
-    );
-  const mouthOpen = exp(max(float(0.0), p.z).mul(-0.52)).mul(0.72);
-  const rimT = max(float(0.0), p.y.sub(1.30));
-  const skyFlare = rimT.mul(0.56).add(rimT.mul(rimT).mul(0.26));
-  const basinOpen = smoothstep(float(7.4), float(12.6), p.z).mul(3.45);
-  const canyonHalfW = float(1.74)
-    .add(mouthOpen)
-    .add(sweepWave)
-    .add(strataShelf)
-    .add(skyFlare)
-    .add(basinOpen)
-    .sub(finPinch);
-  const dWalls = canyonHalfW.sub(abs(relX)).mul(0.80);
-
-  // High sculpted natural sandstone bridge spanning cleanly over the canyon at z = 5.85 (soffit at y ~ +0.44)
-  const ax = p.x.sub(0.04);
-  const az = p.z.sub(5.85);
-  const archCrownY = float(0.86).sub(ax.mul(ax).mul(0.22)).add(sin(ax.mul(2.2)).mul(0.025));
-  const archHalfThickY = float(0.16).add(cos(ax.mul(1.4)).mul(0.045));
-  const archHalfThickZ = float(0.24).add(cos(ax.mul(1.2)).mul(0.04));
-  const dArchCore = sdBox3Tsl(
-    vec3(ax, p.y.sub(archCrownY), az),
-    vec3(3.65, archHalfThickY, archHalfThickZ)
-  ).sub(0.26);
-  const dArch = dArchCore.mul(0.84);
-
-  // Monumental Sunlit Rock-Hewn Desert Sun-Sanctuary Facade framed squarely beneath the natural bridge (z = 11.4..14.6)
-  const dStair1 = sdBox3Tsl(vec3(p.x, p.y.add(1.62), p.z.sub(11.6)), vec3(1.55, 0.16, 0.95)).sub(0.015);
-  const dStair2 = sdBox3Tsl(vec3(p.x, p.y.add(1.38), p.z.sub(12.3)), vec3(1.28, 0.16, 0.72)).sub(0.015);
-  const dStair3 = sdBox3Tsl(vec3(p.x, p.y.add(1.14), p.z.sub(12.9)), vec3(1.02, 0.16, 0.52)).sub(0.015);
-  const dSanctuaryStairs = min(dStair1, min(dStair2, dStair3));
-
-  // Twin chiseled rose-sandstone temple pylon towers + overhanging cavetto cornice + carved dark sanctuary portal
-  const pyTowerX = abs(p.x).sub(1.32);
-  const dPylons = sdBox3Tsl(vec3(pyTowerX, p.y.add(0.02), p.z.sub(14.0)), vec3(0.68, 1.78, 0.68)).sub(0.04);
-  const dLintelMain = sdBox3Tsl(vec3(p.x, p.y.sub(0.98), p.z.sub(13.95)), vec3(2.08, 0.24, 0.74)).sub(0.03);
-  const dCorniceTop = sdBox3Tsl(vec3(p.x, p.y.sub(1.34), p.z.sub(13.86)), vec3(2.24, 0.14, 0.86)).sub(0.025);
-  const dTempleBack = sdBox3Tsl(vec3(p.x, p.y.add(0.05), p.z.sub(14.62)), vec3(1.45, 1.72, 0.42)).sub(0.02);
-  const dPortalCut = sdBox3Tsl(vec3(p.x, p.y.add(0.42), p.z.sub(14.22)), vec3(0.64, 1.12, 0.56));
-  const dTempleWall = max(dTempleBack, dPortalCut.negate());
-  const dStele = sdBox3Tsl(vec3(p.x, p.y.sub(1.88), p.z.sub(14.1)), vec3(0.34, 0.46, 0.34)).sub(0.03);
-  const dTemple = min(
-    dSanctuaryStairs,
-    min(dPylons, min(dLintelMain, min(dCorniceTop, min(dTempleWall, dStele))))
-  );
-
-  // Crisp flat-topped Monument-Valley stratified red-rock mesas framing the sunset horizon beyond the sanctuary
-  const butteLeft = sdBox3Tsl(vec3(p.x.add(3.85), p.y.sub(0.35), p.z.sub(18.2)), vec3(1.55, 2.35, 1.55)).sub(0.14);
-  const butteRight = sdBox3Tsl(vec3(p.x.sub(4.15), p.y.sub(0.55), p.z.sub(19.6)), vec3(1.65, 2.65, 1.65)).sub(0.14);
-  const dMesaBack = sdBox3Tsl(vec3(p.x, p.y.sub(0.45), p.z.sub(23.6)), vec3(12.0, 2.45, 1.6)).sub(0.18);
-  const dMesas = min(dMesaBack, min(butteLeft, butteRight));
-
-  const dRock = sminTsl(dWalls, dArch, float(0.08));
-  const dTempleAndCauseway = min(dCauseway, dTemple);
-  const dTotal = min(dFloor, min(dRock, min(dTempleAndCauseway, dMesas)));
-
-  return vec4(dTotal, dFloor, dTempleAndCauseway, dMesas);
-});
-
-const westCanyonSdf = Fn(([p_in]: [TslNode]) => {
-  return westCanyonParts(p_in).x;
-});
-
-const westCanyonNormal = Fn(([p_in]: [TslNode]) => {
-  const p = vec3(p_in);
-  const e = float(0.0038);
-  const k1 = vec3(1.0, -1.0, -1.0);
-  const k2 = vec3(-1.0, -1.0, 1.0);
-  const k3 = vec3(-1.0, 1.0, -1.0);
-  const k4 = vec3(1.0, 1.0, 1.0);
-  return normalize(
-    k1
-      .mul(westCanyonSdf(p.add(k1.mul(e))))
-      .add(k2.mul(westCanyonSdf(p.add(k2.mul(e)))))
-      .add(k3.mul(westCanyonSdf(p.add(k3.mul(e)))))
-      .add(k4.mul(westCanyonSdf(p.add(k4.mul(e)))))
-  );
-});
 
 // ---------------------------------------------------------------------------
 // Public Material Factory
@@ -785,11 +665,8 @@ export function createPortalMaterials(): PortalMaterials {
   const cRawUmber = vec3(...MINERAL_PALETTE.rawUmber.rInfLinear);
   const cBurntSienna = vec3(...MINERAL_PALETTE.burntSienna.rInfLinear);
   const cHematiteRust = vec3(...MINERAL_PALETTE.hematiteRust.rInfLinear);
-  const cCinnabar = vec3(...MINERAL_PALETTE.cinnabarVermilion.rInfLinear);
-  const cRealgarAmber = vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear);
   const cCeladon = vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear);
   const cAzurite = vec3(...MINERAL_PALETTE.azuritePrussian.rInfLinear);
-  const cLapis = vec3(...MINERAL_PALETTE.lapisUltramarine.rInfLinear);
   const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
 
   // ---------------------------------------------------------------------------
@@ -1400,225 +1277,16 @@ export function createPortalMaterials(): PortalMaterials {
   });
 
   // ===========================================================================
-  // PORTAL WORLD 3 — WEST (-X): STRATIFIED ROSE-SANDSTONE CANYON, NATURAL BRIDGE & ROCK-HEWN DESERT SUN-SANCTUARY
+  // PORTAL WORLD 3 — WEST (-X): CATENARY SUSPENSION BRIDGE, WATERFALL GORGE, FRACTURED ARCH & CLIFF SANCTUARY
   // ===========================================================================
-  const portalWest = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide });
-  portalWest.colorNode = Fn(() => {
-    const { ro, rd, edgeAo } = buildPortalLocalRayNodes('west', uCamLocal);
-    const hoverW = uHoverWeights.west;
-    const ptr = uPointerLocal.west;
-
-    // Dramatic low golden-hour desert sun raking across the natural bridge, rock-hewn temple pylons & sand dunes
-    const sunShiftX = ptr.x.mul(hoverW).mul(0.24).add(sin(uTime.mul(0.22)).mul(0.025));
-    const sunShiftY = ptr.y.mul(hoverW).mul(0.10);
-    const sunDir = normalize(vec3(float(-0.42).add(sunShiftX), float(0.72).add(sunShiftY), float(0.55)));
-
-    const t = float(0.02).toVar();
-    const hit = float(0.0).toVar();
-    const maxDist = float(30.0);
-
-    Loop(96, () => {
-      const p = ro.add(rd.mul(t));
-      const d = westCanyonSdf(p);
-      const hitEps = max(float(0.004), t.mul(0.0018));
-      If(d.lessThan(hitEps), () => {
-        hit.assign(1.0);
-        Break();
-      });
-      t.addAssign(max(hitEps, d.mul(0.92)));
-      If(t.greaterThan(maxDist), () => {
-        Break();
-      });
-    });
-
-    // Dramatic Golden-Hour / Desert Sunset Sky: blazing amber-ochre horizon rising into deep twilight azurite
-    const skyT = clamp(rd.y.mul(2.15).add(0.06), 0.0, 1.0);
-    const sunAlign = max(float(0.0), dot(rd, sunDir));
-    const sunsetHorizon = mix(cRealgarAmber.mul(1.22), cYellowOchre.mul(1.22), float(0.48));
-    const sunsetMid = mix(cCinnabar.mul(0.80), cWarmKaolin.mul(0.84), float(0.36));
-    const twilightZenith = mix(cAzurite.mul(0.76), cLapis.mul(0.68), float(0.48));
-    const lowerSky = mix(sunsetHorizon, sunsetMid, smoothstep(float(0.0), float(0.40), skyT));
-    const desertSky = mix(lowerSky, twilightZenith, smoothstep(float(0.28), float(0.84), skyT))
-      .add(mix(cSporeSulfur, cBoneCalcite, float(0.58)).mul(pow(sunAlign, 12.0).mul(0.94)));
-
-    const finalCol = desertSky.toVar();
-
-    If(hit.greaterThan(0.5), () => {
-      const pHit = ro.add(rd.mul(t));
-      const nGeom = westCanyonNormal(pHit);
-      const parts = westCanyonParts(pHit);
-      const grain = mineralToothFbm(pHit, float(2.8));
-      const fineSand = mineralToothFbm(pHit.add(vec3(5.2, 1.7, 8.4)), float(13.5));
-
-      const isTempleStone = invSmoothstep(0.010, 0.028, parts.z);
-      const isDesertSand = invSmoothstep(0.012, 0.032, parts.y)
-        .mul(smoothstep(float(0.62), float(0.88), nGeom.y))
-        .mul(float(1.0).sub(isTempleStone));
-
-      // 1. Crisp Cross-Bedded Navajo / Monument-Valley Sandstone Strata (canyon walls, bridge & flat-topped mesas)
-      const strataCoord = pHit.y
-        .mul(4.6)
-        .add(sin(pHit.z.mul(0.38).add(pHit.x.mul(0.32))).mul(0.52))
-        .add(grain.mul(0.68));
-      const layerA = sin(strataCoord).mul(0.5).add(0.5);
-      const layerB = cos(strataCoord.mul(2.25).add(1.1)).mul(0.5).add(0.5);
-      const sharpBed = smoothstep(float(0.74), float(0.95), sin(strataCoord.mul(5.6)).mul(0.5).add(0.5));
-      const varnishNoise = mineralToothFbm(vec3(pHit.x.mul(2.4), pHit.y.mul(0.35), pHit.z.mul(2.4)), float(1.0));
-      const desertVarnish = smoothstep(float(0.64), float(0.88), varnishNoise).mul(
-        float(1.0).sub(smoothstep(float(0.45), float(0.80), abs(nGeom.y)))
-      );
-
-      const rockBase = mix(cBurntSienna.mul(0.96), cCinnabar.mul(0.86), layerA.mul(0.64));
-      const rockOchre = mix(rockBase, cYellowOchre.mul(0.96), layerB.mul(0.44));
-      const rockIron = mix(rockOchre, cHematiteRust.mul(0.64), sharpBed.mul(0.64));
-      const rockStrata = mix(
-        rockIron.add(cWarmKaolin.mul(fineSand.mul(0.07))),
-        cRawUmber.mul(0.26),
-        desertVarnish.mul(0.54)
-      );
-
-      // 2. Freshly Chiseled Nabataean Rose-Sandstone Sun-Temple & Stepped Processional Causeway
-      const isCausewayTop = smoothstep(float(0.72), float(0.94), nGeom.y).mul(invSmoothstep(10.8, 11.4, pHit.z));
-      const blockU = abs(nGeom.z).greaterThan(abs(nGeom.x)).select(pHit.x, pHit.z).mul(1.25).add(1024.0);
-      const blockV = pHit.y.mul(2.25).add(1024.0);
-      const tRowShift = fract(floor(blockV).mul(0.5).add(1024.0));
-      const uTBlk = fract(blockU.add(tRowShift).add(1024.0));
-      const vTBlk = fract(blockV);
-      const templeJoint = max(
-        smoothstep(float(0.465), float(0.494), abs(uTBlk.sub(0.5))),
-        smoothstep(float(0.458), float(0.492), abs(vTBlk.sub(0.5)))
-      );
-      // Flagstone slab courses on the processional causeway
-      const flagU = fract(pHit.x.mul(1.32).add(1024.0));
-      const flagV = fract(pHit.z.mul(0.95).add(1024.0));
-      const flagJoint = max(
-        smoothstep(float(0.468), float(0.495), abs(flagU.sub(0.5))),
-        smoothstep(float(0.468), float(0.495), abs(flagV.sub(0.5)))
-      );
-      const masonryJoint = mix(templeJoint, flagJoint, isCausewayTop);
-      const tBlkVar = fract(abs(sin(floor(blockU).mul(23.17).add(floor(blockV).mul(59.41))).mul(43758.5453)));
-      // Carved geometric recessed triglyph frieze across temple lintel (y in 0.82..1.16, z > 13.0)
-      const inLintelFrieze = smoothstep(float(0.80), float(0.84), pHit.y)
-        .mul(invSmoothstep(1.12, 1.18, pHit.y))
-        .mul(smoothstep(float(12.9), float(13.2), pHit.z));
-      const friezeFlute = smoothstep(float(0.35), float(0.85), sin(pHit.x.mul(16.0)).mul(0.5).add(0.5));
-      // Deep shadowed inner portal recess inside the sanctuary doorway for instant figure-ground readability
-      const inDarkPortal = invSmoothstep(0.62, 0.72, abs(pHit.x))
-        .mul(invSmoothstep(0.62, 0.78, pHit.y))
-        .mul(smoothstep(float(14.12), float(14.32), pHit.z));
-
-      const carvedRoseStone = mix(
-        mix(cBurntSienna.mul(0.86), cYellowOchre.mul(1.14), float(0.52).add(tBlkVar.mul(0.24))),
-        cBoneCalcite.mul(1.08),
-        float(0.24).add(fineSand.mul(0.16))
-      );
-      const withFrieze = mix(carvedRoseStone, cHematiteRust.mul(0.42), inLintelFrieze.mul(friezeFlute).mul(0.68));
-      const withJoints = mix(withFrieze, cRawUmber.mul(0.18), masonryJoint.mul(0.76));
-      const templeAlbedo = withJoints.mul(float(1.0).sub(inDarkPortal.mul(0.84)));
-
-      // 3. Sharp Asymmetric Wind-Sculpted Bagnold Sand-Dune Ripples + Quartz Sun Sparkle
-      const ripPhase = pHit.z.mul(11.5).add(sin(pHit.x.mul(2.1)).mul(1.1)).add(grain.mul(1.4));
-      const sandCrest = pow(sin(ripPhase).mul(0.5).add(0.5), 2.2);
-      const sandAlbedo = mix(
-        cBurntSienna.mul(0.70),
-        mix(cYellowOchre.mul(1.02), cWarmKaolin.mul(0.96), float(0.42)),
-        sandCrest.mul(0.52).add(0.24)
-      );
-
-      const albedo = mix(mix(rockStrata, templeAlbedo, isTempleStone), sandAlbedo, isDesertSand);
-
-      // High-definition normal relief: crisp horizontal sandstone ledges, chiseled ashlar courses & sharp Bagnold sand crests
-      const nMicro = applyPortalMicroNormal(
-        nGeom,
-        pHit,
-        mix(float(6.4), float(10.0), isTempleStone),
-        mix(float(0.085), float(0.042), isTempleStone)
-      );
-      const strataSlope = vec3(float(0.0), cos(strataCoord.mul(2.25)).mul(0.24), float(0.0));
-      const templeSlope = vec3(
-        sin(pHit.x.mul(16.0)).mul(float(inLintelFrieze)).mul(0.22),
-        sin(vTBlk.mul(float(Math.PI * 2.0))).mul(templeJoint).mul(0.24),
-        float(0.0)
-      );
-      const sandSlope = vec3(float(0.0), float(0.0), cos(ripPhase).mul(0.34));
-      const detailSlope = mix(mix(strataSlope, templeSlope, isTempleStone), sandSlope, isDesertSand);
-      const n = normalize(nMicro.add(detailSlope));
-
-      // 22-step crisp golden-hour shadow march (carves unmistakable bridge, pylon & stair cast shadows!)
-      const sh = float(1.0).toVar();
-      const ts = float(0.055).toVar();
-      Loop(22, () => {
-        const hs = westCanyonSdf(pHit.add(nGeom.mul(0.018)).add(sunDir.mul(ts)));
-        sh.assign(min(sh, clamp(hs.mul(10.5).div(ts), float(0.0), float(1.0))));
-        ts.addAssign(clamp(hs, float(0.065), float(0.80)));
-        If(sh.lessThan(0.012).or(ts.greaterThan(16.0)), () => {
-          Break();
-        });
-      });
-
-      const ao = clamp(
-        westCanyonSdf(pHit.add(nGeom.mul(0.20)))
-          .div(0.20)
-          .mul(0.56)
-          .add(westCanyonSdf(pHit.add(nGeom.mul(0.62))).div(0.62).mul(0.44)),
-        0.18,
-        1.0
-      );
-
-      const nDotL = max(float(0.0), dot(n, sunDir));
-      const goldenSunCol = mix(cRealgarAmber, cBoneCalcite, float(0.46)).mul(3.05);
-
-      // Warm terracotta canyon bounce on vertical walls & bridge soffit + vivid cool twilight shadow contrast
-      const wallRadiosityMask = float(1.0).sub(isDesertSand.mul(0.68));
-      const canyonBounce = mix(cBurntSienna, cRealgarAmber, float(0.50))
-        .mul(float(0.13).add(abs(n.x).mul(0.30)).add(max(float(0.0), n.y.negate()).mul(0.24)))
-        .mul(wallRadiosityMask)
-        .mul(ao);
-      const shadowCreviceBoost = float(1.0).sub(sh.mul(0.40));
-      const twilightFill = mix(cAzurite.mul(0.95), cLapis.mul(0.64), float(0.28))
-        .mul(float(0.16).add(max(float(0.0), n.y.mul(0.5).add(0.5)).mul(0.34)))
-        .mul(shadowCreviceBoost)
-        .mul(ao);
-
-      const halfSun = normalize(sunDir.sub(rd));
-      const quartzSparkle = smoothstep(float(0.82), float(0.97), fineSand).mul(isDesertSand).mul(0.45);
-      const sandGlint = pow(max(float(0.0), dot(n, halfSun)), float(52.0))
-        .mul(isDesertSand.mul(0.28).add(isTempleStone.mul(0.12)).add(0.04).add(quartzSparkle))
-        .mul(sh);
-
-      const lit = albedo
-        .mul(goldenSunCol.mul(nDotL.mul(sh)).add(canyonBounce).add(twilightFill))
-        .add(mix(cRealgarAmber, cBoneCalcite, float(0.62)).mul(sandGlint));
-
-      // Restrained golden-hour desert dust perspective haze (keeps the sunlit rock-hewn temple & mesas razor-legible!)
-      const fogT = float(1.0).sub(exp(t.mul(-0.017)));
-      const hazeCol = mix(sunsetHorizon.mul(0.80), sunsetMid.mul(0.86), float(0.42));
-      finalCol.assign(mix(lit, hazeCol, clamp(fogT, 0.0, 0.54)));
-    });
-
-    // Subtle 4-tap golden-hour canyon sun-shafts slanting beneath the natural bridge toward the temple staircase
-    const dustShaft = float(0.0).toVar();
-    const maxDustT = min(t, float(15.5));
-    for (let s = 0; s < 4; s++) {
-      const fS = (s + 0.45) / 4.0;
-      const pD = ro.add(rd.mul(maxDustT.mul(fS)));
-      const sunClear = smoothstep(
-        float(0.18),
-        float(0.82),
-        westCanyonSdf(pD.add(sunDir.mul(2.1)))
-      );
-      const inCanyon = smoothstep(float(1.2), float(6.5), pD.z).mul(
-        smoothstep(float(-1.7), float(0.9), pD.y)
-      );
-      dustShaft.addAssign(sunClear.mul(inCanyon).mul(0.028));
-    }
-    const canyonGlow = mix(cRealgarAmber, cYellowOchre, float(0.45)).mul(
-      dustShaft.mul(float(1.0).add(hoverW.mul(0.30)))
-    );
-
-    const nearFrameAo = mix(float(1.0), edgeAo, exp(t.mul(-0.85)));
-    return toneMapMineral(finalCol.add(canyonGlow).mul(nearFrameAo));
-  })();
+  const portalWest = createWestPortalMaterial({
+    uCamLocal,
+    uTime,
+    uHoverWest: uHoverWeights.west,
+    uPointerWest: uPointerLocal.west,
+    buildPortalLocalRayNodes,
+    mineralToothFbm,
+  });
 
   const portalMaterials: Record<PortalFaceId, THREE.MeshBasicNodeMaterial> = {
     north: portalNorth,
