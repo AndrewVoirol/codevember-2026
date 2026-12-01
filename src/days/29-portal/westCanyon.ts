@@ -195,7 +195,8 @@ const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, 
 
     // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
     // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
-    If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
+    // Guarded by `t < 14.8` so open-sky rays exhausted past the rear cliff never clamp upward into rock.
+    If(hit.lessThan(0.5).and(t.lessThan(min(float(14.8), maxDist.sub(0.5)))), () => {
       const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
       const pRearEst = ro.add(rd.mul(tRearEst));
       const absRearX = abs(pRearEst.x);
