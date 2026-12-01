@@ -67,6 +67,11 @@ export interface WestCanyonSdfApi {
   evalWestBasinRadiusTsl: TslNode;
   /** Optional shared wall half-width evaluator `(py, pz) => float` for cliff-proximity splash/wetness masks. */
   evalWestCanyonWallHalfWTsl?: TslNode;
+  /**
+   * Bridge & capstan 4-way hardware separation pack `(p, swayAmp) => vec4(dTimber, dIron, dRope, dBronze)`
+   * evaluated ONLY on bridge/capstan hits for clean hardware isolation and lower VGPR pressure.
+   */
+  westCanyonBridgeParts?: TslNode;
 }
 
 /** Frozen shading context passed from `westCanyon.ts` into `westCanyonMaterials.ts`. */
@@ -166,6 +171,20 @@ export const HANGER_Z1 = 10.54;
 export const WEST_FAR_ANCHOR_X = 1.08;
 export const WEST_FAR_ANCHOR_Y = -1.52;
 export const WEST_FAR_ANCHOR_Z = 12.15;
+
+/**
+ * Shared 3-strand laid-rope & capstan drum coil constants (exact 1:1 geometry ↔ shading phase parity):
+ * - `WEST_ROPE_CABLE_LAY_K`: rad/m helical twist along main catenary hawsers & back-stays.
+ * - `WEST_ROPE_MID_LAY_K`: rad/m helical twist along mid-railing safety ropes.
+ * - `WEST_CAPSTAN_COIL_*`: lower/upper drum coil Y bounds, vertical wrap pitch, and circumferential lay frequency.
+ */
+export const WEST_ROPE_STRANDS = 3;
+export const WEST_ROPE_CABLE_LAY_K = 26.0;
+export const WEST_ROPE_MID_LAY_K = 36.0;
+export const WEST_CAPSTAN_COIL_Y0 = -1.665;
+export const WEST_CAPSTAN_COIL_Y1 = -1.435;
+export const WEST_CAPSTAN_COIL_PITCH = 0.038;
+export const WEST_CAPSTAN_COIL_LAY_K = 24.0;
 
 /** Tapered fracture-cleaved natural sandstone arch (`z = 5.42 m`, full springing depth down to `y = -2.25 m`). */
 export const WEST_ARCH_Z = 5.42;
