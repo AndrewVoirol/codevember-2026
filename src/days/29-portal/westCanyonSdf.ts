@@ -1,0 +1,2347 @@
+import {
+  Fn,
+  If,
+  abs,
+  clamp,
+  cos,
+  float,
+  floor,
+  length,
+  max,
+  min,
+  normalize,
+  sin,
+  smoothstep,
+  sqrt,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  BRIDGE_CABLE_SPAN,
+  BRIDGE_SPAN,
+  FALL_LOWER_TOP_Y,
+  FALL_LOWER_WEIR_HALF_Z,
+  FALL_LOWER_Z,
+  FALL_UPPER_CHANNEL_FLOOR_Y,
+  FALL_UPPER_Z,
+  HANGER_PITCH,
+  HANGER_Z0,
+  HANGER_Z1,
+  LANDING_TOP_Y,
+  PLANK_PITCH,
+  SANCTUARY_ALCOVE_ARCH_DROP,
+  SANCTUARY_ALCOVE_HALF_W,
+  SANCTUARY_ALCOVE_TOP_Y,
+  SANCTUARY_CLIFF_RIM_Y,
+  SANCTUARY_DOOR_Z,
+  TERRACE_TOP_Y,
+  WEST_ARCH_APEX_X,
+  WEST_ARCH_BOUND_Y_MIN,
+  WEST_ARCH_CURV,
+  WEST_ARCH_TILT_X,
+  WEST_ARCH_Z,
+  WEST_BRAZIER_BASE_Y,
+  WEST_BRAZIER_X,
+  WEST_BRAZIER_Y,
+  WEST_BRAZIER_Z,
+  WEST_BRIDGE_TOWER_X,
+  WEST_BRIDGE_Z0,
+  WEST_BRIDGE_Z1,
+  WEST_CAPSTAN_X,
+  WEST_CAPSTAN_Z,
+  WEST_FAR_ANCHOR_X,
+  WEST_FAR_ANCHOR_Y,
+  WEST_FAR_ANCHOR_Z,
+  WEST_GORGE_WATER_Y,
+  WEST_POOL_INNER_R,
+  WEST_POOL_OUTER_R,
+  WEST_POOL_WATER_Y,
+  WEST_POOL_X,
+  WEST_POOL_Z,
+  WEST_STANCHION_FAR_Z,
+  WEST_STANCHION_NEAR_Z,
+  bellCpu,
+  bellTsl,
+  clampCpu,
+  evalArchSpineYCpu,
+  evalArchSpineYTsl,
+  evalBasinRadiusCpu,
+  evalBasinRadiusTsl,
+  evalBridgeCableXCpu,
+  evalBridgeCableXTsl,
+  evalBridgeCableYCpu,
+  evalBridgeCableYTsl,
+  evalBridgeDeckHalfWCpu,
+  evalBridgeDeckHalfWTsl,
+  evalBridgeDeckYCpu,
+  evalBridgeDeckYTsl,
+  evalCanyonCurveXCpu,
+  evalCanyonCurveXTsl,
+  evalMidWireXCpu,
+  evalMidWireXTsl,
+  evalMidWireYCpu,
+  evalMidWireYTsl,
+  invSmoothstep,
+  invSmoothstepCpu,
+  safeAtan2,
+  sdBox3Cpu,
+  sdBox3Tsl,
+  sdCapsuleCpu,
+  sdCapsuleTsl,
+  smaxCpu,
+  smaxTsl,
+  sminCpu,
+  sminTsl,
+  smoothstepCpu,
+  softSignCpu,
+  softSignTsl,
+  type TslNode,
+  type WestCanyonSdfApi,
+} from './westCanyonConfig';
+
+// ---------------------------------------------------------------------------
+// Internal Shared Constants (1:1 CPU / GPU Parity)
+// ---------------------------------------------------------------------------
+
+/** Canyon wall base slope normalizer paired with local amphitheater & sky-flare normalization. */
+const WALL_GRAD_NORM = 0.88;
+
+/** Conservative vertical bounding box for the natural sandstone arch derived from `WEST_ARCH_BOUND_Y_MIN`. */
+const ARCH_BOUND_TOP_Y = 2.15;
+const ARCH_BOUND_CENTER_Y = 0.5 * (WEST_ARCH_BOUND_Y_MIN + ARCH_BOUND_TOP_Y);
+const ARCH_BOUND_HALF_Y = 0.5 * (ARCH_BOUND_TOP_Y - WEST_ARCH_BOUND_Y_MIN);
+
+/** Three tripod leg unit directions (0, 120°, 240°) for the ornate sanctuary braziers. */
+const BRAZIER_LEG_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1.0, 0.0],
+  [-0.5, 0.8660254],
+  [-0.5, -0.8660254],
+];
+
+/** Sculpted submerged & emergent canyon gorge river boulders (`y ~ -6.4 m`) for rapids depth. */
+const RIVER_BOULDERS: ReadonlyArray<{
+  cx: number;
+  cy: number;
+  cz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  r: number;
+}> = [
+  { cx: -0.92, cy: -6.48, cz: 3.65, rx: 0.36, ry: 0.18, rz: 0.31, r: 0.12 },
+  { cx: -1.24, cy: -6.5, cz: 5.45, rx: 0.42, ry: 0.2, rz: 0.36, r: 0.13 },
+  { cx: 0.36, cy: -6.52, cz: 6.75, rx: 0.44, ry: 0.22, rz: 0.34, r: 0.14 },
+  { cx: -0.44, cy: -6.46, cz: 8.85, rx: 0.48, ry: 0.24, rz: 0.38, r: 0.15 },
+];
+
+// ---------------------------------------------------------------------------
+// 1. CPU Shared Sub-Evaluators (Exact 1:1 Parity with TSL Helpers Below)
+// ---------------------------------------------------------------------------
+
+/** Shared stratified canyon wall base half-width `halfW(py, pz)` (without left/right buttresses). */
+function evalCanyonWallHalfWBaseCpu(py: number, pz: number): number {
+  const depthRamp = smoothstepCpu(0.0, 1.85, pz);
+
+  // Stepped sedimentary horizontal bedding ledges + angular vertical fracture pilasters
+  const bed1 = py * 1.85 + pz * 0.09;
+  const strataBench =
+    0.072 * softSignCpu(2.3 * Math.sin(bed1)) +
+    0.024 * softSignCpu(1.9 * Math.sin(py * 3.45 + pz * 0.14 + 0.9)) +
+    0.052 * softSignCpu(2.2 * Math.cos(pz * 0.92 + 0.22 * Math.sin(py * 0.65)));
+
+  const sweepWave =
+    depthRamp * (0.16 * Math.cos(pz * 0.24) + 0.095 * Math.sin(py * 0.52 + pz * 0.15));
+
+  const mouthOpen = 0.78 / (1.0 + Math.max(0.0, pz) * 0.65);
+
+  // Smooth Lipschitz-bounded upper canyon sky flare (|d/dy| <= 0.56 everywhere)
+  const rimT = Math.max(0.0, py - 3.1);
+  const skyFlare = 0.56 * (Math.sqrt(rimT * rimT + 0.09) - 0.3);
+
+  // Geological canyon terraces narrowing slightly down toward the -6.4 m river gorge
+  const deepMask = invSmoothstepCpu(-5.8, -2.2, py);
+  const deepGorgeNarrow =
+    deepMask * (0.28 + 0.05 * softSignCpu(2.0 * Math.sin(py * 1.45 + 0.3)));
+
+  // Smooth amphitheater expansion framing the far Petra cliff sanctuary
+  const amphitheaterOpen = smoothstepCpu(6.5, 11.1, pz) * 2.85;
+
+  return (
+    1.78 +
+    mouthOpen +
+    sweepWave +
+    strataBench +
+    skyFlare +
+    amphitheaterOpen -
+    deepGorgeNarrow
+  );
+}
+
+/** Stratified canyon walls with left/right chiseled corner buttresses & true 3D smooth-CSG grotto vault. */
+function evalCanyonWallsAndGrottoCpu(px: number, py: number, pz: number): number {
+  const gorgeCurveX = evalCanyonCurveXCpu(pz);
+  const relX = px - gorgeCurveX;
+  const baseHalfW = evalCanyonWallHalfWBaseCpu(py, pz);
+
+  // Angular chiseled corner buttresses framing 225° SW (z ~ 3.22) & 315° NW (z ~ 2.62) 45° views
+  const finFacetR = 0.85 + 0.15 * softSignCpu(2.1 * Math.sin(py * 1.55 + 0.4));
+  const finFacetL = 0.85 + 0.15 * softSignCpu(2.1 * Math.cos(py * 1.55 - 0.3));
+  const halfWR = baseHalfW - 0.5 * bellCpu((pz - 3.22) / 1.06) * finFacetR;
+  const halfWL = baseHalfW - 0.38 * bellCpu((pz - 2.62) / 0.92) * finFacetL;
+
+  // Local analytic wall slope normalizer for amphitheater flare & upper sky rim (keeps |grad| <= 1.04 AND fast grazing steps!)
+  const ampT = clampCpu((pz - 6.5) / 4.6, 0, 1);
+  const ampSlopeZ = (2.85 * 6.0 * ampT * (1.0 - ampT)) / 4.6;
+  const mouthSlopeZ = pz > 0 ? 0.507 / ((1.0 + pz * 0.65) * (1.0 + pz * 0.65)) : 0.507;
+  const rimSlopeY = py > 3.1 ? 0.56 : 0.0;
+  const localWallScale =
+    WALL_GRAD_NORM / Math.sqrt(1.0 + (ampSlopeZ + mouthSlopeZ) * (ampSlopeZ + mouthSlopeZ) + rimSlopeY * rimSlopeY);
+
+  const dWallR = (halfWR - relX) * localWallScale;
+  const dWallL = (halfWL + relX) * localWallScale;
+  const dWalls = Math.min(dWallR, dWallL);
+
+  // True 3D smooth CSG rounded vaulted grotto cavity (|grad| === 1.0, eliminates 1D alcove Lipschitz spikes!)
+  // Carves open air behind the waterfall & above the travertine water pool while staying solid behind the basin rear.
+  const dGrottoCavity =
+    sdBox3Cpu(px - -2.08, py - -0.72, pz - WEST_POOL_Z, 0.54, 1.24, 0.96) - 0.4;
+  return smaxCpu(dWalls, -dGrottoCavity, 0.16);
+}
+
+/** Cliff-embedded rock-cut sandstone spillway shelf (`x_back = -4.22 m`, zero sky gap behind!). */
+function evalSpillwayShelfCpu(px: number, py: number, pz: number): {
+  dShelf: number;
+  dChannel: number;
+} {
+  // Front face steps smoothly back from -2.54 m at y >= 0.54 to -2.88 m below y = -0.18 while rear stays pinned at -4.22 m
+  const corbel = invSmoothstepCpu(-0.18, 0.54, py);
+  const ledgeWave = 0.032 * Math.sin(pz * 2.4 + 0.5) + 0.016 * softSignCpu(2.0 * Math.sin(py * 6.5));
+  const centerX = -3.38 - 0.17 * corbel + ledgeWave * 0.5;
+  const halfX = 0.84 - 0.17 * corbel + ledgeWave * 0.5;
+  const dShelf =
+    sdBox3Cpu(px - centerX, py - 0.345, pz - FALL_UPPER_Z, halfX, 0.455, 0.62) * 0.8 - 0.04;
+
+  // Rounded water-worn U-trough channel (floor strictly at FALL_UPPER_CHANNEL_FLOOR_Y = 0.56 m)
+  const channelCenterY = FALL_UPPER_CHANNEL_FLOOR_Y + 0.4; // 0.96 -> bottom 0.96 - 0.34 - 0.06 = 0.56 m
+  const dChannel = sdBox3Cpu(px - -2.72, py - channelCenterY, pz - FALL_UPPER_Z, 0.65, 0.34, 0.11) - 0.06;
+  return { dShelf, dChannel };
+}
+
+/** Multi-tiered Pamukkale travertine rimstone terrace, inward-tapered fluted apron, stepped bowl & weir notch. */
+function evalTravertineTerraceCpu(px: number, py: number, pz: number): {
+  dTravertine: number;
+  dBowlHollow: number;
+  dUnderCorbel: number;
+  dCatchWater: number;
+} {
+  const rMain = evalBasinRadiusCpu(px, pz);
+
+  // Organic Cartesian mineral waves & vertical stalactitic flutes (zero polar star harmonics!)
+  const rimScallop =
+    0.016 * Math.sin(pz * 5.8 + px * 3.4) + 0.009 * Math.cos(pz * 9.2 - px * 6.8);
+  const lipOverhang = 0.02 * bellCpu((py - WEST_POOL_WATER_Y) / 0.075);
+  const flutes =
+    0.018 * Math.sin(pz * 11.4 + px * 7.3) +
+    0.011 * Math.cos(pz * 17.8 - px * 13.1 + py * 1.8);
+
+  // Overhanging mineral-crusted rimstone lip (no flat CAD cylinder top)
+  const rLipOuter = WEST_POOL_OUTER_R - 0.025 + rimScallop + lipOverhang;
+  const dTravLip =
+    Math.max(
+      (rMain - rLipOuter) * 0.86,
+      Math.max(WEST_POOL_WATER_Y - 0.16 - py, py - (WEST_POOL_WATER_Y + 0.036 + rimScallop * 0.45))
+    ) - 0.022;
+
+  // Fluted dripstone apron tapering INWARD below the overhanging lip (zero terracotta flange!)
+  const apronTaper = 0.24 * invSmoothstepCpu(-2.72, -2.14, py);
+  const dTravApron =
+    Math.max(
+      (rMain - (WEST_POOL_OUTER_R - 0.065 - apronTaper + flutes)) * 0.78,
+      Math.max(-2.72 - py, py - (WEST_POOL_WATER_Y - 0.09))
+    ) - 0.02;
+
+  // Two secondary scalloped sub-terrace travertine tiers tucked INWARD underneath
+  const rNorthSub = Math.hypot((px - (WEST_POOL_X - 0.22)) * 1.04, (pz - (WEST_POOL_Z + 0.56)) * 0.92);
+  const rSouthSub = Math.hypot((px - (WEST_POOL_X - 0.2)) * 1.04, (pz - (WEST_POOL_Z - 0.54)) * 0.92);
+  const subTaperN = 0.18 * invSmoothstepCpu(-2.88, -2.38, py);
+  const subTaperS = 0.18 * invSmoothstepCpu(-2.96, -2.48, py);
+  const dSubNorth =
+    Math.max((rNorthSub - (0.56 - subTaperN + flutes * 0.75)) * 0.8, Math.max(-2.88 - py, py - -2.38)) -
+    0.02;
+  const dSubSouth =
+    Math.max((rSouthSub - (0.54 - subTaperS + flutes * 0.75)) * 0.8, Math.max(-2.96 - py, py - -2.48)) -
+    0.02;
+
+  // Solid rear anchor slab tying the travertine terrace continuously into the left canyon cliff (zero gap behind!)
+  const dTravRearAnchor =
+    sdBox3Cpu(px - -2.96, py - -2.48, pz - WEST_POOL_Z, 0.7, 0.44, 0.72) * 0.88 - 0.03;
+
+  const dTravBody = sminCpu(
+    dTravLip,
+    sminCpu(dTravApron, Math.min(dSubNorth, dSubSouth), 0.06),
+    0.06
+  );
+  const dTravSolid = sminCpu(dTravBody, dTravRearAnchor, 0.08);
+
+  // Stepped 2-tier inner travertine pool terraces under WEST_POOL_WATER_Y (strictly capped above rim so it never carves the spillway!)
+  const bowlTopCut = py - (WEST_POOL_WATER_Y + 0.32);
+  const dShallowTier = Math.max(
+    (rMain - WEST_POOL_INNER_R) * 0.94,
+    Math.max(WEST_POOL_WATER_Y - 0.22 - py, bowlTopCut)
+  );
+  const dDeepPit = Math.max(
+    (rMain - 0.42) * 0.94,
+    Math.max(WEST_POOL_WATER_Y - 0.5 - py, bowlTopCut)
+  );
+  const dBowlHollow = sminCpu(dShallowTier, dDeepPit, 0.05);
+
+  // Recessed travertine spillway weir notch at (FALL_LOWER_LIP_X, FALL_LOWER_Z, halfZ = FALL_LOWER_WEIR_HALF_Z)
+  const dWeirNotch =
+    sdBox3Cpu(
+      px - -1.48,
+      py - (FALL_LOWER_TOP_Y + 0.27),
+      pz - FALL_LOWER_Z,
+      0.24,
+      0.275,
+      FALL_LOWER_WEIR_HALF_Z - 0.03
+    ) - 0.03;
+
+  const dTravCut = Math.min(dBowlHollow, dWeirNotch);
+  const dTravertine = smaxCpu(dTravSolid, -dTravCut, 0.025);
+
+  // Deeply recessed bedrock sandstone corbel cradling the underside below y = -2.72 m (strictly tucked inward)
+  const rockCorbelTaper = 0.26 * invSmoothstepCpu(-3.45, -2.7, py);
+  const dUnderCorbel =
+    Math.max((rMain - (0.52 - rockCorbelTaper)) * 0.82, Math.max(-3.45 - py, py - -2.7)) - 0.03;
+
+  // Catch-basin water surface nestled inside the sculpted travertine rimstone lip
+  const dCatchWater = Math.max(py - WEST_POOL_WATER_Y, (rMain - (WEST_POOL_INNER_R + 0.035)) * 0.94);
+
+  return { dTravertine, dBowlHollow, dUnderCorbel, dCatchWater };
+}
+
+/** Unified, tapered, fracture-cleaved natural sandstone arch keyed smoothly into both canyon cliffs. */
+function evalNaturalArchCpu(px: number, py: number, pz: number): number {
+  const dxArch = px - WEST_ARCH_APEX_X;
+  const spineY = evalArchSpineYCpu(px);
+
+  // Smooth perpendicular distance normalizer along the parabolic arch spine (|grad| <= 1.0 into both springings!)
+  const tiltFade = invSmoothstepCpu(1.9, 2.4, Math.abs(px));
+  const spineSlope = WEST_ARCH_TILT_X * tiltFade - 2.0 * WEST_ARCH_CURV * dxArch;
+  const archCos = 1.0 / Math.sqrt(1.0 + spineSlope * spineSlope);
+
+  // Natural geological Z-sweep & tapered cross-section widening smoothly into monumental rocky springings
+  const az = pz - WEST_ARCH_Z - 0.08 * Math.sin(px * 0.75) - 0.05 * Math.cos(px * 1.4);
+  const haunch = smoothstepCpu(0.45, 2.55, Math.abs(dxArch));
+  const archHalfY = 0.36 + 0.22 * haunch;
+  const archHalfZ = 0.32 + 0.28 * haunch;
+
+  const rockStrata =
+    0.036 * softSignCpu(2.2 * Math.sin(py * 3.1 + px * 0.55)) +
+    0.022 * softSignCpu(2.0 * Math.cos(px * 2.15 - az * 1.6));
+  const dyPerp = (py - spineY) * archCos;
+  const taperTop = 0.065 * softSignCpu(dyPerp * 3.2);
+
+  return (
+    sdBox3Cpu(
+      px,
+      dyPerp + rockStrata * 0.6,
+      az,
+      3.25,
+      archHalfY - taperTop * 0.35,
+      archHalfZ + taperTop + rockStrata * 0.4
+    ) *
+      0.84 -
+    0.045
+  );
+}
+
+/** Towering rear red-sandstone cliff wall carved with the unified arched Petra alcove & deep doorway void. */
+function evalRearCliffAndDoorVoidCpu(px: number, py: number, pz: number): {
+  dRearCliff: number;
+  dDoorwayVoid: number;
+  dInnerChamberBack: number;
+} {
+  const absX = Math.abs(px);
+
+  // Towering sandstone cliff rising up to SANCTUARY_CLIFF_RIM_Y = 3.55 m framing a dramatic narrow sky slit
+  const cliffFaceWave =
+    0.055 * softSignCpu(2.3 * Math.sin(py * 2.4 + px * 0.22)) +
+    0.16 * smoothstepCpu(1.8, 3.6, absX);
+  const rimHeight =
+    SANCTUARY_CLIFF_RIM_Y -
+    0.18 * bellCpu(px / 1.45) +
+    0.42 * smoothstepCpu(1.8, 4.2, absX) +
+    0.05 * Math.sin(px * 1.15);
+
+  const dRearCliffRaw =
+    sdBox3Cpu(
+      px,
+      py - 0.5 * (rimHeight - 6.8),
+      pz - (15.1 + cliffFaceWave),
+      8.6,
+      0.5 * (rimHeight + 6.8),
+      1.28
+    ) * 0.86;
+
+  // Deep arched Nabataean rock-cut sanctuary alcove recess
+  const alcoveTopY = SANCTUARY_ALCOVE_TOP_Y - SANCTUARY_ALCOVE_ARCH_DROP * absX * absX;
+  const alcoveBotY = TERRACE_TOP_Y;
+  const alcoveCenterY = 0.5 * (alcoveTopY + alcoveBotY);
+  const alcoveHalfY = 0.5 * (alcoveTopY - alcoveBotY) - 0.035;
+  const dSanctuaryAlcoveCut =
+    sdBox3Cpu(
+      px,
+      py - alcoveCenterY,
+      pz - 13.585,
+      SANCTUARY_ALCOVE_HALF_W - 0.035,
+      alcoveHalfY,
+      0.5
+    ) *
+      0.9 -
+    0.035;
+
+  // Deep open inner sanctum doorway void spanning z ∈ [13.28, 14.88]
+  const dDoorwayVoid = sdBox3Cpu(px, py - -0.98, pz - 14.08, 0.36, 0.46, 0.8);
+
+  // CRITICAL 1:1 CPU/GPU CAVITY UNION: -min(dAlcove, dDoorway) carves BOTH the ±1.98 m alcove AND the deep doorway!
+  const dCombinedCut = Math.min(dSanctuaryAlcoveCut, dDoorwayVoid);
+  const dRearCliff = smaxCpu(dRearCliffRaw, -dCombinedCut, 0.04);
+
+  // Inner sanctum back wall strictly bounded inside the rear cliff mass (z ∈ [SANCTUARY_DOOR_Z, 15.62])
+  const dInnerChamberBack = sdBox3Cpu(px, py - -0.96, pz - (SANCTUARY_DOOR_Z + 0.37), 0.85, 0.92, 0.37);
+
+  return { dRearCliff, dDoorwayVoid, dInnerChamberBack };
+}
+
+/** Grounded stratified sandstone promontory descending solidly into the -6.4 m gorge river. */
+function evalFarPromontoryCpu(px: number, py: number, pz: number): {
+  dPromSandstone: number;
+  dPromLimestone: number;
+  dFarSillIron: number;
+  dFarBackStayIron: number;
+  dFarAnchorBronze: number;
+} {
+  const absX = Math.abs(px);
+  const promHalfW = 1.16 + 0.84 * smoothstepCpu(11.05, 13.25, pz);
+
+  const dFarPromontoryCap =
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.12), pz - 12.28, promHalfW - 0.02, 0.1, 1.3) * 0.85 -
+    0.025;
+  const dFarPaving =
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - 12.28, promHalfW - 0.06, 0.02, 1.22) * 0.86 -
+    0.006;
+  const dFarStonePier =
+    sdBox3Cpu(
+      absX - WEST_BRIDGE_TOWER_X,
+      py - (TERRACE_TOP_Y + 0.03),
+      pz - WEST_STANCHION_FAR_Z,
+      0.11,
+      0.04,
+      0.11
+    ) - 0.006;
+  const dFarSillIron =
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - WEST_BRIDGE_Z1, 0.7, 0.024, 0.035) - 0.004;
+
+  // Grounded widening stratified bedrock monolith descending solidly below y = -6.4 m (zero floating cone!)
+  const baseFlare = 0.24 * invSmoothstepCpu(-6.2, -2.1, py);
+  const strataPillar = 0.062 * softSignCpu(2.2 * Math.sin(py * 2.1 + px * 0.35));
+  const dFarCliffPillar =
+    sdBox3Cpu(px, py - -4.28, pz - 12.65, promHalfW + baseFlare + strataPillar, 2.58, 1.52) * 0.84 -
+    0.04;
+
+  // Twin forged-iron far back-stay tie-rods from far bollards to cliff/plinth iron anchor rings
+  const dFarBackStayRod = sdCapsuleCpu(
+    absX,
+    py,
+    pz,
+    WEST_BRIDGE_TOWER_X,
+    -0.98,
+    WEST_STANCHION_FAR_Z,
+    WEST_FAR_ANCHOR_X,
+    WEST_FAR_ANCHOR_Y,
+    WEST_FAR_ANCHOR_Z,
+    0.017
+  );
+  const anchorRingR = Math.hypot(absX - WEST_FAR_ANCHOR_X, pz - WEST_FAR_ANCHOR_Z);
+  const dFarAnchorPost =
+    Math.max(anchorRingR - 0.046, Math.abs(py - (WEST_FAR_ANCHOR_Y - 0.05)) - 0.065) - 0.004;
+
+  // Burnished bronze anchor collar & turnbuckle sleeve on far back-stays
+  const dFarAnchorCollar =
+    sdBox3Cpu(
+      absX - WEST_FAR_ANCHOR_X,
+      py - (TERRACE_TOP_Y + 0.038),
+      pz - WEST_FAR_ANCHOR_Z,
+      0.072,
+      0.044,
+      0.072
+    ) - 0.006;
+  const dFarBackStaySleeve =
+    Math.hypot(absX - 1.03, py - -1.39, pz - 11.91) - 0.028;
+
+  return {
+    dPromSandstone: sminCpu(dFarPromontoryCap, dFarCliffPillar, 0.1),
+    dPromLimestone: Math.min(dFarPaving, dFarStonePier),
+    dFarSillIron,
+    dFarBackStayIron: Math.min(dFarBackStayRod, dFarAnchorPost),
+    dFarAnchorBronze: Math.min(dFarAnchorCollar, dFarBackStaySleeve),
+  };
+}
+
+/** Classical Nabataean Petra temple facade (broken pediment + central tholos urn) & twin tripod braziers. */
+function evalPetraTempleAndBraziersCpu(
+  px: number,
+  py: number,
+  pz: number,
+  dDoorwayVoid: number
+): { dSanctuary: number; dBrazierBronze: number; dBrazierEmber: number } {
+  const absX = Math.abs(px);
+
+  // Two-stepped dressed stylobate (Step 2 top at y = -1.325 === WEST_BRAZIER_BASE_Y)
+  const dStylo1 = sdBox3Cpu(px, py - -1.54, pz - 13.18, 1.86, 0.08, 0.44) - 0.01;
+  const dStylo2 = sdBox3Cpu(px, py - -1.39, pz - 13.28, 1.72, 0.057, 0.32) - 0.008;
+
+  // Recessed ashlar back wall strictly below cornice (y <= -0.20) + deeply molded stepped portal jambs & hood
+  const dFacadeWallRaw = sdBox3Cpu(px, py - -0.81, pz - 13.58, 1.72, 0.61, 0.12);
+  const dFacadeWall = Math.max(dFacadeWallRaw, -dDoorwayVoid);
+
+  const dDoorFrameOuter = sdBox3Cpu(px, py - -0.96, pz - 13.45, 0.49, 0.54, 0.085) - 0.008;
+  const dDoorJambInner = sdBox3Cpu(px, py - -0.97, pz - 13.41, 0.42, 0.5, 0.05) - 0.005;
+  const dDoorFrame = Math.max(Math.min(dDoorFrameOuter, dDoorJambInner), -dDoorwayVoid);
+  const dDoorHood = sdBox3Cpu(px, py - -0.39, pz - 13.38, 0.56, 0.05, 0.12) - 0.008;
+
+  // Four 12-flute Nabataean columns (x = ±0.68, ±1.38, z = 13.38) + outer square pilasters (x = ±1.68)
+  const colCenter = absX < 1.03 ? 0.68 : 1.38;
+  const colLx = absX - colCenter;
+  const colLz = pz - 13.38;
+  const colRad = Math.hypot(colLx, colLz);
+  const colPhi = Math.atan2(colLz, colLx < 0 ? colLx - 1e-5 : colLx + 1e-5);
+  const colFlute = 0.007 * Math.abs(Math.sin(6.0 * colPhi)) * smoothstepCpu(0.03, 0.09, colRad);
+  const dColShaft = Math.max((colRad - (0.114 - colFlute)) * 0.88, Math.abs(py - -0.86) - 0.48);
+  const dColBase = sdBox3Cpu(colLx, py - -1.31, colLz, 0.15, 0.04, 0.15) - 0.008;
+  const dColCapLower = sdBox3Cpu(colLx, py - -0.38, colLz, 0.145, 0.03, 0.145) - 0.006;
+  const dColCapUpper = sdBox3Cpu(colLx, py - -0.335, colLz, 0.168, 0.032, 0.168) - 0.008;
+  const dPilaster = sdBox3Cpu(absX - 1.66, py - -0.83, pz - 13.46, 0.1, 0.5, 0.09) - 0.006;
+  const dColumns = Math.min(
+    Math.min(dColShaft, dColBase),
+    Math.min(Math.min(dColCapLower, dColCapUpper), dPilaster)
+  );
+
+  // Layered entablature: architrave, recessed frieze, 3D carved dentil course & bold projecting cornice
+  const dArchitrave = sdBox3Cpu(px, py - -0.26, pz - 13.38, 1.72, 0.048, 0.16) - 0.008;
+  const dFrieze = sdBox3Cpu(px, py - -0.185, pz - 13.41, 1.68, 0.036, 0.13) - 0.006;
+  const dentilIdx = Math.floor(px / 0.11 + 0.5);
+  const dentilX = clampCpu(dentilIdx * 0.11, -1.65, 1.65);
+  const dDentil = sdBox3Cpu(px - dentilX, py - -0.142, pz - 13.33, 0.034, 0.022, 0.075) - 0.004;
+  const dCornice = sdBox3Cpu(px, py - -0.102, pz - 13.32, 1.82, 0.036, 0.23) - 0.008;
+
+  // Iconic Petra broken raking pediment (|x| ∈ [0.46, 1.76]) framing central Tholos drum & crown urn
+  const pedRoofY = 0.28 - 0.23 * absX;
+  const dPedTympanum = Math.max(
+    Math.max(Math.max(absX - 1.66, 0.46 - absX), -0.1 - py),
+    Math.max((py - pedRoofY) * 0.94, Math.abs(pz - 13.42) - 0.13)
+  );
+  const dPedRaking =
+    Math.max(
+      Math.max(absX - 1.76, 0.44 - absX),
+      Math.max(Math.abs((py - pedRoofY) * 0.94) - 0.042, Math.abs(pz - 13.32) - 0.21)
+    ) - 0.008;
+
+  // Central Tholos drum (solid at Vitest (0, 0.08, 13.42)!), conical dome & Petra crown urn
+  const tholosRad = Math.hypot(px, pz - 13.38);
+  const tholosPhi = Math.atan2(pz - 13.38, px < 0 ? px - 1e-5 : px + 1e-5);
+  const tholosFlute = 0.006 * Math.abs(Math.sin(8.0 * tholosPhi)) * smoothstepCpu(0.08, 0.2, tholosRad);
+  const dTholosDrum = Math.max(
+    (tholosRad - (0.255 - tholosFlute)) * 0.88,
+    Math.max(-0.1 - py, py - 0.24)
+  );
+  const dTholosCornice =
+    Math.max(tholosRad - 0.295, Math.abs(py - 0.255) - 0.024) - 0.006;
+  const coneT = clampCpu((py - 0.27) / 0.14, 0, 1);
+  const dTholosRoof =
+    Math.max((tholosRad - (0.275 - 0.17 * coneT)) * 0.72, Math.max(0.27 - py, py - 0.41)) - 0.008;
+  const dApexUrn = Math.min(
+    Math.max(tholosRad - 0.072, Math.abs(py - 0.44) - 0.05) - 0.008,
+    Math.hypot(tholosRad * 0.94, (py - 0.515) * 1.18) * 0.82 - 0.056
+  );
+
+  const dSanctuary = Math.min(
+    Math.min(Math.min(dStylo1, dStylo2), Math.min(dFacadeWall, Math.min(dDoorFrame, dDoorHood))),
+    Math.min(
+      Math.min(dColumns, Math.min(dArchitrave, Math.min(dFrieze, Math.min(dDentil, dCornice)))),
+      Math.min(
+        Math.min(dPedTympanum, dPedRaking),
+        Math.min(Math.min(dTholosDrum, dTholosCornice), Math.min(dTholosRoof, dApexUrn))
+      )
+    )
+  );
+
+  // Twin ornate bronze tripod braziers at (±WEST_BRAZIER_X, WEST_BRAZIER_Y, WEST_BRAZIER_Z)
+  let dBrazierBronze = 1e4;
+  let dBrazierEmber = 1e4;
+  const bx = absX - WEST_BRAZIER_X;
+  const bz = pz - WEST_BRAZIER_Z;
+  const bRad = Math.hypot(bx, bz);
+  const dBrazierBound = Math.max(bRad - 0.18, Math.abs(py - -1.14) - 0.26);
+  if (dBrazierBound < 0.35) {
+    const dFootRing =
+      Math.max(bRad - 0.092, Math.abs(py - (WEST_BRAZIER_BASE_Y + 0.014)) - 0.014) - 0.004;
+    let dLegs = 1e4;
+    for (let i = 0; i < 3; i++) {
+      const [lx, lz] = BRAZIER_LEG_DIRS[i];
+      const dLeg = sdCapsuleCpu(
+        bx,
+        py,
+        bz,
+        lx * 0.076,
+        WEST_BRAZIER_BASE_Y + 0.012,
+        lz * 0.076,
+        lx * 0.088,
+        WEST_BRAZIER_Y - 0.025,
+        lz * 0.088,
+        0.011
+      );
+      dLegs = Math.min(dLegs, dLeg);
+    }
+    const dMidRing = Math.max(Math.abs(bRad - 0.078) - 0.01, Math.abs(py - -1.18) - 0.01) - 0.003;
+    const bowlFlare = 0.076 + 0.42 * clampCpu(py - (WEST_BRAZIER_Y - 0.055), 0, 0.075);
+    const dBowlOuter =
+      Math.max((bRad - bowlFlare) * 0.88, Math.abs(py - (WEST_BRAZIER_Y - 0.014)) - 0.04) - 0.005;
+    const dBowlRim =
+      Math.max(Math.abs(bRad - 0.106) - 0.012, Math.abs(py - (WEST_BRAZIER_Y + 0.022)) - 0.01) -
+      0.003;
+    const dBowlInnerCut = Math.max(bRad - 0.084, WEST_BRAZIER_Y - 0.015 - py);
+    const dBowl = Math.min(Math.max(dBowlOuter, -dBowlInnerCut), dBowlRim);
+    dBrazierBronze = Math.min(Math.min(dFootRing, dMidRing), Math.min(dLegs, dBowl));
+
+    // Glowing coal/ember mound cradled inside the brazier bowl (returned in accents.w)
+    dBrazierEmber =
+      Math.hypot(bRad * 0.94, (py - (WEST_BRAZIER_Y + 0.018)) * 1.35) * 0.72 - 0.05;
+  }
+
+  return { dSanctuary, dBrazierBronze, dBrazierEmber };
+}
+
+/** Sculpted submerged & emergent sandstone boulders in the -6.4 m gorge river. */
+function evalRiverBouldersCpu(px: number, py: number, pz: number): number {
+  let dMin = 1e4;
+  for (let i = 0; i < RIVER_BOULDERS.length; i++) {
+    const b = RIVER_BOULDERS[i];
+    const facet = 0.024 * softSignCpu(2.0 * Math.sin(px * 3.4 + pz * 2.7 + i * 1.9));
+    const dB =
+      sdBox3Cpu(px - b.cx, py - b.cy, pz - b.cz, b.rx + facet, b.ry, b.rz - facet * 0.7) * 0.88 -
+      b.r;
+    if (dB < dMin) dMin = dB;
+  }
+  return dMin;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Public CPU SDF Evaluators (Exact 1:1 Mirror of GPU TSL Exports)
+// ---------------------------------------------------------------------------
+
+/**
+ * Strictly conservative CPU Stage-1 bounding envelope (`dEnv <= dExact` across z ∈ [0, 28]).
+ * Exact 1:1 mirror of `WEST_CANYON_SDF.westCanyonEnvelopeSdf`.
+ */
+export function evalWestCanyonEnvelopeCpu(px: number, py: number, pz: number): number {
+  const dGorgeWater = py - WEST_GORGE_WATER_Y;
+  const dRiverBouldersBox = sdBox3Cpu(px - -0.35, py - -6.42, pz - 6.25, 1.85, 0.55, 3.65);
+
+  const gorgeCurveX = evalCanyonCurveXCpu(pz);
+  const mouthOpen = 0.78 / (1.0 + Math.max(0.0, pz) * 0.65);
+  const rimT = Math.max(0.0, py - 3.1);
+  const skyFlare = 0.56 * (Math.sqrt(rimT * rimT + 0.09) - 0.3);
+  const deepGorgeMax = invSmoothstepCpu(-5.8, -2.2, py) * 0.34;
+  const amphitheaterOpen = smoothstepCpu(6.5, 11.1, pz) * 2.85;
+  const maxFinR = 0.5 * bellCpu((pz - 3.22) / 1.06);
+  const maxFinL = 0.38 * bellCpu((pz - 2.62) / 0.92);
+
+  // Subtract max possible sweepWave (0.255) + strataBench (0.148) + safety margin (0.08) -> strictly <= dWalls!
+  const safeBaseHalfW =
+    1.78 - 0.483 + mouthOpen + skyFlare + amphitheaterOpen - deepGorgeMax;
+  const relX = px - gorgeCurveX;
+  const ampT = clampCpu((pz - 6.5) / 4.6, 0, 1);
+  const ampSlopeZ = (2.85 * 6.0 * ampT * (1.0 - ampT)) / 4.6;
+  const mouthSlopeZ = pz > 0 ? 0.507 / ((1.0 + pz * 0.65) * (1.0 + pz * 0.65)) : 0.507;
+  const rimSlopeY = py > 3.1 ? 0.56 : 0.0;
+  const envWallScale =
+    0.85 / Math.sqrt(1.0 + (ampSlopeZ + mouthSlopeZ) * (ampSlopeZ + mouthSlopeZ) + rimSlopeY * rimSlopeY);
+  const rawWall = Math.min(safeBaseHalfW - maxFinR - relX, safeBaseHalfW - maxFinL + relX);
+  const dWallBound = rawWall < 0 ? rawWall * 0.92 : rawWall * envWallScale;
+
+  const dNearBox = sdBox3Cpu(px, py - -3.8, pz - 0.55, 1.85, 2.9, 0.98);
+
+  const yDeckEnv = evalBridgeDeckYCpu(pz);
+  const yCabEnv = evalBridgeCableYCpu(pz);
+  const xCabEnv = evalBridgeCableXCpu(pz);
+  const dBridgeBox = Math.max(
+    Math.abs(px) - (xCabEnv + 0.2),
+    Math.max(
+      Math.abs(pz - 6.08) - 5.36,
+      Math.max((yDeckEnv - 0.36 - py) * 0.74, (py - (yCabEnv + 0.24)) * 0.88)
+    )
+  );
+
+  const rawFall = sdBox3Cpu(px - -2.75, py - -1.1, pz - WEST_POOL_Z, 1.6, 2.25, 1.58);
+  const dFallBox = Math.min(rawFall, rawFall * 0.82);
+  const rawArch = sdBox3Cpu(px, py - ARCH_BOUND_CENTER_Y, pz - WEST_ARCH_Z, 3.7, ARCH_BOUND_HALF_Y + 0.08, 1.15);
+  const dArchBox = Math.min(rawArch, rawArch * 0.82);
+  const rawFar = sdBox3Cpu(px, py - -1.35, pz - 13.85, 8.8, 5.55, 3.0);
+  const dFarZoneBox = Math.min(rawFar, rawFar * 0.7);
+  const rawButte = sdBox3Cpu(px - -3.0, py - 0.2, pz - 19.8, 1.95, 1.95, 1.7);
+  const dButteLBox = Math.min(rawButte, rawButte * 0.82);
+
+  return Math.min(
+    Math.min(dGorgeWater, dRiverBouldersBox),
+    Math.min(
+      Math.min(dWallBound, dNearBox),
+      Math.min(
+        Math.min(dBridgeBox, dFallBox),
+        Math.min(dArchBox, Math.min(dFarZoneBox, dButteLBox))
+      )
+    )
+  );
+}
+
+/**
+ * Exact 1:1 CPU mirror of `WEST_CANYON_SDF.westCanyonSdf`.
+ * Evaluates full West Canyon architecture, stratified geology, travertine terrace,
+ * natural arch, precision catenary bridge + bronze hardware, Petra sanctuary, and braziers.
+ */
+export function evalWestCanyonSdfCpu(
+  px: number,
+  py: number,
+  pz: number,
+  timeSec = 0
+): number {
+  const swayBase = timeSec === 0 ? 0 : 0.016 * Math.sin(timeSec * 1.12);
+
+  let dWater = py - WEST_GORGE_WATER_Y;
+  let dSandstone = evalCanyonWallsAndGrottoCpu(px, py, pz);
+  let dLimestone = 1e4;
+  let dTimber = 1e4;
+  let dIron = 1e4;
+  let dBronze = 1e4;
+  let dBrazier = 1e4;
+
+  let dBest = Math.min(dWater, dSandstone);
+
+  // Zone 2: Foreground Cliffhead Flagstone Landing, Dressed Piers & Fixed Capstans (z <= 1.55)
+  if (pz - 1.55 < dBest + 0.04) {
+    const lipChisel = 0.018 * Math.sin(px * 3.2) + 0.01 * Math.cos(px * 7.5);
+    const dSlabTop =
+      sdBox3Cpu(px, py + 1.845, pz - 0.56, 1.66, 0.095, 0.58 + lipChisel) * 0.94 - 0.012;
+    const dSlabCorbel = sdBox3Cpu(px, py + 2.06, pz - 0.48, 1.54, 0.14, 0.5) - 0.016;
+    const cliffButtressX = 1.58 + 0.06 * Math.sin(py * 2.6);
+    const dCliffAbutment =
+      sdBox3Cpu(px, py + 4.35, pz - 0.36, cliffButtressX, 2.25, 0.5) - 0.03;
+
+    const dNearStonePier =
+      sdBox3Cpu(
+        Math.abs(px) - WEST_BRIDGE_TOWER_X,
+        py + 1.69,
+        pz - WEST_STANCHION_NEAR_Z,
+        0.115,
+        0.06,
+        0.115
+      ) - 0.008;
+
+    const dSillIron =
+      sdBox3Cpu(px, py + 1.775, pz - WEST_BRIDGE_Z0, 0.74, 0.028, 0.036) - 0.005;
+
+    dLimestone = Math.min(dLimestone, Math.min(dSlabTop, Math.min(dSlabCorbel, dNearStonePier)));
+    dSandstone = Math.min(dSandstone, dCliffAbutment);
+    dIron = Math.min(dIron, dSillIron);
+
+    // Fixed Foreground Capstans: strictly conservative bounding cylinder (ZERO sliced-off dome!)
+    const cx = Math.abs(px) - WEST_CAPSTAN_X;
+    const cz = pz - WEST_CAPSTAN_Z;
+    const cRad = Math.hypot(cx, cz);
+    const ch = py - LANDING_TOP_Y;
+    const dCapBound = Math.max(cRad - 0.26, Math.abs(ch - 0.24) - 0.28);
+    if (dCapBound < dBest + 0.04) {
+      const dCapBase = Math.max(cRad - 0.21, Math.abs(ch - 0.028) - 0.028) - 0.006;
+      const waist = ch - 0.195;
+      const coilGroove = 0.0022 * Math.sin(ch * 86.0);
+      const drumR = 0.116 + 0.42 * waist * waist + coilGroove;
+      const dCapDrum = Math.max((cRad - drumR) * 0.88, Math.abs(ch - 0.195) - 0.145);
+      const dCapHead = Math.max(cRad - 0.165, Math.abs(ch - 0.365) - 0.028) - 0.006;
+      const dCapDome = Math.hypot(cRad * 0.92, (ch - 0.412) * 1.45) * 0.72 - 0.07;
+      dIron = Math.min(dIron, Math.min(dCapBase, Math.min(dCapDrum, Math.min(dCapHead, dCapDome))));
+
+      // Burnished bronze capstan rim bands
+      const dCapBronzeTop = Math.max(Math.abs(cRad - 0.168) - 0.009, Math.abs(ch - 0.365) - 0.015) - 0.003;
+      const dCapBronzeBase = Math.max(Math.abs(cRad - 0.212) - 0.008, Math.abs(ch - 0.036) - 0.011) - 0.002;
+      dBronze = Math.min(dBronze, Math.min(dCapBronzeTop, dCapBronzeBase));
+    }
+
+    // Taut diagonal iron back-stay anchor cables from capstan drum to near stanchion collar
+    const dBackStay = sdCapsuleCpu(
+      Math.abs(px),
+      py,
+      pz,
+      WEST_CAPSTAN_X,
+      -1.55,
+      WEST_CAPSTAN_Z,
+      WEST_BRIDGE_TOWER_X,
+      -0.62,
+      WEST_STANCHION_NEAR_Z,
+      0.017
+    );
+    dIron = Math.min(dIron, dBackStay);
+
+    dBest = Math.min(dWater, Math.min(dSandstone, Math.min(dLimestone, Math.min(dIron, dBronze))));
+  }
+
+  // Zone 3: Watertight Gravity Catenary Timber-and-Iron Suspension Bridge + Bronze Hardware
+  const yDeckApprox = evalBridgeDeckYCpu(pz);
+  const yCableApprox = evalBridgeCableYCpu(pz);
+  const xCableApprox = evalBridgeCableXCpu(pz);
+  const dBridgeEnv = Math.max(
+    Math.abs(px) - (xCableApprox + 0.18),
+    Math.max(
+      Math.abs(pz - 6.08) - 5.32,
+      Math.max((yDeckApprox - 0.34 - py) * 0.74, (py - (yCableApprox + 0.22)) * 0.88)
+    )
+  );
+  if (dBridgeEnv < dBest + 0.04) {
+    const sSpan = clampCpu((pz - WEST_BRIDGE_Z0) / BRIDGE_SPAN, 0, 1);
+    const swayX = Math.sin(Math.PI * sSpan) * swayBase;
+    const bx = px - swayX;
+    const absBx = Math.abs(bx);
+
+    const yDeck = yDeckApprox;
+    const deckSlope = (0.13 - 1.68 * (1.0 - 2.0 * sSpan)) / BRIDGE_SPAN;
+    const deckCos = 1.0 / Math.sqrt(1.0 + deckSlope * deckSlope);
+
+    // Individual weathered cedar planks (4.0 cm physical air gap between slats)
+    const plankIdx = Math.floor((pz - WEST_BRIDGE_Z0) / PLANK_PITCH + 0.5);
+    const plankCenterZ = clampCpu(
+      plankIdx * PLANK_PITCH + WEST_BRIDGE_Z0,
+      WEST_BRIDGE_Z0 + 0.09,
+      WEST_BRIDGE_Z1 - 0.09
+    );
+    const dzPlank = pz - plankCenterZ;
+    const xDeckNow = evalBridgeDeckHalfWCpu(pz);
+    const plankW = xDeckNow + 0.008 * Math.sin(pz * 6.9);
+    const plankYOff = 0.003 * Math.cos(pz * 11.3);
+    const dPlank =
+      sdBox3Cpu(bx, (py - (yDeck + plankYOff)) * deckCos, dzPlank, plankW, 0.025, 0.096) * 0.96 -
+      0.004;
+
+    const dStringers =
+      sdBox3Cpu(
+        absBx - (xDeckNow - 0.13),
+        (py - (yDeck - 0.054)) * deckCos,
+        pz - 6.08,
+        0.04,
+        0.032,
+        4.98
+      ) *
+        0.96 -
+      0.004;
+    dTimber = Math.min(dTimber, Math.min(dPlank, dStringers));
+
+    // Burnished bronze deck carriage-bolt heads along twin stringer lines
+    const dDeckBolts =
+      Math.hypot(
+        absBx - (xDeckNow - 0.13),
+        (py - (yDeck + plankYOff + 0.027)) * 1.4,
+        dzPlank
+      ) *
+        0.72 -
+      0.013;
+    dBronze = Math.min(dBronze, dDeckBolts);
+
+    // Main catenary cables + exact-attached mid-height safety wire
+    const sc = clampCpu((pz - WEST_STANCHION_NEAR_Z) / BRIDGE_CABLE_SPAN, 0, 1);
+    const yCable = yCableApprox;
+    const xCable = xCableApprox;
+    const cableSlopeY = (-0.36 - 3.44 * (1.0 - 2.0 * sc)) / BRIDGE_CABLE_SPAN;
+    const cableSlopeX = (-0.64 * (1.0 - 2.0 * sc)) / BRIDGE_CABLE_SPAN;
+    const cableCos = 1.0 / Math.sqrt(1.0 + cableSlopeY * cableSlopeY + cableSlopeX * cableSlopeX);
+    const zInCableSpan = Math.max(WEST_STANCHION_NEAR_Z - pz, pz - WEST_STANCHION_FAR_Z);
+
+    const dMainCable = Math.max(
+      Math.hypot((absBx - xCable) * 0.98, (py - yCable) * cableCos) - 0.026,
+      zInCableSpan
+    );
+    const xMidWire = evalMidWireXCpu(pz);
+    const yMidWire = evalMidWireYCpu(pz);
+    const dMidWire = Math.max(
+      Math.hypot((absBx - xMidWire) * 0.98, (py - yMidWire) * cableCos) - 0.013,
+      zInCableSpan
+    );
+
+    // Near & Far forged-iron stanchion posts + burnished bronze saddle collars
+    const nearPostR = Math.hypot(absBx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_NEAR_Z);
+    const dNearFlange =
+      sdBox3Cpu(
+        absBx - WEST_BRIDGE_TOWER_X,
+        py + 1.615,
+        pz - WEST_STANCHION_NEAR_Z,
+        0.072,
+        0.018,
+        0.072
+      ) - 0.004;
+    const dNearShaft = Math.max(nearPostR - 0.042, Math.max(-1.64 - py, py - -0.57));
+    const dNearBall = Math.hypot(nearPostR, py - -0.54) - 0.06;
+    const dNearPost = Math.min(dNearFlange, Math.min(dNearShaft, dNearBall));
+    const dNearBronzeCollar = Math.min(
+      Math.max(nearPostR - 0.058, Math.abs(py - -0.62) - 0.026) - 0.004,
+      Math.max(nearPostR - 0.052, Math.abs(py - -1.185) - 0.018) - 0.003
+    );
+
+    const farPostR = Math.hypot(absBx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_FAR_Z);
+    const dFarFlange =
+      sdBox3Cpu(
+        absBx - WEST_BRIDGE_TOWER_X,
+        py + 1.545,
+        pz - WEST_STANCHION_FAR_Z,
+        0.07,
+        0.018,
+        0.07
+      ) - 0.004;
+    const dFarShaft = Math.max(farPostR - 0.042, Math.max(-1.57 - py, py - -0.94));
+    const dFarBall = Math.hypot(farPostR, py - -0.91) - 0.056;
+    const dFarPost = Math.min(dFarFlange, Math.min(dFarShaft, dFarBall));
+    const dFarBronzeCollar = Math.min(
+      Math.max(farPostR - 0.056, Math.abs(py - -0.98) - 0.024) - 0.004,
+      Math.max(farPostR - 0.05, Math.abs(py - -1.3) - 0.016) - 0.003
+    );
+
+    // Inclined hanger rods, plumb-weights, bronze cable clamp sleeves & bronze turnbuckle sleeves
+    const hIdx = Math.floor((pz - HANGER_Z0) / HANGER_PITCH + 0.5);
+    const hZ = clampCpu(hIdx * HANGER_PITCH + HANGER_Z0, HANGER_Z0, HANGER_Z1);
+    const yCabH = evalBridgeCableYCpu(hZ);
+    const xCabH = evalBridgeCableXCpu(hZ);
+    const yDeckH = evalBridgeDeckYCpu(hZ);
+    const xDeckH = evalBridgeDeckHalfWCpu(hZ);
+    const dHangerUpper = sdCapsuleCpu(absBx, py, pz, xCabH, yCabH, hZ, xDeckH, yDeckH, hZ, 0.01);
+    const dHangerDrop = sdCapsuleCpu(
+      absBx,
+      py,
+      pz,
+      xDeckH,
+      yDeckH,
+      hZ,
+      xDeckH,
+      yDeckH - 0.22,
+      hZ,
+      0.009
+    );
+    const dHangerRod = Math.min(dHangerUpper, dHangerDrop);
+
+    const xTurn = 0.5 * (xCabH + xDeckH);
+    const yTurn = 0.5 * (yCabH + yDeckH);
+    const turnR = Math.hypot(absBx - xTurn, pz - hZ);
+    const dTurnbuckleBronze = Math.max(turnR - 0.023, Math.abs(py - yTurn) - 0.048) - 0.004;
+    const dCableClampBronze =
+      sdBox3Cpu(absBx - xCabH, py - yCabH, pz - hZ, 0.032, 0.034, 0.024) - 0.004;
+    const plumbR = Math.hypot(absBx - xDeckH, pz - hZ);
+    const dPlumbBob = Math.hypot(plumbR * 1.12, (py - (yDeckH - 0.22)) * 0.88) * 0.86 - 0.034;
+
+    dIron = Math.min(
+      dIron,
+      Math.min(
+        Math.min(dMainCable, dMidWire),
+        Math.min(Math.min(dNearPost, dFarPost), Math.min(dHangerRod, dPlumbBob))
+      )
+    );
+    dBronze = Math.min(
+      dBronze,
+      Math.min(Math.min(dNearBronzeCollar, dFarBronzeCollar), Math.min(dTurnbuckleBronze, dCableClampBronze))
+    );
+    dBest = Math.min(dBest, Math.min(dTimber, Math.min(dIron, dBronze)));
+  }
+
+  // Zone 4: Cliff-Embedded Spillway Channel & Multi-Tiered Pamukkale Travertine Rimstone Terrace
+  const dPoolZoneBound = Math.max(
+    px - -1.15,
+    Math.max(Math.abs(pz - WEST_POOL_Z) - 1.65, Math.max(-3.65 - py, py - 1.15))
+  );
+  if (dPoolZoneBound < dBest + 0.05) {
+    const { dTravertine, dBowlHollow, dUnderCorbel, dCatchWater } = evalTravertineTerraceCpu(
+      px,
+      py,
+      pz
+    );
+    const { dShelf, dChannel } = evalSpillwayShelfCpu(px, py, pz);
+
+    dSandstone = smaxCpu(sminCpu(dSandstone, dShelf, 0.12), -dChannel, 0.04);
+    dSandstone = Math.max(sminCpu(dSandstone, dUnderCorbel, 0.1), -dBowlHollow);
+    dLimestone = Math.min(dLimestone, dTravertine);
+    dWater = Math.min(dWater, dCatchWater);
+
+    dBest = Math.min(
+      dWater,
+      Math.min(dSandstone, Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, dBronze))))
+    );
+  }
+
+  // Zone 5: Sculpted Natural Rock Bridge Arch (strictly conservative guard down to WEST_ARCH_BOUND_Y_MIN)
+  const dArchEnv = Math.max(
+    Math.abs(px) - 3.6,
+    Math.max(Math.abs(py - ARCH_BOUND_CENTER_Y) - ARCH_BOUND_HALF_Y, Math.abs(pz - WEST_ARCH_Z) - 1.08)
+  );
+  if (dArchEnv < dBest + 0.05) {
+    const dArch = evalNaturalArchCpu(px, py, pz);
+    dSandstone = sminCpu(dSandstone, dArch, 0.22);
+    dBest = Math.min(dBest, dSandstone);
+  }
+
+  // Zone 6: Monumental Cliff-Carved Petra Sanctuary, Grounded Promontory & Twin Braziers (z >= 10.55)
+  if (10.55 - pz < dBest + 0.05) {
+    const prom = evalFarPromontoryCpu(px, py, pz);
+    dSandstone = Math.min(dSandstone, prom.dPromSandstone);
+    dLimestone = Math.min(dLimestone, prom.dPromLimestone);
+    dIron = Math.min(dIron, Math.min(prom.dFarSillIron, prom.dFarBackStayIron));
+    dBronze = Math.min(dBronze, prom.dFarAnchorBronze);
+
+    const cliff = evalRearCliffAndDoorVoidCpu(px, py, pz);
+    dSandstone = Math.min(dSandstone, Math.min(cliff.dRearCliff, cliff.dInnerChamberBack));
+
+    // Conservative Chebyshev 3D box guard around temple facade & braziers (scaled 0.70 <= min inner scale 0.72, ZERO jump!)
+    const dTempleBound =
+      Math.max(
+        Math.abs(px) - 2.15,
+        Math.max(Math.abs(py - -0.52) - 1.25, Math.abs(pz - 13.36) - 0.72)
+      ) * 0.7;
+    if (dTempleBound < dBest + 0.04) {
+      const temple = evalPetraTempleAndBraziersCpu(px, py, pz, cliff.dDoorwayVoid);
+      dLimestone = Math.min(dLimestone, temple.dSanctuary);
+      dBronze = Math.min(dBronze, temple.dBrazierBronze);
+      dBrazier = Math.min(dBrazier, temple.dBrazierEmber);
+    }
+
+    // Distant stratified Monument-Valley mesa rising past the rear slot rim
+    const butteTalus = 0.34 * invSmoothstepCpu(-0.65, 1.15, py);
+    const butteStepY =
+      0.08 * softSignCpu(2.6 * Math.sin(px * 1.65 + 0.5)) -
+      0.16 * smoothstepCpu(-2.65, -1.35, px);
+    const dButteMain =
+      sdBox3Cpu(px + 2.98, py - (0.12 + butteStepY), pz - 19.8, 1.42 + butteTalus, 1.52, 1.42) *
+        0.84 -
+      0.08;
+    const dButteCap = sdBox3Cpu(px + 3.32, py - 1.52, pz - 19.85, 0.92, 0.24, 1.18) * 0.88 - 0.05;
+    dSandstone = Math.min(dSandstone, sminCpu(dButteMain, dButteCap, 0.12));
+
+    dBest = Math.min(
+      dBest,
+      Math.min(dSandstone, Math.min(dLimestone, Math.min(dIron, Math.min(dBronze, dBrazier))))
+    );
+  }
+
+  // Zone 7: Submerged & Emergent Gorge River Boulders (y <= -5.85 m)
+  if (py - -5.85 < dBest + 0.05) {
+    const dBoulders = evalRiverBouldersCpu(px, py, pz);
+    dSandstone = Math.min(dSandstone, dBoulders);
+    dBest = Math.min(dBest, dSandstone);
+  }
+
+  return Math.min(
+    dWater,
+    Math.min(
+      dSandstone,
+      Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, Math.min(dBronze, dBrazier))))
+    )
+  );
+}
+
+/**
+ * Geometrically consistent lean CPU shadow, AO & water-reflection SDF.
+ * Shares exact canyon walls, grotto, spillway, travertine rim, natural arch, promontory & rear cliff
+ * so `evalWestCanyonShadowCpu(p + 0.028*n + 0.06*sunDir) > -0.005` on all sunlit exterior points!
+ * Exact 1:1 mirror of `WEST_CANYON_SDF.westCanyonShadowSdf`.
+ */
+export function evalWestCanyonShadowCpu(
+  px: number,
+  py: number,
+  pz: number,
+  timeSec = 0
+): number {
+  const swayBase = timeSec === 0 ? 0 : 0.016 * Math.sin(timeSec * 1.12);
+  const absX = Math.abs(px);
+
+  let dOut = evalCanyonWallsAndGrottoCpu(px, py, pz);
+
+  // Pool, travertine rim & spillway (exact shared macro profile -> zero self-shadow crease!)
+  const dPoolZoneBound = Math.max(
+    px - -1.15,
+    Math.max(Math.abs(pz - WEST_POOL_Z) - 1.65, Math.max(-3.65 - py, py - 1.15))
+  );
+  if (dPoolZoneBound < dOut + 0.05) {
+    const { dTravertine, dBowlHollow, dUnderCorbel } = evalTravertineTerraceCpu(px, py, pz);
+    const { dShelf, dChannel } = evalSpillwayShelfCpu(px, py, pz);
+    dOut = smaxCpu(sminCpu(dOut, dShelf, 0.12), -dChannel, 0.04);
+    dOut = Math.max(sminCpu(dOut, dUnderCorbel, 0.1), -dBowlHollow);
+    dOut = Math.min(dOut, dTravertine);
+  }
+
+  // Natural rock arch (exact shared macro profile + smin k=0.22 -> zero black arch seam!)
+  const dArchEnv = Math.max(
+    Math.abs(px) - 3.6,
+    Math.max(Math.abs(py - ARCH_BOUND_CENTER_Y) - ARCH_BOUND_HALF_Y, Math.abs(pz - WEST_ARCH_Z) - 1.08)
+  );
+  if (dArchEnv < dOut + 0.05) {
+    dOut = sminCpu(dOut, evalNaturalArchCpu(px, py, pz), 0.22);
+  }
+
+  // Foreground landing, capstans & suspension bridge (slightly inner-biased proxies -> never self-occlude)
+  if (absX < 1.75 && pz < 11.45 && py < -0.35) {
+    const dLanding = sdBox3Cpu(px, py + 1.855, pz - 0.56, 1.64, 0.085, 0.55);
+    const dCap = Math.max(
+      Math.hypot(absX - WEST_CAPSTAN_X, pz - WEST_CAPSTAN_Z) - 0.122,
+      Math.max(-1.74 - py, py - -1.32)
+    );
+    const sSpan = clampCpu((pz - WEST_BRIDGE_Z0) / BRIDGE_SPAN, 0, 1);
+    const bx = Math.abs(px - Math.sin(Math.PI * sSpan) * swayBase);
+    const yDeck = evalBridgeDeckYCpu(pz);
+    const yCab = evalBridgeCableYCpu(pz);
+    const xCab = evalBridgeCableXCpu(pz);
+    const xDeck = evalBridgeDeckHalfWCpu(pz);
+    const dDeck = sdBox3Cpu(bx, py - yDeck, pz - 6.08, xDeck - 0.01, 0.02, 4.96);
+    const dCab = Math.max(
+      Math.hypot(bx - xCab, py - yCab) - 0.022,
+      Math.max(WEST_STANCHION_NEAR_Z - pz, pz - WEST_STANCHION_FAR_Z)
+    );
+    const dNearP = Math.max(
+      Math.hypot(bx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_NEAR_Z) - 0.038,
+      Math.max(-1.64 - py, py - -0.56)
+    );
+    const dFarP = Math.max(
+      Math.hypot(bx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_FAR_Z) - 0.038,
+      Math.max(-1.56 - py, py - -0.92)
+    );
+    dOut = Math.min(
+      dOut,
+      Math.min(Math.min(dLanding, dCap), Math.min(Math.min(dDeck, dCab), Math.min(dNearP, dFarP)))
+    );
+  }
+
+  // Far promontory, towering rear cliff (with exact carved alcove & doorway!) & Petra facade casters
+  if (10.55 - pz < dOut + 0.05) {
+    const prom = evalFarPromontoryCpu(px, py, pz);
+    const cliff = evalRearCliffAndDoorVoidCpu(px, py, pz);
+    dOut = Math.min(dOut, Math.min(prom.dPromSandstone, Math.min(cliff.dRearCliff, cliff.dInnerChamberBack)));
+
+    const dTempleShadowBound = Math.max(
+      absX - 2.1,
+      Math.max(Math.abs(py - -0.52) - 1.2, Math.abs(pz - 13.36) - 0.65)
+    );
+    if (dTempleShadowBound < dOut + 0.04) {
+      const colCenter = absX < 1.03 ? 0.68 : 1.38;
+      const dCol = Math.max(
+        Math.hypot(absX - colCenter, pz - 13.38) - 0.1,
+        Math.abs(py - -0.86) - 0.47
+      );
+      const dCornice = sdBox3Cpu(px, py - -0.102, pz - 13.32, 1.8, 0.032, 0.215);
+      const pedRoofY = 0.28 - 0.23 * absX;
+      const dPed = Math.max(
+        Math.max(absX - 1.74, 0.46 - absX),
+        Math.max(Math.abs((py - pedRoofY) * 0.94) - 0.036, Math.abs(pz - 13.32) - 0.195)
+      );
+      const dTholos = Math.max(
+        Math.hypot(px, pz - 13.38) - 0.24,
+        Math.max(-0.1 - py, py - 0.38)
+      );
+      const dWall = Math.max(
+        sdBox3Cpu(px, py - -0.81, pz - 13.58, 1.7, 0.6, 0.11),
+        -cliff.dDoorwayVoid
+      );
+      dOut = Math.min(
+        dOut,
+        Math.min(Math.min(dCol, dCornice), Math.min(dPed, Math.min(dTholos, dWall)))
+      );
+    }
+  }
+
+  return dOut;
+}
+
+// ---------------------------------------------------------------------------
+// 3. GPU TSL Shared Sub-Evaluators (Exact 1:1 Mirror of CPU Sub-Evaluators)
+// ---------------------------------------------------------------------------
+
+/** Shared wall half-width evaluator `(py, pz) => float` for cliff-proximity splash/wetness masks. */
+const evalWestCanyonWallHalfWTsl = Fn(([py_in, pz_in]: [TslNode, TslNode]) => {
+  const py = float(py_in);
+  const pz = float(pz_in);
+  const depthRamp = smoothstep(float(0.0), float(1.85), pz);
+
+  const bed1 = py.mul(1.85).add(pz.mul(0.09));
+  const strataBench = softSignTsl(sin(bed1).mul(2.3))
+    .mul(0.072)
+    .add(softSignTsl(sin(py.mul(3.45).add(pz.mul(0.14)).add(0.9)).mul(1.9)).mul(0.024))
+    .add(softSignTsl(cos(pz.mul(0.92).add(sin(py.mul(0.65)).mul(0.22))).mul(2.2)).mul(0.052));
+
+  const sweepWave = depthRamp.mul(
+    cos(pz.mul(0.24)).mul(0.16).add(sin(py.mul(0.52).add(pz.mul(0.15))).mul(0.095))
+  );
+
+  const mouthOpen = float(0.78).div(float(1.0).add(max(float(0.0), pz).mul(0.65)));
+  const rimT = max(float(0.0), py.sub(3.1));
+  const skyFlare = sqrt(rimT.mul(rimT).add(0.09)).sub(0.3).mul(0.56);
+  const deepMask = invSmoothstep(-5.8, -2.2, py);
+  const deepGorgeNarrow = deepMask.mul(
+    float(0.28).add(softSignTsl(sin(py.mul(1.45).add(0.3)).mul(2.0)).mul(0.05))
+  );
+  const amphitheaterOpen = smoothstep(float(6.5), float(11.1), pz).mul(2.85);
+
+  return float(1.78)
+    .add(mouthOpen)
+    .add(sweepWave)
+    .add(strataBench)
+    .add(skyFlare)
+    .add(amphitheaterOpen)
+    .sub(deepGorgeNarrow);
+});
+
+const evalCanyonWallsAndGrottoTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const gorgeCurveX = evalCanyonCurveXTsl(p.z);
+  const relX = p.x.sub(gorgeCurveX);
+  const baseHalfW = evalWestCanyonWallHalfWTsl(p.y, p.z);
+
+  const finFacetR = float(0.85).add(softSignTsl(sin(p.y.mul(1.55).add(0.4)).mul(2.1)).mul(0.15));
+  const finFacetL = float(0.85).add(softSignTsl(cos(p.y.mul(1.55).sub(0.3)).mul(2.1)).mul(0.15));
+  const halfWR = baseHalfW.sub(bellTsl(p.z.sub(3.22).div(1.06)).mul(0.5).mul(finFacetR));
+  const halfWL = baseHalfW.sub(bellTsl(p.z.sub(2.62).div(0.92)).mul(0.38).mul(finFacetL));
+
+  const ampT = clamp(p.z.sub(6.5).div(4.6), float(0.0), float(1.0));
+  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul(2.85 * 6.0 / 4.6);
+  const zPos = max(float(0.0), p.z);
+  const mouthDen = float(1.0).add(zPos.mul(0.65));
+  const mouthSlopeZ = float(0.507).div(mouthDen.mul(mouthDen));
+  const rimSlopeY = p.y.greaterThan(3.1).select(float(0.56), float(0.0));
+  const zSlopeSum = ampSlopeZ.add(mouthSlopeZ);
+  const localWallScale = float(WALL_GRAD_NORM).div(
+    sqrt(float(1.0).add(zSlopeSum.mul(zSlopeSum)).add(rimSlopeY.mul(rimSlopeY)))
+  );
+
+  const dWalls = min(halfWR.sub(relX), halfWL.add(relX)).mul(localWallScale);
+  const dGrottoCavity = sdBox3Tsl(
+    vec3(p.x.add(2.08), p.y.add(0.72), p.z.sub(WEST_POOL_Z)),
+    vec3(0.54, 1.24, 0.96)
+  ).sub(0.4);
+  return smaxTsl(dWalls, dGrottoCavity.negate(), float(0.16));
+});
+
+/** Returns `vec2(dShelf, dChannel)`. */
+const evalSpillwayShelfTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const corbel = invSmoothstep(-0.18, 0.54, p.y);
+  const ledgeWave = sin(p.z.mul(2.4).add(0.5))
+    .mul(0.032)
+    .add(softSignTsl(sin(p.y.mul(6.5)).mul(2.0)).mul(0.016));
+  const centerX = float(-3.38).sub(corbel.mul(0.17)).add(ledgeWave.mul(0.5));
+  const halfX = float(0.84).sub(corbel.mul(0.17)).add(ledgeWave.mul(0.5));
+  const dShelf = sdBox3Tsl(
+    vec3(p.x.sub(centerX), p.y.sub(0.345), p.z.sub(FALL_UPPER_Z)),
+    vec3(halfX, float(0.455), float(0.62))
+  )
+    .mul(0.8)
+    .sub(0.04);
+
+  const channelCenterY = FALL_UPPER_CHANNEL_FLOOR_Y + 0.4;
+  const dChannel = sdBox3Tsl(
+    vec3(p.x.add(2.72), p.y.sub(channelCenterY), p.z.sub(FALL_UPPER_Z)),
+    vec3(0.65, 0.34, 0.11)
+  ).sub(0.06);
+  return vec2(dShelf, dChannel);
+});
+
+/** Returns `vec4(dTravertine, dBowlHollow, dUnderCorbel, dCatchWater)`. */
+const evalTravertineTerraceTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const rMain = evalBasinRadiusTsl(p);
+
+  const rimScallop = sin(p.z.mul(5.8).add(p.x.mul(3.4)))
+    .mul(0.016)
+    .add(cos(p.z.mul(9.2).sub(p.x.mul(6.8))).mul(0.009));
+  const lipOverhang = bellTsl(p.y.sub(WEST_POOL_WATER_Y).div(0.075)).mul(0.02);
+  const flutes = sin(p.z.mul(11.4).add(p.x.mul(7.3)))
+    .mul(0.018)
+    .add(cos(p.z.mul(17.8).sub(p.x.mul(13.1)).add(p.y.mul(1.8))).mul(0.011));
+
+  const rLipOuter = float(WEST_POOL_OUTER_R - 0.025).add(rimScallop).add(lipOverhang);
+  const dTravLip = max(
+    rMain.sub(rLipOuter).mul(0.86),
+    max(
+      float(WEST_POOL_WATER_Y - 0.16).sub(p.y),
+      p.y.sub(float(WEST_POOL_WATER_Y + 0.036).add(rimScallop.mul(0.45)))
+    )
+  ).sub(0.022);
+
+  const apronTaper = invSmoothstep(-2.72, -2.14, p.y).mul(0.24);
+  const dTravApron = max(
+    rMain.sub(float(WEST_POOL_OUTER_R - 0.065).sub(apronTaper).add(flutes)).mul(0.78),
+    max(float(-2.72).sub(p.y), p.y.sub(WEST_POOL_WATER_Y - 0.09))
+  ).sub(0.02);
+
+  const rNorthSub = length(
+    vec2(p.x.sub(WEST_POOL_X - 0.22).mul(1.04), p.z.sub(WEST_POOL_Z + 0.56).mul(0.92))
+  );
+  const rSouthSub = length(
+    vec2(p.x.sub(WEST_POOL_X - 0.2).mul(1.04), p.z.sub(WEST_POOL_Z - 0.54).mul(0.92))
+  );
+  const subTaperN = invSmoothstep(-2.88, -2.38, p.y).mul(0.18);
+  const subTaperS = invSmoothstep(-2.96, -2.48, p.y).mul(0.18);
+  const dSubNorth = max(
+    rNorthSub.sub(float(0.56).sub(subTaperN).add(flutes.mul(0.75))).mul(0.8),
+    max(float(-2.88).sub(p.y), p.y.sub(-2.38))
+  ).sub(0.02);
+  const dSubSouth = max(
+    rSouthSub.sub(float(0.54).sub(subTaperS).add(flutes.mul(0.75))).mul(0.8),
+    max(float(-2.96).sub(p.y), p.y.sub(-2.48))
+  ).sub(0.02);
+
+  const dTravRearAnchor = sdBox3Tsl(
+    vec3(p.x.add(2.96), p.y.add(2.48), p.z.sub(WEST_POOL_Z)),
+    vec3(0.7, 0.44, 0.72)
+  )
+    .mul(0.88)
+    .sub(0.03);
+
+  const dTravBody = sminTsl(
+    dTravLip,
+    sminTsl(dTravApron, min(dSubNorth, dSubSouth), float(0.06)),
+    float(0.06)
+  );
+  const dTravSolid = sminTsl(dTravBody, dTravRearAnchor, float(0.08));
+
+  const bowlTopCut = p.y.sub(WEST_POOL_WATER_Y + 0.32);
+  const dShallowTier = max(
+    rMain.sub(WEST_POOL_INNER_R).mul(0.94),
+    max(float(WEST_POOL_WATER_Y - 0.22).sub(p.y), bowlTopCut)
+  );
+  const dDeepPit = max(
+    rMain.sub(0.42).mul(0.94),
+    max(float(WEST_POOL_WATER_Y - 0.5).sub(p.y), bowlTopCut)
+  );
+  const dBowlHollow = sminTsl(dShallowTier, dDeepPit, float(0.05));
+
+  const dWeirNotch = sdBox3Tsl(
+    vec3(p.x.add(1.48), p.y.sub(FALL_LOWER_TOP_Y + 0.27), p.z.sub(FALL_LOWER_Z)),
+    vec3(0.24, 0.275, FALL_LOWER_WEIR_HALF_Z - 0.03)
+  ).sub(0.03);
+
+  const dTravertine = smaxTsl(dTravSolid, min(dBowlHollow, dWeirNotch).negate(), float(0.025));
+
+  const rockCorbelTaper = invSmoothstep(-3.45, -2.7, p.y).mul(0.26);
+  const dUnderCorbel = max(
+    rMain.sub(float(0.52).sub(rockCorbelTaper)).mul(0.82),
+    max(float(-3.45).sub(p.y), p.y.sub(-2.7))
+  ).sub(0.03);
+
+  const dCatchWater = max(
+    p.y.sub(WEST_POOL_WATER_Y),
+    rMain.sub(WEST_POOL_INNER_R + 0.035).mul(0.94)
+  );
+
+  return vec4(dTravertine, dBowlHollow, dUnderCorbel, dCatchWater);
+});
+
+const evalNaturalArchTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const dxArch = p.x.sub(WEST_ARCH_APEX_X);
+  const spineY = evalArchSpineYTsl(p.x);
+
+  const tiltFade = invSmoothstep(1.9, 2.4, abs(p.x));
+  const spineSlope = tiltFade.mul(WEST_ARCH_TILT_X).sub(dxArch.mul(2.0 * WEST_ARCH_CURV));
+  const archCos = float(1.0).div(sqrt(float(1.0).add(spineSlope.mul(spineSlope))));
+
+  const az = p.z.sub(WEST_ARCH_Z).sub(sin(p.x.mul(0.75)).mul(0.08)).sub(cos(p.x.mul(1.4)).mul(0.05));
+  const haunch = smoothstep(float(0.45), float(2.55), abs(dxArch));
+  const archHalfY = float(0.36).add(haunch.mul(0.22));
+  const archHalfZ = float(0.32).add(haunch.mul(0.28));
+
+  const rockStrata = softSignTsl(sin(p.y.mul(3.1).add(p.x.mul(0.55))).mul(2.2))
+    .mul(0.036)
+    .add(softSignTsl(cos(p.x.mul(2.15).sub(az.mul(1.6))).mul(2.0)).mul(0.022));
+  const dyPerp = p.y.sub(spineY).mul(archCos);
+  const taperTop = softSignTsl(dyPerp.mul(3.2)).mul(0.065);
+
+  return sdBox3Tsl(
+    vec3(p.x, dyPerp.add(rockStrata.mul(0.6)), az),
+    vec3(float(3.25), archHalfY.sub(taperTop.mul(0.35)), archHalfZ.add(taperTop).add(rockStrata.mul(0.4)))
+  )
+    .mul(0.84)
+    .sub(0.045);
+});
+
+/** Returns `vec4(dSandstone, dLimestone, dIron, dBronze)` for the foreground cliffhead landing & capstans. */
+const evalLandingZoneTsl = Fn(([p_in, dBest_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const dBest = float(dBest_in);
+
+  const lipChisel = sin(p.x.mul(3.2)).mul(0.018).add(cos(p.x.mul(7.5)).mul(0.01));
+  const dSlabTop = sdBox3Tsl(
+    vec3(p.x, p.y.add(1.845), p.z.sub(0.56)),
+    vec3(float(1.66), float(0.095), float(0.58).add(lipChisel))
+  )
+    .mul(0.94)
+    .sub(0.012);
+  const dSlabCorbel = sdBox3Tsl(vec3(p.x, p.y.add(2.06), p.z.sub(0.48)), vec3(1.54, 0.14, 0.5)).sub(
+    0.016
+  );
+  const cliffButtressX = float(1.58).add(sin(p.y.mul(2.6)).mul(0.06));
+  const dCliffAbutment = sdBox3Tsl(
+    vec3(p.x, p.y.add(4.35), p.z.sub(0.36)),
+    vec3(cliffButtressX, float(2.25), float(0.5))
+  ).sub(0.03);
+
+  const dNearStonePier = sdBox3Tsl(
+    vec3(abs(p.x).sub(WEST_BRIDGE_TOWER_X), p.y.add(1.69), p.z.sub(WEST_STANCHION_NEAR_Z)),
+    vec3(0.115, 0.06, 0.115)
+  ).sub(0.008);
+
+  const dSillIron = sdBox3Tsl(
+    vec3(p.x, p.y.add(1.775), p.z.sub(WEST_BRIDGE_Z0)),
+    vec3(0.74, 0.028, 0.036)
+  ).sub(0.005);
+
+  const dBackStay = sdCapsuleTsl(
+    vec3(abs(p.x), p.y, p.z),
+    vec3(WEST_CAPSTAN_X, -1.55, WEST_CAPSTAN_Z),
+    vec3(WEST_BRIDGE_TOWER_X, -0.62, WEST_STANCHION_NEAR_Z),
+    float(0.017)
+  );
+
+  const dLimeOut = min(dSlabTop, min(dSlabCorbel, dNearStonePier));
+  const dIronOut = min(dSillIron, dBackStay).toVar();
+  const dBronzeOut = float(1e4).toVar();
+
+  // Strictly conservative bounding cylinder around twin foreground capstans (zero sliced-off dome!)
+  const cRad = length(vec2(abs(p.x).sub(WEST_CAPSTAN_X), p.z.sub(WEST_CAPSTAN_Z)));
+  const ch = p.y.sub(LANDING_TOP_Y);
+  const dCapBound = max(cRad.sub(0.26), abs(ch.sub(0.24)).sub(0.28));
+  If(dCapBound.lessThan(dBest.add(0.04)), () => {
+    const dCapBase = max(cRad.sub(0.21), abs(ch.sub(0.028)).sub(0.028)).sub(0.006);
+    const waist = ch.sub(0.195);
+    const coilGroove = sin(ch.mul(86.0)).mul(0.0022);
+    const drumR = float(0.116).add(waist.mul(waist).mul(0.42)).add(coilGroove);
+    const dCapDrum = max(cRad.sub(drumR).mul(0.88), abs(ch.sub(0.195)).sub(0.145));
+    const dCapHead = max(cRad.sub(0.165), abs(ch.sub(0.365)).sub(0.028)).sub(0.006);
+    const dCapDome = length(vec2(cRad.mul(0.92), ch.sub(0.412).mul(1.45))).mul(0.72).sub(0.07);
+    dIronOut.assign(min(dIronOut, min(dCapBase, min(dCapDrum, min(dCapHead, dCapDome)))));
+
+    const dCapBronzeTop = max(abs(cRad.sub(0.168)).sub(0.009), abs(ch.sub(0.365)).sub(0.015)).sub(0.003);
+    const dCapBronzeBase = max(abs(cRad.sub(0.212)).sub(0.008), abs(ch.sub(0.036)).sub(0.011)).sub(0.002);
+    dBronzeOut.assign(min(dCapBronzeTop, dCapBronzeBase));
+  });
+
+  return vec4(dCliffAbutment, dLimeOut, dIronOut, dBronzeOut);
+});
+
+/** Returns `vec3(dTimber, dIron, dBronze)` for the suspension bridge span & bronze hardware. */
+const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+
+  const sSpan = clamp(p.z.sub(WEST_BRIDGE_Z0).div(BRIDGE_SPAN), float(0.0), float(1.0));
+  const swayX = sin(sSpan.mul(Math.PI)).mul(swayAmp);
+  const bx = p.x.sub(swayX);
+  const absBx = abs(bx);
+
+  const yDeck = evalBridgeDeckYTsl(p.z);
+  const deckSlope = float(0.13).sub(float(1.0).sub(sSpan.mul(2.0)).mul(1.68)).div(BRIDGE_SPAN);
+  const deckCos = float(1.0).div(sqrt(float(1.0).add(deckSlope.mul(deckSlope))));
+
+  const plankIdx = floor(p.z.sub(WEST_BRIDGE_Z0).div(PLANK_PITCH).add(0.5));
+  const plankCenterZ = clamp(
+    plankIdx.mul(PLANK_PITCH).add(WEST_BRIDGE_Z0),
+    float(WEST_BRIDGE_Z0 + 0.09),
+    float(WEST_BRIDGE_Z1 - 0.09)
+  );
+  const dzPlank = p.z.sub(plankCenterZ);
+  const xDeckNow = evalBridgeDeckHalfWTsl(p.z);
+  const plankW = xDeckNow.add(sin(p.z.mul(6.9)).mul(0.008));
+  const plankYOff = cos(p.z.mul(11.3)).mul(0.003);
+  const dPlank = sdBox3Tsl(
+    vec3(bx, p.y.sub(yDeck.add(plankYOff)).mul(deckCos), dzPlank),
+    vec3(plankW, float(0.025), float(0.096))
+  )
+    .mul(0.96)
+    .sub(0.004);
+
+  const dStringers = sdBox3Tsl(
+    vec3(absBx.sub(xDeckNow.sub(0.13)), p.y.sub(yDeck.sub(0.054)).mul(deckCos), p.z.sub(6.08)),
+    vec3(0.04, 0.032, 4.98)
+  )
+    .mul(0.96)
+    .sub(0.004);
+  const dTimber = min(dPlank, dStringers);
+
+  // Burnished bronze deck carriage-bolt heads along twin stringers
+  const dDeckBolts = length(
+    vec3(absBx.sub(xDeckNow.sub(0.13)), p.y.sub(yDeck.add(plankYOff).add(0.027)).mul(1.4), dzPlank)
+  )
+    .mul(0.72)
+    .sub(0.013);
+
+  const sc = clamp(p.z.sub(WEST_STANCHION_NEAR_Z).div(BRIDGE_CABLE_SPAN), float(0.0), float(1.0));
+  const yCable = evalBridgeCableYTsl(p.z);
+  const xCable = evalBridgeCableXTsl(p.z);
+  const cableSlopeY = float(-0.36).sub(float(1.0).sub(sc.mul(2.0)).mul(3.44)).div(BRIDGE_CABLE_SPAN);
+  const cableSlopeX = float(1.0).sub(sc.mul(2.0)).mul(-0.64).div(BRIDGE_CABLE_SPAN);
+  const cableCos = float(1.0).div(
+    sqrt(float(1.0).add(cableSlopeY.mul(cableSlopeY)).add(cableSlopeX.mul(cableSlopeX)))
+  );
+  const zInCableSpan = max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z));
+
+  const dMainCable = max(
+    length(vec2(absBx.sub(xCable).mul(0.98), p.y.sub(yCable).mul(cableCos))).sub(0.026),
+    zInCableSpan
+  );
+  const xMidWire = evalMidWireXTsl(p.z);
+  const yMidWire = evalMidWireYTsl(p.z);
+  const dMidWire = max(
+    length(vec2(absBx.sub(xMidWire).mul(0.98), p.y.sub(yMidWire).mul(cableCos))).sub(0.013),
+    zInCableSpan
+  );
+
+  const nearPostR = length(vec2(absBx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_NEAR_Z)));
+  const dNearFlange = sdBox3Tsl(
+    vec3(absBx.sub(WEST_BRIDGE_TOWER_X), p.y.add(1.615), p.z.sub(WEST_STANCHION_NEAR_Z)),
+    vec3(0.072, 0.018, 0.072)
+  ).sub(0.004);
+  const dNearShaft = max(nearPostR.sub(0.042), max(float(-1.64).sub(p.y), p.y.sub(-0.57)));
+  const dNearBall = length(vec2(nearPostR, p.y.add(0.54))).sub(0.06);
+  const dNearPost = min(dNearFlange, min(dNearShaft, dNearBall));
+  const dNearBronzeCollar = min(
+    max(nearPostR.sub(0.058), abs(p.y.add(0.62)).sub(0.026)).sub(0.004),
+    max(nearPostR.sub(0.052), abs(p.y.add(1.185)).sub(0.018)).sub(0.003)
+  );
+
+  const farPostR = length(vec2(absBx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_FAR_Z)));
+  const dFarFlange = sdBox3Tsl(
+    vec3(absBx.sub(WEST_BRIDGE_TOWER_X), p.y.add(1.545), p.z.sub(WEST_STANCHION_FAR_Z)),
+    vec3(0.07, 0.018, 0.07)
+  ).sub(0.004);
+  const dFarShaft = max(farPostR.sub(0.042), max(float(-1.57).sub(p.y), p.y.sub(-0.94)));
+  const dFarBall = length(vec2(farPostR, p.y.add(0.91))).sub(0.056);
+  const dFarPost = min(dFarFlange, min(dFarShaft, dFarBall));
+  const dFarBronzeCollar = min(
+    max(farPostR.sub(0.056), abs(p.y.add(0.98)).sub(0.024)).sub(0.004),
+    max(farPostR.sub(0.05), abs(p.y.add(1.3)).sub(0.016)).sub(0.003)
+  );
+
+  const hIdx = floor(p.z.sub(HANGER_Z0).div(HANGER_PITCH).add(0.5));
+  const hZ = clamp(hIdx.mul(HANGER_PITCH).add(HANGER_Z0), float(HANGER_Z0), float(HANGER_Z1));
+  const yCabH = evalBridgeCableYTsl(hZ);
+  const xCabH = evalBridgeCableXTsl(hZ);
+  const yDeckH = evalBridgeDeckYTsl(hZ);
+  const xDeckH = evalBridgeDeckHalfWTsl(hZ);
+  const dHangerUpper = sdCapsuleTsl(
+    vec3(absBx, p.y, p.z),
+    vec3(xCabH, yCabH, hZ),
+    vec3(xDeckH, yDeckH, hZ),
+    float(0.01)
+  );
+  const dHangerDrop = sdCapsuleTsl(
+    vec3(absBx, p.y, p.z),
+    vec3(xDeckH, yDeckH, hZ),
+    vec3(xDeckH, yDeckH.sub(0.22), hZ),
+    float(0.009)
+  );
+  const dHangerRod = min(dHangerUpper, dHangerDrop);
+
+  const xTurn = xCabH.add(xDeckH).mul(0.5);
+  const yTurn = yCabH.add(yDeckH).mul(0.5);
+  const turnR = length(vec2(absBx.sub(xTurn), p.z.sub(hZ)));
+  const dTurnbuckleBronze = max(turnR.sub(0.023), abs(p.y.sub(yTurn)).sub(0.048)).sub(0.004);
+  const dCableClampBronze = sdBox3Tsl(
+    vec3(absBx.sub(xCabH), p.y.sub(yCabH), p.z.sub(hZ)),
+    vec3(0.032, 0.034, 0.024)
+  ).sub(0.004);
+  const plumbR = length(vec2(absBx.sub(xDeckH), p.z.sub(hZ)));
+  const dPlumbBob = length(vec2(plumbR.mul(1.12), p.y.sub(yDeckH.sub(0.22)).mul(0.88)))
+    .mul(0.86)
+    .sub(0.034);
+
+  const dIron = min(
+    min(dMainCable, dMidWire),
+    min(min(dNearPost, dFarPost), min(dHangerRod, dPlumbBob))
+  );
+  const dBronze = min(
+    dDeckBolts,
+    min(min(dNearBronzeCollar, dFarBronzeCollar), min(dTurnbuckleBronze, dCableClampBronze))
+  );
+  return vec3(dTimber, dIron, dBronze);
+});
+
+/** Returns `vec3(dRearCliff, dDoorwayVoid, dInnerChamberBack)`. */
+const evalRearCliffAndDoorVoidTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const absX = abs(p.x);
+
+  const cliffFaceWave = softSignTsl(sin(p.y.mul(2.4).add(p.x.mul(0.22))).mul(2.3))
+    .mul(0.055)
+    .add(smoothstep(float(1.8), float(3.6), absX).mul(0.16));
+  const rimHeight = float(SANCTUARY_CLIFF_RIM_Y)
+    .sub(bellTsl(p.x.div(1.45)).mul(0.18))
+    .add(smoothstep(float(1.8), float(4.2), absX).mul(0.42))
+    .add(sin(p.x.mul(1.15)).mul(0.05));
+
+  const dRearCliffRaw = sdBox3Tsl(
+    vec3(p.x, p.y.sub(rimHeight.sub(6.8).mul(0.5)), p.z.sub(float(15.1).add(cliffFaceWave))),
+    vec3(float(8.6), rimHeight.add(6.8).mul(0.5), float(1.28))
+  ).mul(0.86);
+
+  const alcoveTopY = float(SANCTUARY_ALCOVE_TOP_Y).sub(absX.mul(absX).mul(SANCTUARY_ALCOVE_ARCH_DROP));
+  const alcoveCenterY = alcoveTopY.add(TERRACE_TOP_Y).mul(0.5);
+  const alcoveHalfY = alcoveTopY.sub(TERRACE_TOP_Y).mul(0.5).sub(0.035);
+  const dSanctuaryAlcoveCut = sdBox3Tsl(
+    vec3(p.x, p.y.sub(alcoveCenterY), p.z.sub(13.585)),
+    vec3(float(SANCTUARY_ALCOVE_HALF_W - 0.035), alcoveHalfY, float(0.5))
+  )
+    .mul(0.9)
+    .sub(0.035);
+
+  const dDoorwayVoid = sdBox3Tsl(vec3(p.x, p.y.add(0.98), p.z.sub(14.08)), vec3(0.36, 0.46, 0.8));
+
+  // CRITICAL 1:1 CPU/GPU CAVITY UNION: -min(dAlcove, dDoorway) carves BOTH alcove AND deep doorway!
+  const dCombinedCut = min(dSanctuaryAlcoveCut, dDoorwayVoid);
+  const dRearCliff = smaxTsl(dRearCliffRaw, dCombinedCut.negate(), float(0.04));
+
+  const dInnerChamberBack = sdBox3Tsl(
+    vec3(p.x, p.y.add(0.96), p.z.sub(SANCTUARY_DOOR_Z + 0.37)),
+    vec3(0.85, 0.92, 0.37)
+  );
+
+  return vec3(dRearCliff, dDoorwayVoid, dInnerChamberBack);
+});
+
+/** Returns `vec4(dPromSandstone, dPromLimestone, dFarIron, dFarBronze)`. */
+const evalFarPromontoryTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const absX = abs(p.x);
+  const promHalfW = float(1.16).add(smoothstep(float(11.05), float(13.25), p.z).mul(0.84));
+
+  const dFarPromontoryCap = sdBox3Tsl(
+    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.12), p.z.sub(12.28)),
+    vec3(promHalfW.sub(0.02), float(0.1), float(1.3))
+  )
+    .mul(0.85)
+    .sub(0.025);
+  const dFarPaving = sdBox3Tsl(
+    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(12.28)),
+    vec3(promHalfW.sub(0.06), float(0.02), float(1.22))
+  )
+    .mul(0.86)
+    .sub(0.006);
+  const dFarStonePier = sdBox3Tsl(
+    vec3(absX.sub(WEST_BRIDGE_TOWER_X), p.y.sub(TERRACE_TOP_Y + 0.03), p.z.sub(WEST_STANCHION_FAR_Z)),
+    vec3(0.11, 0.04, 0.11)
+  ).sub(0.006);
+  const dFarSillIron = sdBox3Tsl(
+    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(WEST_BRIDGE_Z1)),
+    vec3(0.7, 0.024, 0.035)
+  ).sub(0.004);
+
+  const baseFlare = invSmoothstep(-6.2, -2.1, p.y).mul(0.24);
+  const strataPillar = softSignTsl(sin(p.y.mul(2.1).add(p.x.mul(0.35))).mul(2.2)).mul(0.062);
+  const dFarCliffPillar = sdBox3Tsl(
+    vec3(p.x, p.y.add(4.28), p.z.sub(12.65)),
+    vec3(promHalfW.add(baseFlare).add(strataPillar), float(2.58), float(1.52))
+  )
+    .mul(0.84)
+    .sub(0.04);
+
+  const dFarBackStayRod = sdCapsuleTsl(
+    vec3(absX, p.y, p.z),
+    vec3(WEST_BRIDGE_TOWER_X, -0.98, WEST_STANCHION_FAR_Z),
+    vec3(WEST_FAR_ANCHOR_X, WEST_FAR_ANCHOR_Y, WEST_FAR_ANCHOR_Z),
+    float(0.017)
+  );
+  const anchorRingR = length(vec2(absX.sub(WEST_FAR_ANCHOR_X), p.z.sub(WEST_FAR_ANCHOR_Z)));
+  const dFarAnchorPost = max(
+    anchorRingR.sub(0.046),
+    abs(p.y.sub(WEST_FAR_ANCHOR_Y - 0.05)).sub(0.065)
+  ).sub(0.004);
+
+  const dFarAnchorCollar = sdBox3Tsl(
+    vec3(absX.sub(WEST_FAR_ANCHOR_X), p.y.sub(TERRACE_TOP_Y + 0.038), p.z.sub(WEST_FAR_ANCHOR_Z)),
+    vec3(0.072, 0.044, 0.072)
+  ).sub(0.006);
+  const dFarBackStaySleeve = length(vec3(absX.sub(1.03), p.y.add(1.39), p.z.sub(11.91))).sub(0.028);
+
+  return vec4(
+    sminTsl(dFarPromontoryCap, dFarCliffPillar, float(0.1)),
+    min(dFarPaving, dFarStonePier),
+    min(dFarSillIron, min(dFarBackStayRod, dFarAnchorPost)),
+    min(dFarAnchorCollar, dFarBackStaySleeve)
+  );
+});
+
+/** Returns `vec3(dSanctuary, dBrazierBronze, dBrazierEmber)`. */
+const evalPetraTempleAndBraziersTsl = Fn(([p_in, dDoorwayVoid_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const dDoorwayVoid = float(dDoorwayVoid_in);
+  const absX = abs(p.x);
+
+  const dStylo1 = sdBox3Tsl(vec3(p.x, p.y.add(1.54), p.z.sub(13.18)), vec3(1.86, 0.08, 0.44)).sub(0.01);
+  const dStylo2 = sdBox3Tsl(vec3(p.x, p.y.add(1.39), p.z.sub(13.28)), vec3(1.72, 0.057, 0.32)).sub(0.008);
+
+  const dFacadeWallRaw = sdBox3Tsl(vec3(p.x, p.y.add(0.81), p.z.sub(13.58)), vec3(1.72, 0.61, 0.12));
+  const dFacadeWall = max(dFacadeWallRaw, dDoorwayVoid.negate());
+
+  const dDoorFrameOuter = sdBox3Tsl(vec3(p.x, p.y.add(0.96), p.z.sub(13.45)), vec3(0.49, 0.54, 0.085)).sub(
+    0.008
+  );
+  const dDoorJambInner = sdBox3Tsl(vec3(p.x, p.y.add(0.97), p.z.sub(13.41)), vec3(0.42, 0.5, 0.05)).sub(
+    0.005
+  );
+  const dDoorFrame = max(min(dDoorFrameOuter, dDoorJambInner), dDoorwayVoid.negate());
+  const dDoorHood = sdBox3Tsl(vec3(p.x, p.y.add(0.39), p.z.sub(13.38)), vec3(0.56, 0.05, 0.12)).sub(0.008);
+
+  const colCenter = absX.lessThan(1.03).select(float(0.68), float(1.38));
+  const colLx = absX.sub(colCenter);
+  const colLz = p.z.sub(13.38);
+  const colRad = length(vec2(colLx, colLz));
+  const colPhi = safeAtan2(colLz, colLx);
+  const colFlute = abs(sin(colPhi.mul(6.0))).mul(0.007).mul(smoothstep(float(0.03), float(0.09), colRad));
+  const dColShaft = max(colRad.sub(float(0.114).sub(colFlute)).mul(0.88), abs(p.y.add(0.86)).sub(0.48));
+  const dColBase = sdBox3Tsl(vec3(colLx, p.y.add(1.31), colLz), vec3(0.15, 0.04, 0.15)).sub(0.008);
+  const dColCapLower = sdBox3Tsl(vec3(colLx, p.y.add(0.38), colLz), vec3(0.145, 0.03, 0.145)).sub(0.006);
+  const dColCapUpper = sdBox3Tsl(vec3(colLx, p.y.add(0.335), colLz), vec3(0.168, 0.032, 0.168)).sub(0.008);
+  const dPilaster = sdBox3Tsl(vec3(absX.sub(1.66), p.y.add(0.83), p.z.sub(13.46)), vec3(0.1, 0.5, 0.09)).sub(
+    0.006
+  );
+  const dColumns = min(
+    min(dColShaft, dColBase),
+    min(min(dColCapLower, dColCapUpper), dPilaster)
+  );
+
+  const dArchitrave = sdBox3Tsl(vec3(p.x, p.y.add(0.26), p.z.sub(13.38)), vec3(1.72, 0.048, 0.16)).sub(0.008);
+  const dFrieze = sdBox3Tsl(vec3(p.x, p.y.add(0.185), p.z.sub(13.41)), vec3(1.68, 0.036, 0.13)).sub(0.006);
+  const dentilIdx = floor(p.x.div(0.11).add(0.5));
+  const dentilX = clamp(dentilIdx.mul(0.11), float(-1.65), float(1.65));
+  const dDentil = sdBox3Tsl(vec3(p.x.sub(dentilX), p.y.add(0.142), p.z.sub(13.33)), vec3(0.034, 0.022, 0.075)).sub(
+    0.004
+  );
+  const dCornice = sdBox3Tsl(vec3(p.x, p.y.add(0.102), p.z.sub(13.32)), vec3(1.82, 0.036, 0.23)).sub(0.008);
+
+  const pedRoofY = float(0.28).sub(absX.mul(0.23));
+  const dPedTympanum = max(
+    max(max(absX.sub(1.66), float(0.46).sub(absX)), float(-0.1).sub(p.y)),
+    max(p.y.sub(pedRoofY).mul(0.94), abs(p.z.sub(13.42)).sub(0.13))
+  );
+  const dPedRaking = max(
+    max(absX.sub(1.76), float(0.44).sub(absX)),
+    max(abs(p.y.sub(pedRoofY).mul(0.94)).sub(0.042), abs(p.z.sub(13.32)).sub(0.21))
+  ).sub(0.008);
+
+  const tholosRad = length(vec2(p.x, p.z.sub(13.38)));
+  const tholosPhi = safeAtan2(p.z.sub(13.38), p.x);
+  const tholosFlute = abs(sin(tholosPhi.mul(8.0)))
+    .mul(0.006)
+    .mul(smoothstep(float(0.08), float(0.2), tholosRad));
+  const dTholosDrum = max(
+    tholosRad.sub(float(0.255).sub(tholosFlute)).mul(0.88),
+    max(float(-0.1).sub(p.y), p.y.sub(0.24))
+  );
+  const dTholosCornice = max(tholosRad.sub(0.295), abs(p.y.sub(0.255)).sub(0.024)).sub(0.006);
+  const coneT = clamp(p.y.sub(0.27).div(0.14), float(0.0), float(1.0));
+  const dTholosRoof = max(
+    tholosRad.sub(float(0.275).sub(coneT.mul(0.17))).mul(0.72),
+    max(float(0.27).sub(p.y), p.y.sub(0.41))
+  ).sub(0.008);
+  const dApexUrn = min(
+    max(tholosRad.sub(0.072), abs(p.y.sub(0.44)).sub(0.05)).sub(0.008),
+    length(vec2(tholosRad.mul(0.94), p.y.sub(0.515).mul(1.18))).mul(0.82).sub(0.056)
+  );
+
+  const dSanctuary = min(
+    min(min(dStylo1, dStylo2), min(dFacadeWall, min(dDoorFrame, dDoorHood))),
+    min(
+      min(dColumns, min(dArchitrave, min(dFrieze, min(dDentil, dCornice)))),
+      min(
+        min(dPedTympanum, dPedRaking),
+        min(min(dTholosDrum, dTholosCornice), min(dTholosRoof, dApexUrn))
+      )
+    )
+  );
+
+  const dBrazierBronze = float(1e4).toVar();
+  const dBrazierEmber = float(1e4).toVar();
+  const bx = absX.sub(WEST_BRAZIER_X);
+  const bz = p.z.sub(WEST_BRAZIER_Z);
+  const bRad = length(vec2(bx, bz));
+  const dBrazierBound = max(bRad.sub(0.18), abs(p.y.add(1.14)).sub(0.26));
+  If(dBrazierBound.lessThan(0.35), () => {
+    const dFootRing = max(
+      bRad.sub(0.092),
+      abs(p.y.sub(WEST_BRAZIER_BASE_Y + 0.014)).sub(0.014)
+    ).sub(0.004);
+    const pB = vec3(bx, p.y, bz);
+    const dLeg0 = sdCapsuleTsl(
+      pB,
+      vec3(0.076, WEST_BRAZIER_BASE_Y + 0.012, 0.0),
+      vec3(0.088, WEST_BRAZIER_Y - 0.025, 0.0),
+      float(0.011)
+    );
+    const dLeg1 = sdCapsuleTsl(
+      pB,
+      vec3(-0.038, WEST_BRAZIER_BASE_Y + 0.012, 0.06581793),
+      vec3(-0.044, WEST_BRAZIER_Y - 0.025, 0.07621024),
+      float(0.011)
+    );
+    const dLeg2 = sdCapsuleTsl(
+      pB,
+      vec3(-0.038, WEST_BRAZIER_BASE_Y + 0.012, -0.06581793),
+      vec3(-0.044, WEST_BRAZIER_Y - 0.025, -0.07621024),
+      float(0.011)
+    );
+    const dLegs = min(dLeg0, min(dLeg1, dLeg2));
+    const dMidRing = max(abs(bRad.sub(0.078)).sub(0.01), abs(p.y.add(1.18)).sub(0.01)).sub(0.003);
+    const bowlFlare = float(0.076).add(
+      clamp(p.y.sub(WEST_BRAZIER_Y - 0.055), float(0.0), float(0.075)).mul(0.42)
+    );
+    const dBowlOuter = max(
+      bRad.sub(bowlFlare).mul(0.88),
+      abs(p.y.sub(WEST_BRAZIER_Y - 0.014)).sub(0.04)
+    ).sub(0.005);
+    const dBowlRim = max(
+      abs(bRad.sub(0.106)).sub(0.012),
+      abs(p.y.sub(WEST_BRAZIER_Y + 0.022)).sub(0.01)
+    ).sub(0.003);
+    const dBowlInnerCut = max(bRad.sub(0.084), float(WEST_BRAZIER_Y - 0.015).sub(p.y));
+    const dBowl = min(max(dBowlOuter, dBowlInnerCut.negate()), dBowlRim);
+    dBrazierBronze.assign(min(min(dFootRing, dMidRing), min(dLegs, dBowl)));
+
+    dBrazierEmber.assign(
+      length(vec2(bRad.mul(0.94), p.y.sub(WEST_BRAZIER_Y + 0.018).mul(1.35)))
+        .mul(0.72)
+        .sub(0.05)
+    );
+  });
+
+  return vec3(dSanctuary, dBrazierBronze, dBrazierEmber);
+});
+
+const evalDistantButteTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const butteTalus = invSmoothstep(-0.65, 1.15, p.y).mul(0.34);
+  const butteStepY = softSignTsl(sin(p.x.mul(1.65).add(0.5)).mul(2.6))
+    .mul(0.08)
+    .sub(smoothstep(float(-2.65), float(-1.35), p.x).mul(0.16));
+  const dButteMain = sdBox3Tsl(
+    vec3(p.x.add(2.98), p.y.sub(float(0.12).add(butteStepY)), p.z.sub(19.8)),
+    vec3(float(1.42).add(butteTalus), float(1.52), float(1.42))
+  )
+    .mul(0.84)
+    .sub(0.08);
+  const dButteCap = sdBox3Tsl(
+    vec3(p.x.add(3.32), p.y.sub(1.52), p.z.sub(19.85)),
+    vec3(0.92, 0.24, 1.18)
+  )
+    .mul(0.88)
+    .sub(0.05);
+  return sminTsl(dButteMain, dButteCap, float(0.12));
+});
+
+const evalRiverBouldersTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const dMin = float(1e4).toVar();
+  for (let i = 0; i < RIVER_BOULDERS.length; i++) {
+    const b = RIVER_BOULDERS[i];
+    const facet = softSignTsl(sin(p.x.mul(3.4).add(p.z.mul(2.7)).add(i * 1.9)).mul(2.0)).mul(0.024);
+    const dB = sdBox3Tsl(
+      vec3(p.x.sub(b.cx), p.y.sub(b.cy), p.z.sub(b.cz)),
+      vec3(float(b.rx).add(facet), float(b.ry), float(b.rz).sub(facet.mul(0.7)))
+    )
+      .mul(0.88)
+      .sub(b.r);
+    dMin.assign(min(dMin, dB));
+  }
+  return dMin;
+});
+
+// ---------------------------------------------------------------------------
+// 4. Frozen `WestCanyonSdfApi` TSL Implementations
+// ---------------------------------------------------------------------------
+
+/** Strictly conservative Stage-1 empty-space bounding envelope (`dEnv <= dExact` across z ∈ [0, 28]). */
+const westCanyonEnvelopeSdf = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const dGorgeWater = p.y.sub(WEST_GORGE_WATER_Y);
+  const dRiverBouldersBox = sdBox3Tsl(
+    vec3(p.x.add(0.35), p.y.add(6.42), p.z.sub(6.25)),
+    vec3(1.85, 0.55, 3.65)
+  );
+
+  const gorgeCurveX = evalCanyonCurveXTsl(p.z);
+  const mouthOpen = float(0.78).div(float(1.0).add(max(float(0.0), p.z).mul(0.65)));
+  const rimT = max(float(0.0), p.y.sub(3.1));
+  const skyFlare = sqrt(rimT.mul(rimT).add(0.09)).sub(0.3).mul(0.56);
+  const deepGorgeMax = invSmoothstep(-5.8, -2.2, p.y).mul(0.34);
+  const amphitheaterOpen = smoothstep(float(6.5), float(11.1), p.z).mul(2.85);
+  const maxFinR = bellTsl(p.z.sub(3.22).div(1.06)).mul(0.5);
+  const maxFinL = bellTsl(p.z.sub(2.62).div(0.92)).mul(0.38);
+
+  const safeBaseHalfW = float(1.78 - 0.483)
+    .add(mouthOpen)
+    .add(skyFlare)
+    .add(amphitheaterOpen)
+    .sub(deepGorgeMax);
+  const relX = p.x.sub(gorgeCurveX);
+  const ampT = clamp(p.z.sub(6.5).div(4.6), float(0.0), float(1.0));
+  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul(2.85 * 6.0 / 4.6);
+  const zPos = max(float(0.0), p.z);
+  const mouthDen = float(1.0).add(zPos.mul(0.65));
+  const mouthSlopeZ = float(0.507).div(mouthDen.mul(mouthDen));
+  const rimSlopeY = p.y.greaterThan(3.1).select(float(0.56), float(0.0));
+  const zSlopeSum = ampSlopeZ.add(mouthSlopeZ);
+  const envWallScale = float(0.85).div(
+    sqrt(float(1.0).add(zSlopeSum.mul(zSlopeSum)).add(rimSlopeY.mul(rimSlopeY)))
+  );
+  const rawWall = min(
+    safeBaseHalfW.sub(maxFinR).sub(relX),
+    safeBaseHalfW.sub(maxFinL).add(relX)
+  );
+  const dWallBound = rawWall.lessThan(0.0).select(rawWall.mul(0.92), rawWall.mul(envWallScale));
+
+  const dNearBox = sdBox3Tsl(vec3(p.x, p.y.add(3.8), p.z.sub(0.55)), vec3(1.85, 2.9, 0.98));
+
+  const yDeckEnv = evalBridgeDeckYTsl(p.z);
+  const yCabEnv = evalBridgeCableYTsl(p.z);
+  const xCabEnv = evalBridgeCableXTsl(p.z);
+  const dBridgeBox = max(
+    abs(p.x).sub(xCabEnv.add(0.2)),
+    max(
+      abs(p.z.sub(6.08)).sub(5.36),
+      max(yDeckEnv.sub(0.36).sub(p.y).mul(0.74), p.y.sub(yCabEnv.add(0.24)).mul(0.88))
+    )
+  );
+
+  const rawFall = sdBox3Tsl(
+    vec3(p.x.add(2.75), p.y.add(1.1), p.z.sub(WEST_POOL_Z)),
+    vec3(1.6, 2.25, 1.58)
+  );
+  const dFallBox = min(rawFall, rawFall.mul(0.82));
+  const rawArch = sdBox3Tsl(
+    vec3(p.x, p.y.sub(ARCH_BOUND_CENTER_Y), p.z.sub(WEST_ARCH_Z)),
+    vec3(3.7, ARCH_BOUND_HALF_Y + 0.08, 1.15)
+  );
+  const dArchBox = min(rawArch, rawArch.mul(0.82));
+  const rawFar = sdBox3Tsl(vec3(p.x, p.y.add(1.35), p.z.sub(13.85)), vec3(8.8, 5.55, 3.0));
+  const dFarZoneBox = min(rawFar, rawFar.mul(0.7));
+  const rawButte = sdBox3Tsl(vec3(p.x.add(3.0), p.y.sub(0.2), p.z.sub(19.8)), vec3(1.95, 1.95, 1.7));
+  const dButteLBox = min(rawButte, rawButte.mul(0.82));
+
+  return min(
+    min(dGorgeWater, dRiverBouldersBox),
+    min(
+      min(dWallBound, dNearBox),
+      min(min(dBridgeBox, dFallBox), min(dArchBox, min(dFarZoneBox, dButteLBox)))
+    )
+  );
+});
+
+/**
+ * Lean scalar primary-march SDF `(p, swayAmp) => float` for the Stage-2 raymarch loop & normals.
+ * Tracks only scalar `dBest` / `dSandstone` registers for minimal VGPR pressure while remaining
+ * bit-for-bit identical to `westCanyonParts(p, swayAmp).x` and `evalWestCanyonSdfCpu`.
+ */
+const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+
+  const dSandstone = evalCanyonWallsAndGrottoTsl(p).toVar();
+  const dOther = p.y.sub(WEST_GORGE_WATER_Y).toVar();
+  const dBest = min(dOther, dSandstone).toVar();
+
+  // Zone 2: Foreground landing, stone piers & capstans
+  If(p.z.sub(1.55).lessThan(dBest.add(0.04)), () => {
+    const land = evalLandingZoneTsl(p, dBest);
+    dSandstone.assign(min(dSandstone, land.x));
+    dOther.assign(min(dOther, min(land.y, min(land.z, land.w))));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  // Zone 3: Catenary suspension bridge + bronze hardware
+  const yDeckApprox = evalBridgeDeckYTsl(p.z);
+  const yCableApprox = evalBridgeCableYTsl(p.z);
+  const xCableApprox = evalBridgeCableXTsl(p.z);
+  const dBridgeEnv = max(
+    abs(p.x).sub(xCableApprox.add(0.18)),
+    max(
+      abs(p.z.sub(6.08)).sub(5.32),
+      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.74), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+    )
+  );
+  If(dBridgeEnv.lessThan(dBest.add(0.04)), () => {
+    const br = evalBridgeZoneTsl(p, swayAmp);
+    dOther.assign(min(dOther, min(br.x, min(br.y, br.z))));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  // Zone 4: Cliff-embedded spillway channel & Pamukkale travertine terrace
+  const dPoolZoneBound = max(
+    p.x.add(1.15),
+    max(abs(p.z.sub(WEST_POOL_Z)).sub(1.65), max(float(-3.65).sub(p.y), p.y.sub(1.15)))
+  );
+  If(dPoolZoneBound.lessThan(dBest.add(0.05)), () => {
+    const trav = evalTravertineTerraceTsl(p);
+    const spill = evalSpillwayShelfTsl(p);
+    dSandstone.assign(smaxTsl(sminTsl(dSandstone, spill.x, float(0.12)), spill.y.negate(), float(0.04)));
+    dSandstone.assign(max(sminTsl(dSandstone, trav.z, float(0.1)), trav.y.negate()));
+    dOther.assign(min(dOther, min(trav.x, trav.w)));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  // Zone 5: Unified tapered natural sandstone arch keyed smoothly into both cliffs
+  const dArchEnv = max(
+    abs(p.x).sub(3.6),
+    max(abs(p.y.sub(ARCH_BOUND_CENTER_Y)).sub(ARCH_BOUND_HALF_Y), abs(p.z.sub(WEST_ARCH_Z)).sub(1.08))
+  );
+  If(dArchEnv.lessThan(dBest.add(0.05)), () => {
+    dSandstone.assign(sminTsl(dSandstone, evalNaturalArchTsl(p), float(0.22)));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  // Zone 6: Towering cliff-carved Petra sanctuary, grounded promontory & twin braziers
+  If(float(10.55).sub(p.z).lessThan(dBest.add(0.05)), () => {
+    const prom = evalFarPromontoryTsl(p);
+    const cliff = evalRearCliffAndDoorVoidTsl(p);
+    dSandstone.assign(min(dSandstone, min(prom.x, min(cliff.x, cliff.z))));
+    dOther.assign(min(dOther, min(prom.y, min(prom.z, prom.w))));
+    dBest.assign(min(dOther, dSandstone));
+
+    const dTempleBound = max(
+      abs(p.x).sub(2.15),
+      max(abs(p.y.add(0.52)).sub(1.25), abs(p.z.sub(13.36)).sub(0.72))
+    ).mul(0.7);
+    If(dTempleBound.lessThan(dBest.add(0.04)), () => {
+      const temple = evalPetraTempleAndBraziersTsl(p, cliff.y);
+      dOther.assign(min(dOther, min(temple.x, min(temple.y, temple.z))));
+      dBest.assign(min(dOther, dSandstone));
+    });
+
+    const dButte = evalDistantButteTsl(p);
+    dSandstone.assign(min(dSandstone, dButte));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  // Zone 7: Submerged & emergent gorge river boulders
+  If(p.y.add(5.85).lessThan(dBest.add(0.05)), () => {
+    dSandstone.assign(min(dSandstone, evalRiverBouldersTsl(p)));
+    dBest.assign(min(dOther, dSandstone));
+  });
+
+  return dBest;
+});
+
+/**
+ * Primary surface distance pack `(p, swayAmp) => vec4(dTotal, dTimber, dIron, dLimestone)`
+ * evaluated ONCE at `pHit`. Travertine & Petra sanctuary masonry are also included in `dLimestone`
+ * for full backwards compatibility while `westCanyonAccents` provides exact sub-material isolation.
+ */
+const westCanyonParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+
+  const dWater = p.y.sub(WEST_GORGE_WATER_Y).toVar();
+  const dSandstone = evalCanyonWallsAndGrottoTsl(p).toVar();
+  const dLimestone = float(1e4).toVar();
+  const dTimber = float(1e4).toVar();
+  const dIron = float(1e4).toVar();
+  const dExtra = float(1e4).toVar(); // tracks dBronze & dBrazier so dTotal === westCanyonSdf exactly!
+  const dBest = min(dWater, dSandstone).toVar();
+
+  If(p.z.sub(1.55).lessThan(dBest.add(0.04)), () => {
+    const land = evalLandingZoneTsl(p, dBest);
+    dSandstone.assign(min(dSandstone, land.x));
+    dLimestone.assign(min(dLimestone, land.y));
+    dIron.assign(min(dIron, land.z));
+    dExtra.assign(min(dExtra, land.w));
+    dBest.assign(min(dBest, min(min(dSandstone, dLimestone), min(dIron, dExtra))));
+  });
+
+  const yDeckApprox = evalBridgeDeckYTsl(p.z);
+  const yCableApprox = evalBridgeCableYTsl(p.z);
+  const xCableApprox = evalBridgeCableXTsl(p.z);
+  const dBridgeEnv = max(
+    abs(p.x).sub(xCableApprox.add(0.18)),
+    max(
+      abs(p.z.sub(6.08)).sub(5.32),
+      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.74), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+    )
+  );
+  If(dBridgeEnv.lessThan(dBest.add(0.04)), () => {
+    const br = evalBridgeZoneTsl(p, swayAmp);
+    dTimber.assign(min(dTimber, br.x));
+    dIron.assign(min(dIron, br.y));
+    dExtra.assign(min(dExtra, br.z));
+    dBest.assign(min(dBest, min(dTimber, min(dIron, dExtra))));
+  });
+
+  const dPoolZoneBound = max(
+    p.x.add(1.15),
+    max(abs(p.z.sub(WEST_POOL_Z)).sub(1.65), max(float(-3.65).sub(p.y), p.y.sub(1.15)))
+  );
+  If(dPoolZoneBound.lessThan(dBest.add(0.05)), () => {
+    const trav = evalTravertineTerraceTsl(p);
+    const spill = evalSpillwayShelfTsl(p);
+    dSandstone.assign(smaxTsl(sminTsl(dSandstone, spill.x, float(0.12)), spill.y.negate(), float(0.04)));
+    dSandstone.assign(max(sminTsl(dSandstone, trav.z, float(0.1)), trav.y.negate()));
+    dLimestone.assign(min(dLimestone, trav.x));
+    dWater.assign(min(dWater, trav.w));
+    dBest.assign(
+      min(dWater, min(dSandstone, min(dLimestone, min(dTimber, min(dIron, dExtra)))))
+    );
+  });
+
+  const dArchEnv = max(
+    abs(p.x).sub(3.6),
+    max(abs(p.y.sub(ARCH_BOUND_CENTER_Y)).sub(ARCH_BOUND_HALF_Y), abs(p.z.sub(WEST_ARCH_Z)).sub(1.08))
+  );
+  If(dArchEnv.lessThan(dBest.add(0.05)), () => {
+    dSandstone.assign(sminTsl(dSandstone, evalNaturalArchTsl(p), float(0.22)));
+    dBest.assign(min(dBest, dSandstone));
+  });
+
+  If(float(10.55).sub(p.z).lessThan(dBest.add(0.05)), () => {
+    const prom = evalFarPromontoryTsl(p);
+    const cliff = evalRearCliffAndDoorVoidTsl(p);
+    dSandstone.assign(min(dSandstone, min(prom.x, min(cliff.x, cliff.z))));
+    dLimestone.assign(min(dLimestone, prom.y));
+    dIron.assign(min(dIron, prom.z));
+    dExtra.assign(min(dExtra, prom.w));
+    dBest.assign(min(dBest, min(min(dSandstone, dLimestone), min(dIron, dExtra))));
+
+    const dTempleBound = max(
+      abs(p.x).sub(2.15),
+      max(abs(p.y.add(0.52)).sub(1.25), abs(p.z.sub(13.36)).sub(0.72))
+    ).mul(0.7);
+    If(dTempleBound.lessThan(dBest.add(0.04)), () => {
+      const temple = evalPetraTempleAndBraziersTsl(p, cliff.y);
+      dLimestone.assign(min(dLimestone, temple.x));
+      dExtra.assign(min(dExtra, min(temple.y, temple.z)));
+    });
+
+    dSandstone.assign(min(dSandstone, evalDistantButteTsl(p)));
+  });
+
+  If(p.y.add(5.85).lessThan(dBest.add(0.05)), () => {
+    dSandstone.assign(min(dSandstone, evalRiverBouldersTsl(p)));
+  });
+
+  const dTotal = min(
+    dWater,
+    min(dSandstone, min(dLimestone, min(dTimber, min(dIron, dExtra))))
+  );
+  return vec4(dTotal, dTimber, dIron, dLimestone);
+});
+
+/**
+ * Accent & architectural sub-material distance pack `(p, swayAmp) => vec4(dBronze, dTravertine, dSanctuary, dBrazier)`
+ * evaluated ONCE at `pHit`. Spatially gated so only the active zone around `pHit` runs.
+ */
+const westCanyonAccents = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+
+  const dBronze = float(1e4).toVar();
+  const dTravertine = float(1e4).toVar();
+  const dSanctuary = float(1e4).toVar();
+  const dBrazier = float(1e4).toVar();
+
+  // Foreground capstan bronze rim bands
+  If(p.z.lessThan(1.35), () => {
+    const land = evalLandingZoneTsl(p, float(0.2));
+    dBronze.assign(min(dBronze, land.w));
+  });
+
+  // Bridge burnished bronze collars, cable clamps, turnbuckle sleeves & deck carriage bolts
+  const yDeckApprox = evalBridgeDeckYTsl(p.z);
+  const yCableApprox = evalBridgeCableYTsl(p.z);
+  const xCableApprox = evalBridgeCableXTsl(p.z);
+  const dBridgeEnv = max(
+    abs(p.x).sub(xCableApprox.add(0.18)),
+    max(
+      abs(p.z.sub(6.08)).sub(5.32),
+      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.74), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+    )
+  );
+  If(dBridgeEnv.lessThan(0.15), () => {
+    const br = evalBridgeZoneTsl(p, swayAmp);
+    dBronze.assign(min(dBronze, br.z));
+  });
+
+  // Multi-tiered Pamukkale travertine rimstone terrace
+  const dPoolZoneBound = max(
+    p.x.add(1.15),
+    max(abs(p.z.sub(WEST_POOL_Z)).sub(1.65), max(float(-3.65).sub(p.y), p.y.sub(1.15)))
+  );
+  If(dPoolZoneBound.lessThan(0.15), () => {
+    dTravertine.assign(evalTravertineTerraceTsl(p).x);
+  });
+
+  // Far anchor bronze collars, Petra rose-sandstone sanctuary masonry & twin glowing tripod braziers
+  If(p.z.greaterThan(10.8), () => {
+    const prom = evalFarPromontoryTsl(p);
+    dBronze.assign(min(dBronze, prom.w));
+
+    const dTempleBound = max(
+      abs(p.x).sub(2.15),
+      max(abs(p.y.add(0.52)).sub(1.25), abs(p.z.sub(13.36)).sub(0.72))
+    ).mul(0.7);
+    If(dTempleBound.lessThan(0.15), () => {
+      const dDoorwayVoid = sdBox3Tsl(vec3(p.x, p.y.add(0.98), p.z.sub(14.08)), vec3(0.36, 0.46, 0.8));
+      const temple = evalPetraTempleAndBraziersTsl(p, dDoorwayVoid);
+      dSanctuary.assign(temple.x);
+      dBronze.assign(min(dBronze, temple.y));
+      dBrazier.assign(temple.z);
+    });
+  });
+
+  return vec4(dBronze, dTravertine, dSanctuary, dBrazier);
+});
+
+/**
+ * Geometrically consistent lean shadow, AO & water-reflection SDF `(p, swayAmp) => float`.
+ * Shares exact canyon wall, grotto, spillway, travertine rim, natural arch, promontory & rear cliff
+ * surfaces so zero self-shadow mismatch occurs across all sunlit exterior points!
+ */
+const westCanyonShadowSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+  const absX = abs(p.x);
+
+  const dOut = evalCanyonWallsAndGrottoTsl(p).toVar();
+
+  // Exact shared spillway & travertine rimstone silhouette
+  const dPoolZoneBound = max(
+    p.x.add(1.15),
+    max(abs(p.z.sub(WEST_POOL_Z)).sub(1.65), max(float(-3.65).sub(p.y), p.y.sub(1.15)))
+  );
+  If(dPoolZoneBound.lessThan(dOut.add(0.05)), () => {
+    const trav = evalTravertineTerraceTsl(p);
+    const spill = evalSpillwayShelfTsl(p);
+    dOut.assign(smaxTsl(sminTsl(dOut, spill.x, float(0.12)), spill.y.negate(), float(0.04)));
+    dOut.assign(max(sminTsl(dOut, trav.z, float(0.1)), trav.y.negate()));
+    dOut.assign(min(dOut, trav.x));
+  });
+
+  // Exact shared natural rock arch silhouette
+  const dArchEnv = max(
+    abs(p.x).sub(3.6),
+    max(abs(p.y.sub(ARCH_BOUND_CENTER_Y)).sub(ARCH_BOUND_HALF_Y), abs(p.z.sub(WEST_ARCH_Z)).sub(1.08))
+  );
+  If(dArchEnv.lessThan(dOut.add(0.05)), () => {
+    dOut.assign(sminTsl(dOut, evalNaturalArchTsl(p), float(0.22)));
+  });
+
+  // Slightly inner-biased foreground landing, capstan & suspension bridge shadow casters
+  If(absX.lessThan(1.75).and(p.z.lessThan(11.45)).and(p.y.lessThan(-0.35)), () => {
+    const dLanding = sdBox3Tsl(vec3(p.x, p.y.add(1.855), p.z.sub(0.56)), vec3(1.64, 0.085, 0.55));
+    const dCap = max(
+      length(vec2(absX.sub(WEST_CAPSTAN_X), p.z.sub(WEST_CAPSTAN_Z))).sub(0.122),
+      max(float(-1.74).sub(p.y), p.y.sub(-1.32))
+    );
+    const sSpan = clamp(p.z.sub(WEST_BRIDGE_Z0).div(BRIDGE_SPAN), float(0.0), float(1.0));
+    const bx = abs(p.x.sub(sin(sSpan.mul(Math.PI)).mul(swayAmp)));
+    const yDeck = evalBridgeDeckYTsl(p.z);
+    const yCab = evalBridgeCableYTsl(p.z);
+    const xCab = evalBridgeCableXTsl(p.z);
+    const xDeck = evalBridgeDeckHalfWTsl(p.z);
+    const dDeck = sdBox3Tsl(vec3(bx, p.y.sub(yDeck), p.z.sub(6.08)), vec3(xDeck.sub(0.01), float(0.02), float(4.96)));
+    const dCab = max(
+      length(vec2(bx.sub(xCab), p.y.sub(yCab))).sub(0.022),
+      max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z))
+    );
+    const dNearP = max(
+      length(vec2(bx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_NEAR_Z))).sub(0.038),
+      max(float(-1.64).sub(p.y), p.y.sub(-0.56))
+    );
+    const dFarP = max(
+      length(vec2(bx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_FAR_Z))).sub(0.038),
+      max(float(-1.56).sub(p.y), p.y.sub(-0.92))
+    );
+    dOut.assign(
+      min(dOut, min(min(dLanding, dCap), min(min(dDeck, dCab), min(dNearP, dFarP))))
+    );
+  });
+
+  // Far promontory, exact carved towering rear cliff & inner-biased Petra facade casters
+  If(float(10.55).sub(p.z).lessThan(dOut.add(0.05)), () => {
+    const prom = evalFarPromontoryTsl(p);
+    const cliff = evalRearCliffAndDoorVoidTsl(p);
+    dOut.assign(min(dOut, min(prom.x, min(cliff.x, cliff.z))));
+
+    const dTempleShadowBound = max(
+      absX.sub(2.1),
+      max(abs(p.y.add(0.52)).sub(1.2), abs(p.z.sub(13.36)).sub(0.65))
+    ).mul(0.7);
+    If(dTempleShadowBound.lessThan(dOut.add(0.04)), () => {
+      const colCenter = absX.lessThan(1.03).select(float(0.68), float(1.38));
+      const dCol = max(
+        length(vec2(absX.sub(colCenter), p.z.sub(13.38))).sub(0.1),
+        abs(p.y.add(0.86)).sub(0.47)
+      );
+      const dCornice = sdBox3Tsl(vec3(p.x, p.y.add(0.102), p.z.sub(13.32)), vec3(1.8, 0.032, 0.215));
+      const pedRoofY = float(0.28).sub(absX.mul(0.23));
+      const dPed = max(
+        max(absX.sub(1.74), float(0.46).sub(absX)),
+        max(abs(p.y.sub(pedRoofY).mul(0.94)).sub(0.036), abs(p.z.sub(13.32)).sub(0.195))
+      );
+      const dTholos = max(
+        length(vec2(p.x, p.z.sub(13.38))).sub(0.24),
+        max(float(-0.1).sub(p.y), p.y.sub(0.38))
+      );
+      const dWall = max(
+        sdBox3Tsl(vec3(p.x, p.y.add(0.81), p.z.sub(13.58)), vec3(1.7, 0.6, 0.11)),
+        cliff.y.negate()
+      );
+      dOut.assign(min(dOut, min(min(dCol, dCornice), min(dPed, min(dTholos, dWall)))));
+    });
+  });
+
+  return dOut;
+});
+
+/** Lean 3-tap forward-difference surface normal reusing already-evaluated `dCenter`. */
+const westCanyonNormal = Fn(
+  ([p_in, swayAmp_in, dCenter_in, eps_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+    const p = vec3(p_in);
+    const dc = float(dCenter_in);
+    const e = float(eps_in);
+    const dx = westCanyonSdf(p.add(vec3(e, 0.0, 0.0)), swayAmp_in).sub(dc);
+    const dy = westCanyonSdf(p.add(vec3(0.0, e, 0.0)), swayAmp_in).sub(dc);
+    const dz = westCanyonSdf(p.add(vec3(0.0, 0.0, e)), swayAmp_in).sub(dc);
+    return normalize(vec3(dx, dy, dz));
+  }
+);
+
+/** Exact water surface distance & upper-basin flag `(p) => vec2(dWaterTotal, isUpperBasin)`. */
+const evalWestWaterSdfTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const dGorgeWater = p.y.sub(WEST_GORGE_WATER_Y);
+  const rMain = evalBasinRadiusTsl(p);
+  const dCatchWater = max(
+    p.y.sub(WEST_POOL_WATER_Y),
+    rMain.sub(WEST_POOL_INNER_R + 0.035).mul(0.94)
+  );
+  const dWaterTotal = min(dGorgeWater, dCatchWater);
+  const isUpperBasin = p.y.greaterThan(-4.0).select(float(1.0), float(0.0));
+  return vec2(dWaterTotal, isUpperBasin);
+});
+
+/** Frozen GPU TSL SDF contract exported for `westCanyon.ts` and `westCanyonMaterials.ts`. */
+export const WEST_CANYON_SDF: WestCanyonSdfApi = {
+  westCanyonEnvelopeSdf,
+  westCanyonSdf,
+  westCanyonShadowSdf,
+  westCanyonParts,
+  westCanyonAccents,
+  westCanyonNormal,
+  evalWestWaterSdfTsl,
+  evalWestBasinRadiusTsl: evalBasinRadiusTsl,
+  evalWestCanyonWallHalfWTsl,
+};
