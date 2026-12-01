@@ -154,6 +154,7 @@ export const evalWestDesertSky = Fn(([rd_in, sunDir_in]: [TslNode, TslNode]) => 
   const cBoneCalcite = vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear);
   const cWarmKaolin = vec3(...MINERAL_PALETTE.warmKaolin.rInfLinear);
   const cYellowOchre = vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear);
+  const cRawUmber = vec3(...MINERAL_PALETTE.rawUmber.rInfLinear);
   const cRealgarAmber = vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear);
   const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
   const cCeladon = vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear);
@@ -198,7 +199,13 @@ export const evalWestDesertSky = Fn(([rd_in, sunDir_in]: [TslNode, TslNode]) => 
     .mul(s8.mul(0.42))
     .add(cBoneCalcite.mul(s64.mul(0.95)));
 
-  return skyWithCirrus.add(sunHalo);
+  // Belt-and-suspenders sub-horizon guard: keep bright horizon glow strictly above d.y >= -0.02,
+  // transitioning downward rays (d.y < -0.04) into deep shaded canyon-chasm shadow so grazing
+  // downward misses can NEVER flash bright cream-white!
+  const subHorizon = float(invSmoothstep(-0.14, -0.02, d.y));
+  const deepChasmShadow = mix(cRawUmber.mul(0.18), cAzurite.mul(0.16), float(0.42));
+  const aboveHorizonCol = skyWithCirrus.add(sunHalo.mul(float(1.0).sub(subHorizon)));
+  return mix(aboveHorizonCol, deepChasmShadow, subHorizon);
 });
 
 /**
@@ -283,15 +290,15 @@ export const evalCanyonEnv = Fn(([reflDir_in, rough_in, sunDir_in]: [TslNode, Ts
 /**
  * Evaluates full West Canyon solid surface, glowing sanctuary brazier, crystalline Havasu
  * travertine plunge pool (Snell refraction, Beer-Lambert optics, dual-interference caustics
- * & 10-step reflected raymarch), organic `-6.4 m` gorge river rapids around the 4 river boulders,
+ * & 8-step reflected raymarch), organic `-6.4 m` gorge river rapids around the 4 river boulders,
  * slot-canyon chiaroscuro lighting, and depth-layered canyon aerial perspective.
  *
  * Performance & Register-Pressure Discipline (<= 14 ms close-up on 2x Retina Metal):
  * - Mutually exclusive `If(isPoolWater > 0.5).Else(...)` branch skips 100% of solid ALU on water.
  * - Lazily guards `ctx.accents` strictly to bridge/capstan, travertine grotto, and Petra sanctuary
  *   bounding zones — skipping 100% of `westCanyonAccents` calls on canyon cliffs, arch & water!
- * - Lean `10`-step shadow march (`westCanyonShadowSdf`) and `10`-step upper-pool reflection march.
- * - Strictly <= 1 `mineralToothFbm` tap on primary solid dielectric hits (`0` on metal & water).
+ * - Lean `10`-step shadow march (`sh < 0.04 || ts > 9.5`) and `8`-step upper-pool reflection march.
+ * - Strictly <= 1 `mineralToothFbm` tap on primary solid dielectric hits (`0` on waterfall, metal & water).
  * - Crisp horizontal Navajo bedding-ledge micro-normals + high-frequency quartz-sandstone grit
  *   (`freq 55-108 rad/m`) from analytical irrational-angle spatial gradients (`0` `pow()` calls).
  *
@@ -348,8 +355,8 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
   );
 
   // Lean 10-Step Geometrically Consistent Shadow March (Zero Self-Shadow Banding!)
-  // Starts strictly at `pHit + nGeom * max(0.028, t * 0.003)` with initial `ts = 0.06`.
-  // Runs on solids AND upper travertine pool (skipped on deep -6.4 m gorge river).
+  // Starts strictly at `pHit + nGeom * max(0.028, t * 0.003)` with initial `ts = 0.06`
+  // and exits aggressively at `sh < 0.04` or `ts > 9.5` on the ultra-lean `westCanyonShadowSdf`.
   const sh = float(1.0).toVar();
   const needsShadowMarch = isPoolWater.lessThanEqual(0.5).or(isUpperBasin.greaterThan(0.5));
   If(needsShadowMarch, () => {
@@ -359,7 +366,7 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
       const hs = float(sdf.westCanyonShadowSdf(shOrigin.add(sunDir.mul(ts)), swayAmp));
       sh.assign(min(sh, clamp(hs.mul(10.5).div(ts), float(0.0), float(1.0))));
       ts.addAssign(clamp(hs, float(0.048), float(1.25)));
-      If(sh.lessThan(0.015).or(ts.greaterThan(14.5)), () => {
+      If(sh.lessThan(0.04).or(ts.greaterThan(9.5)), () => {
         Break();
       });
     });
@@ -487,23 +494,23 @@ export function evalWestSolidAndWater(ctx: WestShadeContext): TslNode {
 
       const poolBody = mix(refractedPool, foamLitCol, foamMask);
 
-      // Lean 10-Step Reflected Raymarch against `sdf.westCanyonShadowSdf` (sunlit red cliff + arch + cobalt sky!)
+      // Lean 8-Step Reflected Raymarch against `sdf.westCanyonShadowSdf` (sunlit red cliff + arch + cobalt sky!)
       const rdRefl = normalize(reflect(rd, nWater));
       const tR = float(0.06).toVar();
       const hitR = float(0.0).toVar();
       const dHitR = float(0.0).toVar();
 
-      Loop(10, () => {
+      Loop(8, () => {
         const pR = pHit.add(rdRefl.mul(tR));
         const dR = float(sdf.westCanyonShadowSdf(pR, swayAmp));
-        const epsR = max(float(0.014), tR.mul(0.005));
+        const epsR = max(float(0.016), tR.mul(0.004));
         If(dR.lessThan(epsR), () => {
           hitR.assign(1.0);
           dHitR.assign(dR);
           Break();
         });
-        tR.addAssign(max(epsR, dR.mul(0.94)));
-        If(tR.greaterThan(13.5), () => {
+        tR.addAssign(max(epsR, dR.mul(0.96)));
+        If(tR.greaterThan(12.5), () => {
           Break();
         });
       });
@@ -1550,7 +1557,7 @@ export function evalWestWaterfallAndMist(
   tScene: TslNode,
   sunDir: TslNode,
   uTime: TslNode,
-  mineralToothFbm: (p: TslNode, scale: TslNode) => TslNode
+  _mineralToothFbm: (p: TslNode, scale: TslNode) => TslNode
 ): TslNode {
   const roV = vec3(ro);
   const rdV = vec3(rd);
@@ -1626,24 +1633,22 @@ export function evalWestWaterfallAndMist(
           const dRib = length(vec2(dxN, dzN));
 
           If(dRib.lessThan(1.08), () => {
-            // Outer breaking veil uses 1 guarded FBM shear warp; inner core uses pure analytical filaments
+            // Pure 3-frequency irrational-angle analytical sheared warp (0 3D FBM hash taps in waterfall!)
             const fallTau = sqrt(dropFrac.add(0.022))
               .mul(16.2)
               .sub(tSec.mul(shell === 0 ? 7.6 : 6.4));
             const uSheet = pS.x.sub(xSpine).mul(0.82).add(pS.z.sub(FALL_UPPER_Z).mul(0.58));
-            const shearWarp =
-              shell === 0
-                ? float(
-                    mineralToothFbm(
-                      vec3(uSheet.mul(14.5), fallTau.mul(0.75), pS.z.mul(5.8)),
-                      float(1.55)
-                    )
-                  )
-                : sin(uSheet.mul(24.3).add(fallTau.mul(1.05)))
-                    .mul(0.5)
-                    .add(cos(uSheet.mul(-35.7).add(fallTau.mul(1.75))).mul(0.5))
-                    .mul(0.5)
-                    .add(0.5);
+            const shellPhase = float(shell * 2.17);
+            const wFil1 = sin(uSheet.mul(19.7).add(fallTau.mul(0.84)).add(pS.z.mul(5.3)).add(shellPhase));
+            const wFil2 = cos(
+              uSheet.mul(-33.1).add(fallTau.mul(1.58)).sub(pS.x.mul(6.7)).add(wFil1.mul(1.35))
+            );
+            const wFil3 = sin(uSheet.mul(51.4).sub(fallTau.mul(2.36)).add(wFil2.mul(1.2)));
+            const shearWarp = clamp(
+              wFil1.mul(0.42).add(wFil2.mul(0.36)).add(wFil3.mul(0.22)).mul(0.5).add(0.5),
+              float(0.0),
+              float(1.0)
+            );
 
             // High-frequency aerated filaments + falling droplet pearl break-up!
             const braidPrimary = sin(uSheet.mul(48.0).add(shearWarp.mul(3.6)).add(fallTau.mul(0.6)))
@@ -1869,13 +1874,13 @@ export function evalWestWaterfallAndMist(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Lean 5-Tap Hash-Jittered Crepuscular Slot-Canyon Sunbeams
+// 4. Lean 4-Tap Hash-Jittered Crepuscular Slot-Canyon Sunbeams
 // ---------------------------------------------------------------------------
 
 /**
- * Lean 5-tap hash-jittered volumetric crepuscular desert sunbeams slicing diagonally under the
+ * Lean 4-tap hash-jittered volumetric crepuscular desert sunbeams slicing diagonally under the
  * natural sandstone arch (`z = 5.42 m`) and igniting the grotto waterfall mist (`z = 4.18 m`).
- * Samples lean `sdf.westCanyonShadowSdf` directly for authentic geometric shadow-shaft carving (0 FBM!).
+ * Matches East Stairwell's lean 4-tap volumetric budget while sampling lean `sdf.westCanyonShadowSdf` (0 FBM!).
  *
  * Returns additive RGB radiance.
  */
@@ -1911,10 +1916,10 @@ export function evalWestSunbeams(
 
   If(tEnd.greaterThan(tStart.add(0.15)), () => {
     const spanT = tEnd.sub(tStart);
-    const stepFrac = float(1.0 / 5.0);
+    const stepFrac = float(1.0 / 4.0);
 
-    // Real WGSL Loop(5) keeps `westCanyonShadowSdf` to a single call site (cuts ~1,500 lines of inlined WGSL / Metal I-cache!)
-    Loop(5, ({ i }: { i: TslNode }) => {
+    // Real WGSL Loop(4) matching East Stairwell's volumetric budget (single shadow-SDF call site!)
+    Loop(4, ({ i }: { i: TslNode }) => {
       const fS = float(i).add(rayHash).mul(stepFrac);
       const tSample = tStart.add(spanT.mul(fS));
       const pB = roV.add(rdV.mul(tSample));
