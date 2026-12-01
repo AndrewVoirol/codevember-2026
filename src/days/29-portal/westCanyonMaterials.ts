@@ -452,19 +452,18 @@ const shadeWestGorgeRiverFn = Fn(
       .sub(tW6.mul(0.012));
     const nRiver = normalize(vec3(dRx.negate(), float(1.0), dRz.negate()));
 
-    // Organic cellular bubble froth (isotropic warped foam lace — zero striped lines!)
+    // Crisp cellular churning whitewater froth (tighter foam lace crests — zero soft painterly strokes!)
     const cellA = float(1.0).sub(abs(tW2.add(tW3).mul(0.5)));
     const cellB = float(1.0).sub(abs(tW3.sub(tW4).mul(0.5)));
-    const cellFroth = smoothstep(
-      float(0.42),
-      float(0.9),
-      cellA.mul(cellA).mul(0.58).add(cellB.mul(cellB).mul(0.54))
-    );
+    const cellA2 = cellA.mul(cellA);
+    const cellB2 = cellB.mul(cellB);
+    const cellRaw = cellA2.mul(cellA2).mul(0.6).add(cellB2.mul(cellB2).mul(0.56));
     const fineFroth = smoothstep(
-      float(0.16),
-      float(0.82),
-      tW4.mul(0.52).add(tW5.mul(0.32)).add(tW6.mul(0.16)).mul(0.5).add(0.5)
+      float(0.32),
+      float(0.84),
+      tW4.mul(0.46).add(tW5.mul(0.34)).add(tW6.mul(0.2)).mul(0.5).add(0.5)
     );
+    const cellFroth = smoothstep(float(0.34), float(0.82), cellRaw.mul(0.68).add(fineFroth.mul(0.46)));
 
     // 1. Lower-waterfall plunge boil & aerated downstream tail
     const lowerImpactX = float(FALL_LOWER_LIP_X + FALL_LOWER_ARC_DX);
@@ -474,22 +473,22 @@ const shadeWestGorgeRiverFn = Fn(
       vec2(qLow.x.mul(1.8), max(float(0.0), qLow.y).mul(0.48).add(min(float(0.0), qLow.y).mul(2.4)))
     );
     const lowerPlungeFoam = float(bellTsl(dLowPlunge.div(0.45)))
-      .mul(fineFroth.mul(0.62).add(0.38))
-      .add(float(bellTsl(dLowTrail.div(0.76))).mul(cellFroth).mul(0.8));
+      .mul(fineFroth.mul(0.66).add(0.34))
+      .add(float(bellTsl(dLowTrail.div(0.76))).mul(cellFroth).mul(0.86));
 
     // 2. Organic bow-wave collars & turbulent V-wake tails around all 4 SDF river boulders
     const evalBoulderWake = (bx: number, bz: number, rad: number) => {
       const dxB = pWx.sub(bx);
       const dzB = pWz.sub(bz);
       const rB = length(vec2(dxB, dzB));
-      // Upstream bow surge + full frothy boulder collar
-      const bowCollar = float(bellTsl(rB.sub(rad).div(0.19))).mul(fineFroth.mul(0.64).add(0.36));
+      // Upstream bow surge + crisp frothy boulder collar
+      const bowCollar = float(bellTsl(rB.sub(rad).div(0.17))).mul(fineFroth.mul(0.72).add(0.28));
       const wakeZ = smoothstep(float(-0.14), float(0.28), dzB).mul(invSmoothstep(0.68, 2.05, dzB));
       const wakeSpread = float(rad * 0.72).add(max(float(0.0), dzB).mul(0.3));
       const wakeX = float(bellTsl(dxB.div(wakeSpread)));
-      const vEdges = float(bellTsl(abs(dxB).sub(wakeSpread.mul(0.58)).div(0.18))).mul(0.36);
+      const vEdges = float(bellTsl(abs(dxB).sub(wakeSpread.mul(0.58)).div(0.16))).mul(0.42);
       return clamp(
-        bowCollar.mul(0.9).add(wakeZ.mul(max(wakeX, vEdges)).mul(cellFroth).mul(0.84)),
+        bowCollar.mul(0.94).add(wakeZ.mul(max(wakeX, vEdges)).mul(cellFroth).mul(0.9)),
         float(0.0),
         float(1.0)
       );
@@ -499,39 +498,39 @@ const shadeWestGorgeRiverFn = Fn(
       max(evalBoulderWake(0.36, 6.75, 0.44), evalBoulderWake(-0.44, 8.85, 0.48))
     );
 
-    // 3. Canyon-bank eddy froth + organic mid-stream whitewater riffles
-    const bankEddy = smoothstep(float(1.08), float(1.76), abs(rxRiv).add(warpA.mul(0.16)))
+    // 3. Canyon-bank eddy froth + crisp churning mid-stream whitewater riffles
+    const bankEddy = smoothstep(float(1.12), float(1.78), abs(rxRiv).add(warpA.mul(0.16)))
       .mul(cellFroth)
-      .mul(0.72);
-    const midRapidPatch = smoothstep(float(0.5), float(0.9), tW1.mul(0.5).add(0.5))
+      .mul(0.78);
+    const midRapidPatch = smoothstep(float(0.56), float(0.92), tW1.mul(0.5).add(0.5))
       .mul(cellFroth)
       .mul(fineFroth)
-      .mul(0.42);
+      .mul(0.52);
 
     const rapidsFoam = clamp(
-      max(lowerPlungeFoam.mul(0.94), max(boulderWakes.mul(0.92), max(bankEddy, midRapidPatch))),
+      max(lowerPlungeFoam.mul(0.95), max(boulderWakes.mul(0.94), max(bankEddy, midRapidPatch))),
       float(0.0),
-      float(0.92)
+      float(0.94)
     );
 
     // Rich glacial-turquoise canyon river depth shoaling into amber-sienna stony banks
     const shallowEdge = smoothstep(float(0.88), float(1.74), abs(rxRiv).add(warpB.mul(0.12)));
     const glacialDeep = mix(
-      mix(cAzurite.mul(0.22), cVerdigris.mul(0.42), float(0.62).add(tW1.mul(0.12))),
-      cCeladon.mul(0.38),
-      float(0.18).add(tW2.mul(0.08))
+      mix(cAzurite.mul(0.19), cVerdigris.mul(0.39), float(0.58).add(tW1.mul(0.12))),
+      cCeladon.mul(0.32),
+      float(0.14).add(tW2.mul(0.07))
     );
-    const riverShoal = mix(cVerdigris.mul(0.4), cYellowOchre.mul(0.34), float(0.44));
-    const riverBase = mix(glacialDeep, riverShoal, shallowEdge.mul(0.58));
+    const riverShoal = mix(cVerdigris.mul(0.38), cYellowOchre.mul(0.32), float(0.44));
+    const riverBase = mix(glacialDeep, riverShoal, shallowEdge.mul(0.56));
 
     const sunSlitCenter = riverCenterX.add(sunDir.x.mul(1.45));
     const inRiverSunSlit = float(bellTsl(pWx.sub(sunSlitCenter).div(1.32))).mul(
       smoothstep(float(1.4), float(3.8), pWz)
     );
     const riverFoamCol = mix(
-      mix(cCeladon.mul(0.6), cBoneCalcite.mul(0.8), float(0.58)),
-      cBoneCalcite.mul(1.2),
-      inRiverSunSlit.mul(0.74)
+      mix(cCeladon.mul(0.68), cBoneCalcite.mul(0.9), float(0.64)),
+      cBoneCalcite.mul(1.26),
+      inRiverSunSlit.mul(0.76)
     );
     const riverBody = mix(
       riverBase.mul(float(0.76).add(inRiverSunSlit.mul(0.66))),
@@ -657,6 +656,29 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
         If(sh.lessThan(0.04).or(ts.greaterThan(9.5)), () => {
           Break();
         });
+      });
+
+      // Exact 1-tap analytical ray-cylinder soft shadow for BOTH near stanchion posts & finials
+      // `(±WEST_BRIDGE_TOWER_X, z = WEST_STANCHION_NEAR_Z, r = 0.038..0.056, y ∈ [-1.75, -0.50])`
+      // Evaluated strictly OUTSIDE Loop(10) so thin 3.8 cm posts never stall macro cliff shadow rays!
+      If(pHit.z.lessThan(2.8).and(pHit.y.lessThan(-0.55)).and(sh.greaterThan(0.04)), () => {
+        const d2 = vec2(sunDir.x, sunDir.z);
+        const invLen2Sq = float(1.0).div(max(float(1e-5), dot(d2, d2)));
+        const evalPostShadow = (postX: number) => {
+          const oc2 = vec2(float(postX).sub(pHit.x), float(WEST_STANCHION_NEAR_Z).sub(pHit.z));
+          const sClose = dot(oc2, d2).mul(invLen2Sq);
+          const miss2D = length(oc2.sub(d2.mul(sClose)));
+          const yAt = pHit.y.add(sunDir.y.mul(sClose));
+          const effR = mix(float(0.038), float(0.056), smoothstep(float(-0.62), float(-0.54), yAt));
+          const penumbra = max(float(0.012), sClose.mul(0.044));
+          const inFwdAndSpan = smoothstep(float(0.03), float(0.08), sClose)
+            .mul(smoothstep(float(-1.78), float(-1.68), yAt))
+            .mul(invSmoothstep(-0.56, -0.47, yAt));
+          const cylShade = smoothstep(penumbra.mul(-0.35), penumbra, miss2D.sub(effR));
+          return mix(float(1.0), cylShade, inFwdAndSpan);
+        };
+        const shPost = min(evalPostShadow(WEST_BRIDGE_TOWER_X), evalPostShadow(-WEST_BRIDGE_TOWER_X));
+        sh.assign(min(sh, shPost));
       });
 
       const ao = float(1.0).toVar();
@@ -796,15 +818,15 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
 
         // Cross-basin capillary slopes catching pinpoint specular highlights
         const capGx = capA
-          .mul(0.014)
-          .sub(capB.mul(0.011))
-          .add(capC.mul(0.015))
-          .sub(capD.mul(0.009));
+          .mul(0.017)
+          .sub(capB.mul(0.013))
+          .add(capC.mul(0.019))
+          .sub(capD.mul(0.012));
         const capGz = capB
-          .mul(0.014)
-          .add(capA.mul(0.01))
-          .sub(capC.mul(0.013))
-          .add(capD.mul(0.009));
+          .mul(0.017)
+          .add(capA.mul(0.013))
+          .sub(capC.mul(0.017))
+          .add(capD.mul(0.012));
 
         // Interactive hover ripple
         const hoverDist = length(
@@ -835,15 +857,15 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
         const normR = clamp(rPoolCheck.div(WEST_POOL_INNER_R + 0.02), float(0.0), float(1.0));
         const outerShelfStep = smoothstep(float(0.62), float(0.74), normR);
         const geomDepth = mix(
-          float(0.58).sub(normR.mul(normR).mul(0.26)),
-          float(0.13).add(float(1.0).sub(normR).mul(0.12)),
+          float(0.62).sub(normR.mul(normR).mul(0.28)),
+          float(0.12).add(float(1.0).sub(normR).mul(0.11)),
           outerShelfStep
         );
         const invNegRy = float(1.0).div(max(float(0.22), rdRefr.y.negate()));
         const opticalPath = geomDepth.mul(min(invNegRy, float(2.65)));
         const pSub = pHit.add(rdRefr.mul(opticalPath));
 
-        // Sunlit stepped submerged travertine bowl floor with mineral sinter bands & rim shadow AO
+        // Sunlit stepped submerged travertine bowl floor (warm calcite rim shelf -> shaded deeper plunge pit)
         const subBand = sin(
           length(vec2(pSub.x.sub(WEST_POOL_X), pSub.z.sub(WEST_POOL_Z)))
             .mul(22.0)
@@ -851,83 +873,82 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
         )
           .mul(0.5)
           .add(0.5);
-        const stepLipLift = float(bellTsl(normR.sub(0.68).div(0.048))).mul(0.32);
-        const rimBowlAo = float(1.0).sub(smoothstep(float(0.84), float(0.99), normR).mul(0.36));
+        const stepLipLift = float(bellTsl(normR.sub(0.68).div(0.044))).mul(0.36);
+        const rimBowlAo = float(1.0).sub(smoothstep(float(0.82), float(0.99), normR).mul(0.42));
         const subFloorAlbedo = mix(
-          mix(cWarmKaolin.mul(0.84), cYellowOchre.mul(0.76), float(0.28).add(subBand.mul(0.24))),
-          cBoneCalcite.mul(1.04),
-          outerShelfStep.mul(0.38).add(stepLipLift)
+          mix(cYellowOchre.mul(0.64), cWarmKaolin.mul(0.74), float(0.34).add(subBand.mul(0.26))),
+          cBoneCalcite.mul(0.98),
+          outerShelfStep.mul(0.46).add(stepLipLift)
         ).mul(rimBowlAo);
 
-        // Crisp dancing golden-aqua dual-interference caustics on submerged travertine bowl!
-        const subCaustic = float(evalWestCaustic(vec2(pSub.x.mul(1.75), pSub.z.mul(1.75)), uTime));
+        // Razor-sharp dancing golden-aqua dual-interference caustics on submerged travertine bowl!
+        const subCausticRaw = float(evalWestCaustic(vec2(pSub.x.mul(1.85), pSub.z.mul(1.85)), uTime));
+        const subCaustic = subCausticRaw.mul(subCausticRaw);
         const causticTint = mix(
-          cCeladon.mul(1.22),
-          mix(cBoneCalcite, cSporeSulfur, float(0.36)),
-          float(0.58)
+          cCeladon.mul(1.18),
+          mix(cBoneCalcite, cSporeSulfur, float(0.42)),
+          float(0.62)
         );
         const subSunLight = sunRadiance
           .mul(sh)
-          .mul(float(0.32).add(subCaustic.mul(1.62)))
-          .add(causticTint.mul(subCaustic.mul(sh.mul(0.6).add(0.22))))
-          .add(mix(cAzurite.mul(0.24), cVerdigris.mul(0.52), float(0.58)).mul(0.38));
+          .mul(float(0.28).add(subCaustic.mul(2.15)))
+          .add(causticTint.mul(subCaustic.mul(sh.mul(0.78).add(0.22))))
+          .add(mix(cAzurite.mul(0.22), cVerdigris.mul(0.46), float(0.54)).mul(0.32));
         const subRadiant = subFloorAlbedo.mul(subSunLight);
 
-        // Deep crystal-clear Havasu turquoise-emerald Beer-Lambert translucency (kills milky pastel wash!)
-        const poolExtinction = vec3(3.15, 0.54, 0.42);
+        // Crystal-clear deeper Havasu turquoise-emerald Beer-Lambert translucency (low milky turbidity!)
+        const poolExtinction = vec3(3.65, 0.78, 0.56);
         const poolTrans = exp(poolExtinction.mul(opticalPath.negate()));
         const havasuScatter = mix(
-          cVerdigris.mul(0.44),
-          mix(cAzurite.mul(0.38), cCeladon.mul(0.38), float(0.48)),
-          float(0.36)
+          cVerdigris.mul(0.24),
+          mix(cAzurite.mul(0.28), cCeladon.mul(0.2), float(0.36)),
+          float(0.44)
         );
-        const poolScatterLit = havasuScatter.mul(mix(vec3(0.28, 0.52, 0.58), sunRadiance.mul(0.32), sh));
+        const poolScatterLit = havasuScatter.mul(mix(vec3(0.2, 0.42, 0.48), sunRadiance.mul(0.22), sh));
         const refractedPool = subRadiant.mul(poolTrans).add(poolScatterLit.mul(vec3(1.0).sub(poolTrans)));
 
         // Delicate cellular aerated foam lace around waterfall impact, rim meniscus & weir drift!
-        const foamW1 = sin(pWx.mul(38.0).add(pWz.mul(26.0)).sub(uTime.mul(5.8)));
-        const foamW2 = cos(pWx.mul(-31.0).add(pWz.mul(41.0)).add(uTime.mul(5.0)));
-        const foamW3 = sin(rImpact.mul(28.0).sub(uTime.mul(7.4)).add(foamW1.mul(1.55)));
+        const foamW1 = sin(pWx.mul(40.0).add(pWz.mul(28.0)).sub(uTime.mul(5.8)));
+        const foamW2 = cos(pWx.mul(-33.0).add(pWz.mul(43.0)).add(uTime.mul(5.0)));
+        const foamW3 = sin(rImpact.mul(30.0).sub(uTime.mul(7.4)).add(foamW1.mul(1.65)));
         const foamLaceCell = smoothstep(
-          float(0.26),
-          float(0.78),
+          float(0.34),
+          float(0.8),
           foamW1.mul(0.42).add(foamW2.mul(0.38)).add(foamW3.mul(0.2))
         );
-        const plungeFoamLace = float(bellTsl(rImpact.div(0.29)))
+        const plungeFoamLace = float(bellTsl(rImpact.div(0.28)))
           .mul(foamLaceCell)
-          .add(float(bellTsl(rImpact.div(0.115))).mul(0.88));
-        const rimMeniscusFoam = smoothstep(float(0.86), float(0.98), normR)
-          .mul(smoothstep(float(0.36), float(0.84), foamW1.mul(0.5).add(foamW2.mul(0.5))))
-          .mul(0.44);
+          .add(float(bellTsl(rImpact.div(0.11))).mul(0.9));
+        const rimMeniscusFoam = smoothstep(float(0.88), float(0.985), normR)
+          .mul(smoothstep(float(0.44), float(0.86), foamW1.mul(0.5).add(foamW2.mul(0.5))))
+          .mul(0.4);
         const weirFoamStreak = float(bellTsl(pWz.sub(FALL_LOWER_Z).div(0.13)))
           .mul(smoothstep(float(FALL_UPPER_IMPACT_X), float(FALL_LOWER_LIP_X), pWx))
-          .mul(smoothstep(float(0.48), float(0.86), foamW1.mul(0.5).add(foamW2.mul(0.5))))
-          .mul(0.44);
+          .mul(smoothstep(float(0.52), float(0.88), foamW1.mul(0.5).add(foamW2.mul(0.5))))
+          .mul(0.42);
         const foamMask = clamp(
           max(plungeFoamLace, max(rimMeniscusFoam, weirFoamStreak)),
           float(0.0),
           float(0.92)
         );
-        const foamLitCol = mix(cCeladon.mul(0.64), cBoneCalcite.mul(1.24), float(0.46).add(sh.mul(0.54)));
+        const foamLitCol = mix(cCeladon.mul(0.62), cBoneCalcite.mul(1.28), float(0.52).add(sh.mul(0.48)));
 
         const poolBody = mix(refractedPool, foamLitCol, foamMask);
 
-        // Lean 8-Step Reflected Raymarch calling shared outlined `shadowSdfFn`!
+        // Ultra-Lean 5-Step Reflected Raymarch + Analytical Grotto-Wall Normal (`5` SDF taps vs `11`!)
         const rdRefl = normalize(reflect(rd, nWater));
-        const tR = float(0.06).toVar();
+        const tR = float(0.08).toVar();
         const hitR = float(0.0).toVar();
-        const dHitR = float(0.0).toVar();
 
-        Loop(8, () => {
+        Loop(5, () => {
           const pR = pHit.add(rdRefl.mul(tR));
           const dR = float(shadowSdfFn(pR, swayAmp));
-          const epsR = max(float(0.016), tR.mul(0.004));
+          const epsR = max(float(0.018), tR.mul(0.005));
           If(dR.lessThan(epsR), () => {
             hitR.assign(1.0);
-            dHitR.assign(dR);
             Break();
           });
-          tR.addAssign(max(epsR, dR.mul(0.96)));
+          tR.addAssign(max(epsR, dR.mul(1.15)));
           If(tR.greaterThan(12.5), () => {
             Break();
           });
@@ -936,12 +957,15 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
         const reflCol = vec3(evalWestDesertSky(rdRefl, sunDir)).toVar();
         If(hitR.greaterThan(0.5), () => {
           const pR = pHit.add(rdRefl.mul(tR));
-          const eR = max(float(0.016), tR.mul(0.005));
+          const nearRimR = invSmoothstep(0.72, 0.94, float(sdf.evalWestBasinRadiusTsl(pR))).mul(
+            invSmoothstep(WEST_POOL_WATER_Y + 0.14, WEST_POOL_WATER_Y + 0.3, pR.y)
+          );
+          // Analytical grotto-wall & rim reflection normal (0 extra SDF gradient taps!)
           const nR = normalize(
             vec3(
-              float(shadowSdfFn(pR.add(vec3(eR, 0.0, 0.0)), swayAmp)).sub(dHitR),
-              float(shadowSdfFn(pR.add(vec3(0.0, eR, 0.0)), swayAmp)).sub(dHitR),
-              float(shadowSdfFn(pR.add(vec3(0.0, 0.0, eR)), swayAmp)).sub(dHitR)
+              pR.x.lessThan(0.0).select(float(0.86), float(-0.86)),
+              float(0.28).add(nearRimR.mul(0.68)),
+              float(-0.34)
             )
           );
           const rStrat = sin(pR.y.mul(8.5).add(pR.z.mul(0.55))).mul(0.5).add(0.5);
@@ -950,10 +974,7 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
             cYellowOchre.mul(0.68),
             rStrat.mul(0.32)
           );
-          const nearRimR = invSmoothstep(0.72, 0.94, float(sdf.evalWestBasinRadiusTsl(pR))).mul(
-            invSmoothstep(WEST_POOL_WATER_Y + 0.14, WEST_POOL_WATER_Y + 0.3, pR.y)
-          );
-          const rAlb = mix(rCliffCol, cWarmKaolin.mul(0.86), nearRimR);
+          const rAlb = mix(rCliffCol, cWarmKaolin.mul(0.84), nearRimR);
 
           const rNdotL = max(float(0.0), dot(nR, sunDir));
           const rSunLit = smoothstep(float(-2.15), float(0.55), pR.y).mul(0.64).add(0.36);
@@ -977,15 +998,15 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
           reflCol.assign(mix(rWithFall, rFogCol, rFog));
         });
 
-        // Physical dielectric Schlick Fresnel (crisp cliff/sky reflection suppressed on foam)
+        // Physical dielectric Schlick Fresnel (crisp cliff/sky reflection suppressed cleanly on foam)
         const omW = float(1.0).sub(cosI);
         const omW2 = omW.mul(omW);
         const rawFresW = float(0.026).add(float(0.954).mul(omW2.mul(omW2).mul(omW)));
-        const fresW = clamp(rawFresW.mul(1.18), float(0.06), float(0.9)).mul(
+        const fresW = clamp(rawFresW.mul(1.22), float(0.05), float(0.92)).mul(
           float(1.0).sub(foamMask.mul(0.88))
         );
 
-        // Pinpoint algebraic pow-256 + pow-64 golden desert sun sparkles on capillary facets!
+        // Pinpoint bright golden desert sun-glint sparkles flashing across capillary facets!
         const hW = normalize(sunDir.add(V));
         const nh = max(float(0.0), dot(nWater, hW));
         const nh2 = nh.mul(nh);
@@ -994,10 +1015,10 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
         const nh16 = nh8.mul(nh8);
         const nh64 = nh16.mul(nh16).mul(nh16).mul(nh16);
         const nh256 = nh64.mul(nh64).mul(nh64).mul(nh64);
-        const sunSparkle = mix(cBoneCalcite, cSporeSulfur, float(0.32))
-          .mul(nh256.mul(4.1).add(nh64.mul(0.52)).add(nh16.mul(0.16)))
-          .mul(sh)
-          .mul(float(1.0).sub(foamMask.mul(0.75)));
+        const sunSparkle = mix(cBoneCalcite, cSporeSulfur, float(0.34))
+          .mul(nh256.mul(6.4).add(nh64.mul(0.95)).add(nh16.mul(0.18)))
+          .mul(sh.mul(0.88).add(0.12))
+          .mul(float(1.0).sub(foamMask.mul(0.72)));
 
         const litPool = mix(poolBody, reflCol, fresW).add(sunSparkle);
         outCol.assign(applyWestCanyonFog(litPool, pHit, t, float(0.0)));
@@ -1026,7 +1047,7 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
   });
 
   /**
-   * Outlined 4-tap hash-jittered crepuscular slot-canyon sunbeams calling shared `shadowSdfFn`.
+   * Outlined 3-tap hash-jittered crepuscular slot-canyon sunbeams (skipped completely on foreground `tScene < 2.2`).
    */
   const evalWestSunbeamsFn = Fn(
     ([rayOrig_in, rayDir_in, tScene_in, sunDir_in, hoverW_in, ptrVec_in]: [
@@ -1044,23 +1065,24 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
       const hW = float(hoverW_in);
       const ptrV = vec3(ptrVec_in);
 
-      const cBoneCalcite = vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear);
-      const cYellowOchre = vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear);
-      const cRealgarAmber = vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear);
-      const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
-
-      const beamAccum = float(0.0).toVar();
-      const mistBeamBoost = float(0.0).toVar();
-
-      const rayHash = fract(abs(sin(dot(rdV, vec3(127.1, 311.7, 74.7))).mul(43758.5453)));
+      const outBeams = vec3(0.0).toVar();
       const tStart = float(2.55);
       const tEnd = min(tMax, float(15.6));
 
-      If(tEnd.greaterThan(tStart.add(0.15)), () => {
-        const spanT = tEnd.sub(tStart);
-        const stepFrac = float(1.0 / 4.0);
+      // Zero cost on close-up foreground capstans, planks & travertine basin (`tScene < 2.2`)!
+      If(tMax.greaterThan(2.2).and(tEnd.greaterThan(tStart.add(0.15))), () => {
+        const cBoneCalcite = vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear);
+        const cYellowOchre = vec3(...MINERAL_PALETTE.yellowOchre.rInfLinear);
+        const cRealgarAmber = vec3(...MINERAL_PALETTE.realgarAmber.rInfLinear);
+        const cSporeSulfur = vec3(...MINERAL_PALETTE.sporeSulfur.rInfLinear);
 
-        Loop(4, ({ i }: { i: TslNode }) => {
+        const beamAccum = float(0.0).toVar();
+        const mistBeamBoost = float(0.0).toVar();
+        const rayHash = fract(abs(sin(dot(rdV, vec3(127.1, 311.7, 74.7))).mul(43758.5453)));
+        const spanT = tEnd.sub(tStart);
+        const stepFrac = float(1.0 / 3.0);
+
+        Loop(3, ({ i }: { i: TslNode }) => {
           const fS = float(i).add(rayHash).mul(stepFrac);
           const tSample = tStart.add(spanT.mul(fS));
           const pB = roV.add(rdV.mul(tSample));
@@ -1090,24 +1112,28 @@ function getWestSdfBundle(sdf: WestCanyonSdfApi): WestSdfOutlinedBundle {
           beamAccum.addAssign(archShaft.mul(sunVis).mul(sampleWeight));
           mistBeamBoost.addAssign(inWaterfallMist.mul(sunVis).mul(sampleWeight).mul(1.45));
         });
+
+        const fwdCos = max(float(0.0), dot(rdV, sunD));
+        const miePhase = float(0.68).add(fwdCos.mul(fwdCos).mul(0.62));
+        const hoverGain = float(1.0).add(hW.mul(0.3));
+
+        const desertShaftCol = mix(
+          cRealgarAmber,
+          mix(cYellowOchre, cBoneCalcite, float(0.58)),
+          float(0.62)
+        );
+        const mistGoldCol = mix(cSporeSulfur, cBoneCalcite, float(0.56));
+
+        outBeams.assign(
+          desertShaftCol
+            .mul(beamAccum)
+            .add(mistGoldCol.mul(mistBeamBoost))
+            .mul(miePhase)
+            .mul(hoverGain)
+        );
       });
 
-      const fwdCos = max(float(0.0), dot(rdV, sunD));
-      const miePhase = float(0.68).add(fwdCos.mul(fwdCos).mul(0.62));
-      const hoverGain = float(1.0).add(hW.mul(0.3));
-
-      const desertShaftCol = mix(
-        cRealgarAmber,
-        mix(cYellowOchre, cBoneCalcite, float(0.58)),
-        float(0.62)
-      );
-      const mistGoldCol = mix(cSporeSulfur, cBoneCalcite, float(0.56));
-
-      return desertShaftCol
-        .mul(beamAccum)
-        .add(mistGoldCol.mul(mistBeamBoost))
-        .mul(miePhase)
-        .mul(hoverGain);
+      return outBeams;
     }
   ).setLayout({
     name: 'westEvalSunbeams',
@@ -1245,7 +1271,10 @@ function getWestSolidShadeFn(
         .and(pHit.y.lessThan(-0.75));
       const inBridgeOrCapstan = nearCapstan.or(nearBridge).or(nearFarAnchor);
 
-      If(inBridgeOrCapstan, () => {
+      // Gate `westCanyonBridgeParts` on `parts.z - dTotal < 0.012` (hardware hit proximity)!
+      // Since `parts.z` already equals `min(dIron, dRope, dBronze)` from `westCanyonParts`, this skips
+      // 100% of duplicate `westCanyonBridgeParts` calls on wooden planks, flagstones, piers & rock!
+      If(inBridgeOrCapstan.and(parts.z.sub(dTotal).lessThan(0.012)), () => {
         if (sdf.westCanyonBridgeParts) {
           const bp = vec4(sdf.westCanyonBridgeParts(pHit, swayAmp));
           dTimberPart.assign(bp.x);
@@ -1253,12 +1282,12 @@ function getWestSolidShadeFn(
           dRopePart.assign(bp.z);
           dBronzePart.assign(min(dBronzePart, bp.w));
         } else {
-          // Pre-merge fallback when optional `westCanyonBridgeParts` is absent
           const acBridgeFallback = vec4(sdf.westCanyonAccents(pHit, swayAmp));
           dBronzePart.assign(min(dBronzePart, acBridgeFallback.x));
         }
       });
 
+      // Skip `westCanyonAccents` on bare red sandstone inside the travertine & Petra bounding zones!
       const nearTravertine = pHit.x
         .lessThan(-1.05)
         .and(pHit.z.greaterThan(2.5))
@@ -1270,7 +1299,13 @@ function getWestSolidShadeFn(
         .and(absXHit.lessThan(2.35))
         .and(pHit.y.greaterThan(-2.05))
         .and(pHit.y.lessThan(1.05));
-      const inTravOrPetra = nearTravertine.or(nearPetraSanctuary);
+      const nearBrazier = abs(absXHit.sub(WEST_BRAZIER_X))
+        .lessThan(0.24)
+        .and(abs(pHit.z.sub(WEST_BRAZIER_Z)).lessThan(0.24));
+      const isLimestoneHit = dLimePart.sub(dTotal).lessThan(0.012);
+      const inTravOrPetra = nearTravertine
+        .and(isLimestoneHit)
+        .or(nearPetraSanctuary.and(isLimestoneHit.or(nearBrazier)));
 
       If(inTravOrPetra, () => {
         const ac = vec4(sdf.westCanyonAccents(pHit, swayAmp));
@@ -1327,7 +1362,8 @@ function getWestSolidShadeFn(
         macroGrain.assign(westMineralFbmFn(pHit, float(2.8)));
       });
 
-      // Multi-scale irrational-angle 3D micro-grain + crisp close-up quartz sand grit (freq 68-128 rad/m)
+      // Base medium 3D grain (3 trig taps shared cleanly across materials); high-freq quartz-sand grit
+      // (`ph4..ph6`, 68-128 rad/m) is gated STRICTLY to stone/travertine/flagstone/Petra hits!
       const distDamp = exp(t.mul(-0.072));
       const fineDistDamp = exp(t.mul(-0.155));
 
@@ -1338,38 +1374,55 @@ function getWestSolidShadeFn(
       const mg2 = cos(ph2);
       const mg3 = sin(ph3);
 
-      // Close-up quartz sand tooth (68-128 rad/m, cleanly distance-damped against far shimmer)
-      const ph4 = dot(pHit, vec3(68.4, -54.2, 62.7)).add(mg1.mul(1.3));
-      const ph5 = dot(pHit, vec3(-96.2, 108.5, -84.3)).add(mg2.mul(1.25));
-      const ph6 = dot(pHit, vec3(124.8, 98.6, -112.4)).add(mg3.mul(1.15));
-      const mg4 = sin(ph4);
-      const mg5 = cos(ph5);
-      const mg6 = sin(ph6);
-
-      const microField = clamp(
-        mg1
-          .mul(0.2)
-          .add(mg2.mul(0.18))
-          .add(mg3.mul(0.15))
-          .add(mg4.mul(0.21))
-          .add(mg5.mul(0.15))
-          .add(mg6.mul(0.11))
-          .mul(0.5)
-          .add(0.5),
+      const medField = clamp(
+        mg1.mul(0.38).add(mg2.mul(0.34)).add(mg3.mul(0.28)).mul(0.5).add(0.5),
         float(0.0),
         float(1.0)
       );
-
       const medGrad3D = vec3(0.65, 0.49, 0.57)
         .mul(cos(ph1))
         .sub(vec3(-0.52, 0.73, 0.43).mul(sin(ph2)))
         .add(vec3(0.39, -0.53, 0.75).mul(cos(ph3)));
-      const fineGritGrad3D = vec3(0.64, -0.5, 0.58)
-        .mul(cos(ph4))
-        .sub(vec3(-0.57, 0.65, -0.5).mul(sin(ph5)).mul(0.84))
-        .add(vec3(0.64, 0.51, -0.58).mul(cos(ph6)).mul(0.72))
-        .mul(fineDistDamp);
-      const microGrad3D = medGrad3D.mul(0.48).add(fineGritGrad3D.mul(1.04));
+
+      // Stone-only quartz sand tooth (`ph4..ph6` skipped 100% on timber, rope, iron, bronze, embers!)
+      const microField = medField.toVar();
+      const microGrad3D = medGrad3D.mul(0.48).toVar();
+      const crystalSpark = float(0.5).toVar();
+      const needsStoneGrit = isAnyMetal
+        .lessThan(0.995)
+        .and(isEmberCore.lessThan(0.995))
+        .and(wSand.add(wTrav).add(wSanct).add(wFlag).greaterThan(0.005));
+      If(needsStoneGrit, () => {
+        const ph4 = dot(pHit, vec3(68.4, -54.2, 62.7)).add(mg1.mul(1.3));
+        const ph5 = dot(pHit, vec3(-96.2, 108.5, -84.3)).add(mg2.mul(1.25));
+        const ph6 = dot(pHit, vec3(124.8, 98.6, -112.4)).add(mg3.mul(1.15));
+        const mg4 = sin(ph4);
+        const mg5 = cos(ph5);
+        const mg6 = sin(ph6);
+
+        microField.assign(
+          clamp(
+            mg1
+              .mul(0.2)
+              .add(mg2.mul(0.18))
+              .add(mg3.mul(0.15))
+              .add(mg4.mul(0.21))
+              .add(mg5.mul(0.15))
+              .add(mg6.mul(0.11))
+              .mul(0.5)
+              .add(0.5),
+            float(0.0),
+            float(1.0)
+          )
+        );
+        crystalSpark.assign(mg5.mul(0.5).add(0.5));
+        const fineGritGrad3D = vec3(0.64, -0.5, 0.58)
+          .mul(cos(ph4))
+          .sub(vec3(-0.57, 0.65, -0.5).mul(sin(ph5)).mul(0.84))
+          .add(vec3(0.64, 0.51, -0.58).mul(cos(ph6)).mul(0.72))
+          .mul(fineDistDamp);
+        microGrad3D.assign(medGrad3D.mul(0.48).add(fineGritGrad3D.mul(1.04)));
+      });
 
       // Shared per-material accumulators (prevents cross-material VGPR live-range overlap!)
       const dielAlbedo = vec3(0.0).toVar();
@@ -1551,37 +1604,55 @@ function getWestSolidShadeFn(
         });
 
         // -------------------------------------------------------------------
-        // Material 2: Pamukkale Travertine Basin (Porous Pits, Wet Rim, Crystalline Tide-Line, Flute Runoff!)
+        // Material 2: Pamukkale Travertine Basin (Organic Sinter Laminae, Non-Periodic Vugs, Wet Rim & Runoff)
         // -------------------------------------------------------------------
         If(wTrav.greaterThan(0.005), () => {
           const rPoolHit = float(sdf.evalWestBasinRadiusTsl(pHit));
-          const sinterPhaseA = pHit.y.mul(34.0).add(macroGrain.mul(1.85)).add(rPoolHit.mul(6.2));
+          // Organic contour-hugging travertine sinter growth bands (FBM-warped, zero periodic waffle lattice!)
+          const travWarp = macroGrain.sub(0.5).mul(2.85).add(mg1.mul(0.32));
+          const sinterPhaseA = pHit.y.mul(32.0).add(rPoolHit.mul(16.5)).add(travWarp.mul(2.1));
           const sinterBandA = sin(sinterPhaseA).mul(0.5).add(0.5);
-          const sinterPhaseB = pHit.y.mul(72.0).sub(rPoolHit.mul(12.5)).add(microField.mul(2.1));
+          const sinterPhaseB = pHit.y
+            .mul(68.0)
+            .sub(rPoolHit.mul(29.0))
+            .add(travWarp.mul(3.4))
+            .add(mg2.mul(0.65));
           const sinterBandB = cos(sinterPhaseB).mul(0.5).add(0.5);
 
-          // Close-up porous travertine limestone micro-pits (visible pore cavities + sharp pit normal gradients!)
-          const porePhA = dot(pHit, vec3(74.2, 118.6, 69.4)).add(mg1.mul(1.65));
-          const porePhB = dot(pHit, vec3(-92.8, 86.4, 104.2)).sub(mg2.mul(1.45));
-          const poreWave = sin(porePhA).mul(0.55).add(cos(porePhB).mul(0.45));
-          const sinterPore = smoothstep(float(0.52), float(0.88), float(0.5).sub(poreWave.mul(0.5)));
-          const poreGrad3D = vec3(0.62, 0.72, 0.58)
-            .mul(cos(porePhA))
-            .sub(vec3(-0.66, 0.6, 0.72).mul(sin(porePhB)))
-            .mul(sinterPore)
-            .mul(float(0.45).add(fineDistDamp.mul(0.55)));
+          // Non-periodic cascaded domain-warped travertine vugs & irregular bedding fissures (0 waffle grid!)
+          const wTravP = pHit.add(
+            vec3(macroGrain.mul(0.15), macroGrain.mul(0.06), macroGrain.mul(-0.14))
+          );
+          const vugPh1 = dot(wTravP, vec3(31.7, 94.3, -24.1)).add(mg1.mul(2.4));
+          const vug1 = sin(vugPh1);
+          const vugPh2 = dot(wTravP, vec3(-47.3, 127.6, 53.9)).add(vug1.mul(1.95));
+          const vug2 = cos(vugPh2);
+          const vugPh3 = dot(wTravP, vec3(79.1, -63.4, 88.7)).sub(vug2.mul(1.75));
+          const vug3 = sin(vugPh3);
+          const vugCluster = smoothstep(float(0.42), float(0.84), macroGrain);
+          const sinterVug = smoothstep(
+            float(0.62),
+            float(0.92),
+            vug1.mul(0.34).add(vug2.mul(0.36)).add(vug3.mul(0.3)).mul(0.5).add(0.5)
+          ).mul(vugCluster);
+          const vugGrad3D = vec3(0.52, 0.78, -0.36)
+            .mul(cos(vugPh1))
+            .sub(vec3(-0.48, 0.72, 0.5).mul(sin(vugPh2)))
+            .add(vec3(0.58, -0.46, 0.66).mul(cos(vugPh3)).mul(0.65))
+            .mul(sinterVug)
+            .mul(float(0.38).add(fineDistDamp.mul(0.62)));
 
           const travCream = mix(
-            cWarmKaolin.mul(0.92),
-            cBoneCalcite.mul(1.04),
-            sinterBandA.mul(0.64).add(0.18)
+            cWarmKaolin.mul(0.91),
+            cBoneCalcite.mul(1.03),
+            sinterBandA.mul(0.62).add(0.2)
           );
-          const travOchreLayer = mix(cYellowOchre.mul(0.74), cBurntSienna.mul(0.54), float(0.3));
+          const travOchreLayer = mix(cYellowOchre.mul(0.72), cBurntSienna.mul(0.52), float(0.28));
           const travDryBase = mix(
             travCream,
             travOchreLayer,
-            smoothstep(float(0.5), float(0.9), sinterBandB).mul(0.34)
-          ).mul(float(1.0).sub(sinterPore.mul(0.28)));
+            smoothstep(float(0.48), float(0.88), sinterBandB).mul(0.3)
+          ).mul(float(1.0).sub(sinterVug.mul(0.22)));
 
           // Glossy dark wet rim band straddling WEST_POOL_WATER_Y
           const innerRimProximity = float(
@@ -1628,7 +1699,7 @@ function getWestSolidShadeFn(
           );
 
           // Crisp dry white crystalline calcite mineral tide-line efflorescence crust right above waterline!
-          const crystalGlint = smoothstep(float(0.56), float(0.92), mg5.mul(0.5).add(0.5));
+          const crystalGlint = smoothstep(float(0.56), float(0.92), crystalSpark);
           const calciteTideLine = float(bellTsl(pHit.y.sub(WEST_POOL_WATER_Y + 0.036).div(0.017)))
             .mul(max(innerRimProximity, max(weirRunoffWet.mul(0.85), outerApronWetStreaks.mul(0.5))))
             .mul(smoothstep(float(0.24), float(0.78), microField));
@@ -1647,20 +1718,20 @@ function getWestSolidShadeFn(
 
           const travRough = clamp(
             mix(float(0.78), float(0.14), travWetMask)
-              .add(sinterPore.mul(0.12))
+              .add(sinterVug.mul(0.12))
               .sub(calciteTideLine.mul(crystalGlint).mul(0.16)),
             float(0.13),
             float(0.9)
           );
 
           const travBump = microGrad3D
-            .mul(0.072)
-            .add(poreGrad3D.mul(0.145))
+            .mul(0.058)
+            .add(vugGrad3D.mul(0.072))
             .add(
               vec3(
-                float(0.0),
-                cos(sinterPhaseA).mul(0.06).add(sin(sinterPhaseB).mul(0.034)),
-                float(0.0)
+                cos(sinterPhaseA).mul(0.022),
+                cos(sinterPhaseA).mul(0.052).add(sin(sinterPhaseB).mul(0.03)),
+                sin(sinterPhaseB).mul(0.022)
               )
             )
             .mul(float(1.0).sub(travWetMask.mul(0.54)));
@@ -2179,7 +2250,7 @@ function getWestSolidShadeFn(
           const yarnPhase1 = ropeTheta.mul(24.0).add(ropeS.mul(ropeLayK).mul(0.58));
           const yarnPhase2 = ropeTheta.mul(38.0).add(ropeS.mul(ropeLayK).mul(0.92)).add(sin(yarnPhase1).mul(0.65));
           const yarnStriation = sin(yarnPhase1).mul(0.62).add(cos(yarnPhase2).mul(0.38)).mul(0.5).add(0.5);
-          const hempFiberGrit = sin(ropeS.mul(ropeLayK).mul(4.8).add(ropeTheta.mul(15.0)).add(mg4.mul(0.9)))
+          const hempFiberGrit = sin(ropeS.mul(ropeLayK).mul(4.8).add(ropeTheta.mul(15.0)).add(mg1.mul(0.9)))
             .mul(0.5)
             .add(0.5);
 
@@ -2232,7 +2303,7 @@ function getWestSolidShadeFn(
           const ropeBump = layBump
             .add(yarnBump)
             .add(turnCreaseBump)
-            .add(fineGritGrad3D.mul(0.036));
+            .add(medGrad3D.mul(0.022));
 
           dielAlbedo.addAssign(ropeAlb.mul(wRope));
           dielRough.addAssign(ropeRough.mul(wRope));
@@ -2741,9 +2812,9 @@ const evalWestWaterfallFn = Fn(
                 .mul(0.5)
                 .add(0.5);
               const dropletPearls = smoothstep(
-                float(0.4),
-                float(0.88),
-                cos(fallTau.mul(4.9).add(uSheet.mul(48.0)).add(shearWarp.mul(3.4)))
+                float(0.48),
+                float(0.84),
+                cos(fallTau.mul(5.2).add(uSheet.mul(52.0)).add(shearWarp.mul(3.4)))
                   .mul(0.5)
                   .add(0.5)
                   .mul(microSpray)
@@ -2751,42 +2822,43 @@ const evalWestWaterfallFn = Fn(
 
               const strandRaw = braidPrimary
                 .mul(0.36)
-                .add(threadFine.mul(0.34))
-                .add(microSpray.mul(0.2))
-                .add(dropletPearls.mul(0.38).mul(float(0.35).add(dropFrac.mul(0.65))))
-                .mul(float(0.66).add(shearWarp.mul(0.56)));
+                .add(threadFine.mul(0.35))
+                .add(microSpray.mul(0.22))
+                .add(dropletPearls.mul(0.42).mul(float(0.35).add(dropFrac.mul(0.65))))
+                .mul(float(0.68).add(shearWarp.mul(0.58)));
+              // Tight liquid filament threshold for crisp falling water threads (zero fuzzy feathers!)
               const sharpStrands = smoothstep(
-                float(0.22).add(dropFrac.mul(0.14)),
-                float(0.74),
+                float(0.32).add(dropFrac.mul(0.12)),
+                float(0.64),
                 strandRaw
               );
 
-              // Continuous translucent liquid sheet near spillway lip shredding into aerated filaments
+              // Continuous translucent liquid sheet near spillway lip shredding into crisp aerated filaments
               const continuousLiquid = float(invSmoothstep(0.0, 0.34, dropFrac));
               const edgeFade = float(1.0).sub(
-                smoothstep(float(0.34), float(1.02), dRib.add(shearWarp.sub(0.5).mul(0.26)))
+                smoothstep(float(0.36), float(0.98), dRib.add(shearWarp.sub(0.5).mul(0.24)))
               );
-              const coreOpacity = isInner.select(float(0.56), float(0.74));
+              const coreOpacity = isInner.select(float(0.58), float(0.76));
               const sheetAlpha = clamp(
                 yMask
                   .mul(edgeFade)
                   .mul(
                     sharpStrands
-                      .mul(0.84)
-                      .add(dropletPearls.mul(0.28))
+                      .mul(0.86)
+                      .add(dropletPearls.mul(0.32))
                       .add(continuousLiquid.mul(0.32))
                   )
                   .mul(coreOpacity),
                 float(0.0),
-                float(0.86)
+                float(0.88)
               );
 
-              // True 3D curved sheet normal for Fresnel refraction sheen & backlit golden rim glints!
+              // True 3D curved sheet normal for Fresnel refraction sheen & bright crisp backlit rim glints!
               const nSheet = normalize(
                 vec3(
-                  dxN.add(braidPrimary.sub(0.5).mul(0.56)).add(microSpray.sub(0.5).mul(0.36)),
-                  float(0.22).add(dropletPearls.mul(0.26)),
-                  dzN.add(threadFine.sub(0.5).mul(0.56))
+                  dxN.add(braidPrimary.sub(0.5).mul(0.62)).add(microSpray.sub(0.5).mul(0.42)),
+                  float(0.2).add(dropletPearls.mul(0.28)),
+                  dzN.add(threadFine.sub(0.5).mul(0.62))
                 )
               );
               const nvSheet = clamp(dot(nSheet, rdV.negate()), float(0.0), float(1.0));
@@ -2801,40 +2873,40 @@ const evalWestWaterfallFn = Fn(
               const nhF64 = nhF16.mul(nhF16).mul(nhF16).mul(nhF16);
 
               const fallSunAccess = smoothstep(float(-1.45), float(0.35), pS.y).mul(0.64).add(0.36);
-              // Translucent refracted aqua-emerald liquid body catching reflected desert sky & canyon glow
+              // Cooler translucent aqua-emerald liquid core contrasting against bright sparkling whitewater crests
               const refrEnvTint = mix(
-                cVerdigris.mul(0.46),
-                mix(cCeladon.mul(0.86), cAzurite.mul(0.62), float(0.24)),
-                float(0.54).add(fallSunAccess.mul(0.26))
+                mix(cVerdigris.mul(0.42), cAzurite.mul(0.38), float(0.36)),
+                cCeladon.mul(0.78),
+                float(0.42).add(fallSunAccess.mul(0.28))
               );
               const aeratedCrest = mix(
-                cBoneCalcite.mul(1.26),
-                cSporeSulfur.mul(1.2),
-                float(0.18).add(backSun2.mul(0.26))
+                cBoneCalcite.mul(1.32),
+                cSporeSulfur.mul(1.24),
+                float(0.18).add(backSun2.mul(0.28))
               );
-              // Bright backlit golden rim glints + sparkling droplet flashes!
+              // Crisp backlit water-edge glints + pinpoint droplet pearl flashes!
               const sunRimGlint = mix(
                 cBoneCalcite,
-                mix(cSporeSulfur, cRealgarAmber, float(0.34)),
-                float(0.36)
+                mix(cSporeSulfur, cRealgarAmber, float(0.32)),
+                float(0.34)
               )
                 .mul(
                   nhF16
-                    .mul(1.9)
-                    .add(nhF64.mul(3.4))
-                    .add(rimFresnel.mul(0.95))
-                    .add(backSun2.mul(0.45))
+                    .mul(2.15)
+                    .add(nhF64.mul(4.8))
+                    .add(rimFresnel.mul(1.45))
+                    .add(backSun2.mul(0.5))
                 )
                 .mul(fallSunAccess)
-                .mul(sharpStrands.mul(0.64).add(dropletPearls.mul(0.58)).add(rimFresnel.mul(0.35)));
+                .mul(sharpStrands.mul(0.68).add(dropletPearls.mul(0.68)).add(rimFresnel.mul(0.42)));
 
               const sheetCol = mix(
                 refrEnvTint.mul(float(0.74).add(fallSunAccess.mul(0.44))),
-                aeratedCrest.mul(float(0.86).add(fallSunAccess.mul(0.38))),
+                aeratedCrest.mul(float(0.88).add(fallSunAccess.mul(0.38))),
                 smoothstep(
-                  float(0.18),
-                  float(0.74),
-                  sharpStrands.add(dropletPearls.mul(0.26)).sub(continuousLiquid.mul(0.18))
+                  float(0.24),
+                  float(0.68),
+                  sharpStrands.add(dropletPearls.mul(0.3)).sub(continuousLiquid.mul(0.2))
                 )
               ).add(sunRimGlint);
 
@@ -2847,11 +2919,11 @@ const evalWestWaterfallFn = Fn(
       });
 
       // ---------------------------------------------------------------------
-      // B. Energetic Whitewater Plunge Crown & Sunlit Airborne Impact Spray
+      // B. Crisp Sparkling Whitewater Plunge Crown & Energetic Impact Splash Froth
       // ---------------------------------------------------------------------
       const crownCenter = vec3(
         float(FALL_UPPER_IMPACT_X),
-        float(WEST_POOL_WATER_Y + 0.11),
+        float(WEST_POOL_WATER_Y + 0.085),
         float(FALL_UPPER_Z)
       );
       const tCrownRaw = dot(crownCenter.sub(roV), rdV);
@@ -2859,34 +2931,34 @@ const evalWestWaterfallFn = Fn(
         const tCrown = min(tCrownRaw, tMax.sub(0.01));
         const pCrown = roV.add(rdV.mul(tCrown));
         const qCrown = pCrown.sub(crownCenter);
-        const dCrownEllip = length(vec3(qCrown.x, qCrown.y.mul(1.36), qCrown.z));
+        const dCrownEllip = length(vec3(qCrown.x, qCrown.y.mul(1.48), qCrown.z));
 
-        If(dCrownEllip.lessThan(0.4), () => {
-          const spWaveA = sin(qCrown.x.mul(40.0).add(qCrown.z.mul(32.0)).sub(tSec.mul(9.6)));
-          const spWaveB = cos(qCrown.y.mul(52.0).sub(tSec.mul(11.4)).add(spWaveA.mul(1.4)));
+        If(dCrownEllip.lessThan(0.36), () => {
+          const spWaveA = sin(qCrown.x.mul(46.0).add(qCrown.z.mul(36.0)).sub(tSec.mul(10.4)));
+          const spWaveB = cos(qCrown.y.mul(62.0).sub(tSec.mul(12.2)).add(spWaveA.mul(1.55)));
           const spDroplets = smoothstep(
-            float(0.34),
-            float(0.86),
-            sin(qCrown.x.mul(82.0).sub(qCrown.y.mul(68.0)).sub(tSec.mul(13.2))).mul(0.5).add(0.5)
+            float(0.46),
+            float(0.84),
+            sin(qCrown.x.mul(92.0).sub(qCrown.y.mul(78.0)).sub(tSec.mul(14.0))).mul(0.5).add(0.5)
           );
           const sprayBreak = smoothstep(
-            float(0.08),
-            float(0.74),
-            spWaveA.mul(0.45).add(spWaveB.mul(0.45)).mul(0.5).add(0.5).add(spDroplets.mul(0.28))
+            float(0.26),
+            float(0.7),
+            spWaveA.mul(0.44).add(spWaveB.mul(0.44)).mul(0.5).add(0.5).add(spDroplets.mul(0.34))
           );
 
-          const crownCore = float(invSmoothstep(0.03, 0.25, dCrownEllip)).mul(
-            sprayBreak.mul(0.8).add(0.2)
+          const crownCore = float(invSmoothstep(0.03, 0.23, dCrownEllip)).mul(
+            sprayBreak.mul(0.86).add(0.14)
           );
-          const tightMist = float(invSmoothstep(0.08, 0.4, dCrownEllip))
-            .mul(sprayBreak.mul(0.5).add(0.5))
-            .mul(0.24);
-          const sprayAlpha = clamp(crownCore.mul(0.66).add(tightMist), float(0.0), float(0.74));
+          const tightMist = float(invSmoothstep(0.08, 0.36, dCrownEllip))
+            .mul(sprayBreak.mul(0.55).add(0.45))
+            .mul(0.12);
+          const sprayAlpha = clamp(crownCore.mul(0.74).add(tightMist), float(0.0), float(0.8));
 
           const sprayCol = mix(
-            mix(cCeladon.mul(0.9), cBoneCalcite.mul(1.28), float(0.68).add(spDroplets.mul(0.22))),
-            cSporeSulfur.mul(1.26),
-            backSun2.mul(0.36).add(spDroplets.mul(0.2))
+            mix(cCeladon.mul(0.86), cBoneCalcite.mul(1.34), float(0.74).add(spDroplets.mul(0.24))),
+            cSporeSulfur.mul(1.3),
+            backSun2.mul(0.38).add(spDroplets.mul(0.24))
           );
           const remC = float(1.0).sub(accumAlpha);
           accumCol.addAssign(sprayCol.mul(sprayAlpha.mul(remC)));
