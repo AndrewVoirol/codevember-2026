@@ -15,6 +15,7 @@ import {
   normalize,
   sin,
   smoothstep,
+  vec2,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -23,6 +24,7 @@ import {
   WEST_GORGE_WATER_Y,
   bellTsl,
   evalCanyonCurveXTsl,
+  type TslNode,
   type WestPortalSharedHelpers,
 } from './westCanyonConfig';
 import {
@@ -108,6 +110,115 @@ export {
 };
 
 // ---------------------------------------------------------------------------
+// Outlined 2-Stage Canyon Raymarcher (Local VGPR Scoping, Zero Loop Hoist Leaks)
+// ---------------------------------------------------------------------------
+
+/**
+ * Outlined 2-stage sphere tracer `(ro, rd, swayAmp) => vec2(t, hit)`.
+ * Hoists `ro`, `rd`, `swayAmp`, `tRiver`, `hitsRiver`, and `maxDist` strictly once outside
+ * both loops (eliminating 16× ray-setup/division and 64× `sin`/`cos` sway recomputation)
+ * and scopes all raymarch temporaries to local registers freed before shading/volumetrics.
+ */
+const westRaymarchCanyonFn = Fn(([ro_in, rd_in, swayAmp_in]: [TslNode, TslNode, TslNode]) => {
+  const ro = vec3(ro_in);
+  const rd = vec3(rd_in);
+  const swayAmp = float(swayAmp_in);
+
+  // Analytical gorge-river plane guard at y = -6.40 m (hoisted once before both loops)
+  const riverY = float(WEST_GORGE_WATER_Y);
+  const tRiverRaw = riverY.sub(ro.y).div(rd.y.lessThan(-1e-4).select(rd.y, float(-1.0)));
+  const hitsRiverPlane = rd.y
+    .lessThan(-1e-4)
+    .and(tRiverRaw.greaterThan(0.02))
+    .and(tRiverRaw.lessThan(28.5));
+  const hitsRiverFlag = hitsRiverPlane.select(float(1.0), float(0.0)).toVar();
+  const tRiver = hitsRiverPlane.select(tRiverRaw, float(100.0)).toVar();
+  const maxDist = min(float(28.5), tRiver.add(0.02)).toVar();
+
+  // Stage 1: Strictly conservative coarse-envelope empty-space sphere tracing (16 steps)
+  const t = float(0.02).toVar();
+  const hit = float(0.0).toVar();
+
+  Loop(16, () => {
+    const p = ro.add(rd.mul(t));
+    const dEnv = float(WEST_CANYON_SDF.westCanyonEnvelopeSdf(p));
+    If(dEnv.lessThan(0.025).or(t.greaterThan(maxDist)), () => {
+      Break();
+    });
+    t.addAssign(dEnv.mul(0.95));
+  });
+
+  // Stage 2: Lean scalar exact detail sphere tracing (64 steps, zero dead prevD register)
+  If(t.lessThanEqual(maxDist), () => {
+    Loop(64, () => {
+      const p = ro.add(rd.mul(t));
+      const d = float(WEST_CANYON_SDF.westCanyonSdf(p, swayAmp));
+      const hitEps = max(float(0.0015), t.mul(0.00125));
+      If(d.lessThan(hitEps), () => {
+        hit.assign(1.0);
+        Break();
+      });
+      const stepFactor = d.greaterThan(0.06).select(float(0.95), float(0.92));
+      t.addAssign(max(hitEps, d.mul(stepFactor)));
+      If(t.greaterThan(maxDist), () => {
+        Break();
+      });
+    });
+  });
+
+  // Clean analytical gorge-river completion if a grazing downward ray approaches the -6.4 m river plane
+  If(hit.lessThan(0.5).and(hitsRiverFlag.greaterThan(0.5)).and(t.greaterThan(tRiver.sub(0.55))), () => {
+    t.assign(tRiver);
+    hit.assign(1.0);
+  });
+
+  // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
+  // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
+  If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
+    const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
+    const pRearEst = ro.add(rd.mul(tRearEst));
+    const absRearX = abs(pRearEst.x);
+    const rearRimSafeY = float(1.4)
+      .add(bellTsl(absRearX.div(0.92)).mul(0.98))
+      .add(smoothstep(float(2.65), float(4.45), absRearX).mul(SANCTUARY_CLIFF_RIM_Y - 1.46));
+    If(
+      pRearEst.y
+        .lessThan(rearRimSafeY)
+        .and(pRearEst.y.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
+      () => {
+        t.assign(tRearEst);
+        hit.assign(1.0);
+      }
+    );
+  });
+
+  // Zero bright sky tears below the horizon: any remaining exhausted downward ray (`rd.y < -0.02`)
+  // resolves cleanly to the `-6.4 m` gorge river if inside open chasm walls, or onto the stalled cliff surface.
+  If(hit.lessThan(0.5).and(rd.y.lessThan(-0.02)), () => {
+    const pRiver = ro.add(rd.mul(tRiver));
+    const riverHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
+      ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(riverY, pRiver.z))
+      : float(1.55).add(smoothstep(float(6.4), float(11.0), pRiver.z).mul(2.5));
+    const inRiverChasm = hitsRiverFlag
+      .greaterThan(0.5)
+      .and(tRiver.greaterThan(t.mul(0.5)))
+      .and(abs(pRiver.x.sub(evalCanyonCurveXTsl(pRiver.z))).lessThan(riverHalfW));
+    t.assign(inRiverChasm.select(tRiver, min(t, maxDist)));
+    hit.assign(1.0);
+  });
+
+  return vec2(t, hit);
+}).setLayout({
+  name: 'westRaymarchCanyon',
+  type: 'vec2',
+  inputs: [
+    { name: 'ro', type: 'vec3' },
+    { name: 'rd', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
+});
+
+// ---------------------------------------------------------------------------
 // West (-X) Canyon Portal Material Orchestrator
 // ---------------------------------------------------------------------------
 
@@ -117,9 +228,8 @@ export {
  * Rimstone Terrace, Filamentary Backlit Waterfall Curtain, Watertight Catenary Timber-Iron-Bronze
  * Suspension Bridge, Sculpted Natural Rock Arch, and Towering Nabataean Petra Cliff Sanctuary.
  *
- * Uses a lean 2-stage sphere tracer (16 conservative envelope steps + 64 scalar detail steps)
- * paired with an analytical `-6.4 m` gorge-river plane guard and one-time 6-material + emissive
- * classification at `pHit`.
+ * Uses an outlined 2-stage sphere tracer (16 conservative envelope steps + 64 scalar detail steps)
+ * paired with an analytical `-6.4 m` gorge-river plane guard and outlined per-material shading.
  */
 export function createWestPortalMaterial(
   helpers: WestPortalSharedHelpers
@@ -141,111 +251,28 @@ export function createWestPortalMaterial(
 
     const swayAmp = sin(uTime.mul(1.12))
       .mul(0.016)
-      .add(ptr.x.mul(hoverW).mul(0.075).mul(cos(uTime.mul(1.65))));
+      .add(ptr.x.mul(hoverW).mul(0.075).mul(cos(uTime.mul(1.65))))
+      .toVar();
+
+    const marchHit = vec2(westRaymarchCanyonFn(ro, rd, swayAmp));
+    const t = marchHit.x;
+    const hit = marchHit.y;
 
     const sunShiftX = ptr.x.mul(hoverW).mul(0.2).add(sin(uTime.mul(0.24)).mul(0.02));
     const sunShiftY = ptr.y.mul(hoverW).mul(0.11);
     const sunDir = normalize(
       vec3(float(0.46).add(sunShiftX), float(0.77).add(sunShiftY), float(-0.44))
-    );
+    ).toVar();
 
-    // Analytical gorge-river plane guard at y = -6.40 m (prevents grazing downward step exhaustion)
-    const riverY = float(WEST_GORGE_WATER_Y);
-    const tRiverRaw = riverY.sub(ro.y).div(rd.y.lessThan(-1e-4).select(rd.y, float(-1.0)));
-    const hitsRiverPlane = rd.y
-      .lessThan(-1e-4)
-      .and(tRiverRaw.greaterThan(0.02))
-      .and(tRiverRaw.lessThan(28.5));
-    const tRiver = hitsRiverPlane.select(tRiverRaw, float(100.0));
-    const maxDist = min(float(28.5), tRiver.add(0.02));
-
-    // Stage 1: Strictly conservative coarse-envelope empty-space sphere tracing (16 steps)
-    const t = float(0.02).toVar();
-    const hit = float(0.0).toVar();
-
-    Loop(16, () => {
-      const p = ro.add(rd.mul(t));
-      const dEnv = float(WEST_CANYON_SDF.westCanyonEnvelopeSdf(p));
-      If(dEnv.lessThan(0.025).or(t.greaterThan(maxDist)), () => {
-        Break();
-      });
-      t.addAssign(dEnv.mul(0.95));
-    });
-
-    // Stage 2: Lean scalar exact detail sphere tracing with post-silhouette escape acceleration (64 steps)
-    const prevD = float(1e4).toVar();
-    If(t.lessThanEqual(maxDist), () => {
-      Loop(64, () => {
-        const p = ro.add(rd.mul(t));
-        const d = float(WEST_CANYON_SDF.westCanyonSdf(p, swayAmp));
-        const hitEps = max(float(0.0015), t.mul(0.00125));
-        If(d.lessThan(hitEps), () => {
-          hit.assign(1.0);
-          Break();
-        });
-        const escaping = d.greaterThan(prevD);
-        const stepFactor = escaping.select(
-          float(0.99),
-          d.greaterThan(0.06).select(float(0.95), float(0.92))
-        );
-        prevD.assign(d);
-        t.addAssign(max(hitEps, d.mul(stepFactor)));
-        If(t.greaterThan(maxDist), () => {
-          Break();
-        });
-      });
-    });
-
-    // Clean analytical gorge-river completion if a grazing downward ray approaches the -6.4 m river plane
-    If(hit.lessThan(0.5).and(hitsRiverPlane).and(t.greaterThan(tRiver.sub(0.55))), () => {
-      t.assign(tRiver);
-      hit.assign(1.0);
-    });
-
-    // Zero 1-px sky halos on ultra-grazing silhouettes while strictly preserving the open V-slot sky saddles
-    // (`y >= 1.46 m` flanking the central Petra sandstone brow) via exact C^1 smooth rear-rim envelope.
-    If(hit.lessThan(0.5).and(t.lessThan(maxDist.sub(0.5))), () => {
-      const tRearEst = clamp(float(13.86).sub(ro.z).div(max(float(0.08), rd.z)), t, maxDist);
-      const pRearEst = ro.add(rd.mul(tRearEst));
-      const absRearX = abs(pRearEst.x);
-      const rearRimSafeY = float(1.4)
-        .add(bellTsl(absRearX.div(0.92)).mul(0.98))
-        .add(smoothstep(float(2.65), float(4.45), absRearX).mul(SANCTUARY_CLIFF_RIM_Y - 1.46));
-      If(
-        pRearEst.y
-          .lessThan(rearRimSafeY)
-          .and(pRearEst.y.greaterThan(WEST_GORGE_WATER_Y + 0.05)),
-        () => {
-          t.assign(tRearEst);
-          hit.assign(1.0);
-        }
-      );
-    });
-
-    // Zero bright sky tears below the horizon: any remaining exhausted downward ray (`rd.y < -0.02`)
-    // resolves cleanly to the `-6.4 m` gorge river if inside open chasm walls, or onto the stalled cliff surface.
-    If(hit.lessThan(0.5).and(rd.y.lessThan(-0.02)), () => {
-      const pRiver = ro.add(rd.mul(tRiver));
-      const riverHalfW = WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl
-        ? float(WEST_CANYON_SDF.evalWestCanyonWallHalfWTsl(riverY, pRiver.z))
-        : float(1.55).add(smoothstep(float(6.4), float(11.0), pRiver.z).mul(2.5));
-      const inRiverChasm = hitsRiverPlane
-        .and(tRiver.greaterThan(t.mul(0.5)))
-        .and(abs(pRiver.x.sub(evalCanyonCurveXTsl(pRiver.z))).lessThan(riverHalfW));
-      t.assign(inRiverChasm.select(tRiver, min(t, maxDist)));
-      hit.assign(1.0);
-    });
-
-    const skyCol = vec3(evalWestDesertSky(rd, sunDir));
-    const finalCol = skyCol.toVar();
+    const finalCol = vec3(0.0).toVar();
     const tScene = hit.greaterThan(0.5).select(t, float(28.5)).toVar();
 
     If(hit.greaterThan(0.5), () => {
       const pHit = ro.add(rd.mul(t));
       const parts = vec4(WEST_CANYON_SDF.westCanyonParts(pHit, swayAmp));
-      // Keep `accents` as a lazy node expression so `evalWestSolidAndWater` emits `westCanyonAccents(...)`
-      // strictly inside its spatial `If(needsAccents)` solid guard (0 cost on water & bare canyon rock).
-      const accents = WEST_CANYON_SDF.westCanyonAccents(pHit, swayAmp);
+      // `westShadeSolid` evaluates `westCanyonAccents` strictly inside its spatial `If(inTravOrPetra)`
+      // guard and `westCanyonBridgeParts` strictly inside `If(inBridgeOrCapstan)` (0 calls in `main()`).
+      const accents = vec4(1e4);
       const normEps = max(float(0.0014), t.mul(0.00055));
       const nGeom = vec3(WEST_CANYON_SDF.westCanyonNormal(pHit, swayAmp, parts.x, normEps));
 
@@ -267,6 +294,8 @@ export function createWestPortalMaterial(
           sdf: WEST_CANYON_SDF,
         })
       );
+    }).Else(() => {
+      finalCol.assign(evalWestDesertSky(rd, sunDir));
     });
 
     // Composite Translucent Filamentary Backlit Waterfall Curtain & Breaking Plunge Mist in front of `tScene`
