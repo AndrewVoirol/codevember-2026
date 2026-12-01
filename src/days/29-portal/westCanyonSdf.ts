@@ -127,9 +127,9 @@ const ROPE_MID_R0 = 0.0145;
 const ROPE_NEAR_STAY_R0 = 0.022;
 const ROPE_FAR_STAY_R0 = 0.021;
 const ROPE_CAPSTAN_COIL_R0 = 0.0215;
-const ROPE_TWIST_AMP = 0.096; // yields ~0.072*R0 (~2.1 mm on main hawser) surface strand relief
-const ROPE_CORE_SMOOTH = 0.46; // smooth r^3 decay into axis (keeps |grad| <= 1.07 with 0.965 step speed!)
-const ROPE_LIPSCHITZ_SCALE = 0.965;
+const ROPE_TWIST_AMP = 0.088; // yields ~0.066*R0 (~2.0 mm on main hawser) 3-strand surface relief
+const ROPE_CORE_SMOOTH = 0.48; // smooth r^3 decay into axis (keeps |grad| <= 1.07 at full 1.0x step speed!)
+const ROPE_TWIST_GATE = 0.032; // skip hot-loop rope twist trig whenever dSmooth >= 3.2 cm!
 
 interface RopeFrame {
   ax: number;
@@ -530,7 +530,7 @@ function evalRopeLay3CosCpu(du: number, dv: number, r0: number, phase: number): 
   );
 }
 
-/** 3-strand twisted rope capsule along a precomputed orthonormal frame (strict 1:1 CPU / GPU parity). */
+/** Smooth-first 3-strand twisted rope capsule: 1.0x step speed far away, helical twist only when dSmooth < 0.032. */
 function evalTwistedRopeFrameCpu(
   pxAbs: number,
   py: number,
@@ -546,11 +546,13 @@ function evalTwistedRopeFrameCpu(
   const qx = pax - frame.tx * arcS;
   const qy = pay - frame.ty * arcS;
   const qz = paz - frame.tz * arcS;
-  const rTube = Math.hypot(qx, qy, qz);
+  const dSmooth = Math.hypot(qx, qy, qz) - r0;
+  if (dSmooth >= ROPE_TWIST_GATE) return dSmooth;
+  const twistW = clampCpu((ROPE_TWIST_GATE - dSmooth) / 0.028, 0, 1);
   const du = qx * frame.ux + qy * frame.uy + qz * frame.uz;
   const dv = qx * frame.vx + qy * frame.vy + qz * frame.vz;
   const layCos = evalRopeLay3CosCpu(du, dv, r0, layK * arcS);
-  return (rTube - r0 * (1.0 + ROPE_TWIST_AMP * layCos)) * ROPE_LIPSCHITZ_SCALE;
+  return dSmooth - r0 * ROPE_TWIST_AMP * twistW * layCos;
 }
 
 /** Stacked 3-strand helical hawser coils wrapped tightly around each blackened iron capstan barrel. */
@@ -597,12 +599,12 @@ function evalFarPromontoryCpu(px: number, py: number, pz: number): {
   const dFarPromontoryCap =
     sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.12), pz - 12.28, promHalfW - 0.02, 0.1, 1.3) * 0.85 -
     0.025;
-  // Stepped dressed limestone retaining frieze & cornice beneath terrace rim
+  // Stepped dressed limestone paving & tucked retaining frieze (cleanly recessed inside promontory rim!)
   const dFarPaving =
-    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - 12.28, promHalfW - 0.06, 0.02, 1.22) * 0.86 -
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - 12.28, promHalfW - 0.1, 0.02, 1.22) * 0.86 -
     0.006;
   const dTerraceRetaining =
-    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.24), pz - 12.34, promHalfW - 0.04, 0.12, 1.26) * 0.86 -
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.24), pz - 12.5, promHalfW - 0.16, 0.12, 1.08) * 0.86 -
     0.012;
   const dFarStonePier =
     sdBox3Cpu(
@@ -614,7 +616,7 @@ function evalFarPromontoryCpu(px: number, py: number, pz: number): {
       0.11
     ) - 0.006;
   const dFarSillIron =
-    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - WEST_BRIDGE_Z1, 0.7, 0.024, 0.035) - 0.004;
+    sdBox3Cpu(px, py - (TERRACE_TOP_Y - 0.018), pz - WEST_BRIDGE_Z1, 0.64, 0.024, 0.035) - 0.004;
 
   // Stepped horizontal sedimentary bedrock terraces + vertical cleavage ribs (replaces melted-clay drum!)
   const baseFlare = 0.26 * invSmoothstepCpu(-6.2, -2.2, py);
@@ -979,8 +981,19 @@ export function evalWestCanyonSdfCpu(
       const dCapDome = Math.hypot(cRad * 0.92, (ch - 0.412) * 1.45) * 0.72 - 0.07;
       dIron = Math.min(dIron, Math.min(dCapBase, Math.min(dCapDrum, Math.min(dCapHead, dCapDome))));
 
-      // Stacked 3-strand helical hawser coils wrapped tightly around the iron capstan barrel
-      const dCapCoils = evalCapstanCoilsCpu(cRad, py, ch, cx, cz);
+      // Stacked 3-strand helical hawser coils tightly guarded on cRad < 0.22 && y ∈ (-1.72, -1.38)
+      const rCoilOuter = 0.127 + ROPE_CAPSTAN_COIL_R0 + 0.2 * waist * waist;
+      const dCoilSmooth =
+        Math.max(
+          cRad - rCoilOuter,
+          Math.max(WEST_CAPSTAN_COIL_Y0 - py, py - WEST_CAPSTAN_COIL_Y1)
+        ) * 0.86;
+      let dCapCoils = dCoilSmooth;
+      if (cRad < 0.22 && py > -1.72 && py < -1.38 && dCoilSmooth < 0.038) {
+        const coilW = clampCpu((0.038 - dCoilSmooth) / 0.032, 0, 1);
+        const dExactCoils = evalCapstanCoilsCpu(cRad, py, ch, cx, cz);
+        dCapCoils = dCoilSmooth + (dExactCoils - dCoilSmooth) * coilW;
+      }
       dRope = Math.min(dRope, dCapCoils);
 
       // Burnished bronze capstan rim bands
@@ -1059,7 +1072,7 @@ export function evalWestCanyonSdfCpu(
       Math.max(boltR - 0.014, Math.abs(py - (yDeck + plankYOff + 0.028)) - 0.007) - 0.004;
     dBronze = Math.min(dBronze, dDeckBolts);
 
-    // Fuller 3-strand braided main catenary hawsers + exact-attached 3-strand mid-railing tension ropes
+    // Fuller 3-strand braided main catenary hawsers + mid-railing ropes (smooth-first, twist only when dSmooth < 0.032!)
     const sc = clampCpu((pz - WEST_STANCHION_NEAR_Z) / BRIDGE_CABLE_SPAN, 0, 1);
     const yCable = yCableApprox;
     const xCable = xCableApprox;
@@ -1067,27 +1080,40 @@ export function evalWestCanyonSdfCpu(
     const cableSlopeX = (-0.64 * (1.0 - 2.0 * sc)) / BRIDGE_CABLE_SPAN;
     const cableCos = 1.0 / Math.sqrt(1.0 + cableSlopeY * cableSlopeY + cableSlopeX * cableSlopeX);
     const zInCableSpan = Math.max(WEST_STANCHION_NEAR_Z - pz, pz - WEST_STANCHION_FAR_Z);
-    const ropeArcS = pz - WEST_STANCHION_NEAR_Z;
 
     const dxMain = absBx - xCable;
     const dyMain = py - yCable;
-    const mainLayCos = evalRopeLay3CosCpu(dxMain, dyMain, ROPE_MAIN_R0, WEST_ROPE_CABLE_LAY_K * ropeArcS);
-    const dMainCable = Math.max(
-      (Math.hypot(dxMain * 0.98, dyMain * cableCos) - ROPE_MAIN_R0 * (1.0 + ROPE_TWIST_AMP * mainLayCos)) *
-        ROPE_LIPSCHITZ_SCALE,
-      zInCableSpan
-    );
+    const dMainSmooth = Math.hypot(dxMain * 0.98, dyMain * cableCos) - ROPE_MAIN_R0;
+    let dMainTube = dMainSmooth;
+    if (dMainSmooth < ROPE_TWIST_GATE && zInCableSpan < ROPE_TWIST_GATE) {
+      const mainW = clampCpu((ROPE_TWIST_GATE - dMainSmooth) / 0.028, 0, 1);
+      const mainLayCos = evalRopeLay3CosCpu(
+        dxMain,
+        dyMain,
+        ROPE_MAIN_R0,
+        WEST_ROPE_CABLE_LAY_K * (pz - WEST_STANCHION_NEAR_Z)
+      );
+      dMainTube = dMainSmooth - ROPE_MAIN_R0 * ROPE_TWIST_AMP * mainW * mainLayCos;
+    }
+    const dMainCable = Math.max(dMainTube, zInCableSpan);
 
     const xMidWire = evalMidWireXCpu(pz);
     const yMidWire = evalMidWireYCpu(pz);
     const dxMid = absBx - xMidWire;
     const dyMid = py - yMidWire;
-    const midLayCos = evalRopeLay3CosCpu(dxMid, dyMid, ROPE_MID_R0, WEST_ROPE_MID_LAY_K * ropeArcS);
-    const dMidWire = Math.max(
-      (Math.hypot(dxMid * 0.98, dyMid * cableCos) - ROPE_MID_R0 * (1.0 + ROPE_TWIST_AMP * midLayCos)) *
-        ROPE_LIPSCHITZ_SCALE,
-      zInCableSpan
-    );
+    const dMidSmooth = Math.hypot(dxMid * 0.98, dyMid * cableCos) - ROPE_MID_R0;
+    let dMidTube = dMidSmooth;
+    if (dMidSmooth < ROPE_TWIST_GATE && zInCableSpan < ROPE_TWIST_GATE) {
+      const midW = clampCpu((ROPE_TWIST_GATE - dMidSmooth) / 0.028, 0, 1);
+      const midLayCos = evalRopeLay3CosCpu(
+        dxMid,
+        dyMid,
+        ROPE_MID_R0,
+        WEST_ROPE_MID_LAY_K * (pz - WEST_STANCHION_NEAR_Z)
+      );
+      dMidTube = dMidSmooth - ROPE_MID_R0 * ROPE_TWIST_AMP * midW * midLayCos;
+    }
+    const dMidWire = Math.max(dMidTube, zInCableSpan);
     dRope = Math.min(dRope, Math.min(dMainCable, dMidWire));
 
     // Near & Far forged-iron stanchion posts + burnished bronze saddle collars
@@ -1352,19 +1378,15 @@ export function evalWestCanyonShadowCpu(
     dOut = sminCpu(dOut, dArchSh, 0.2);
   }
 
-  // Tightly vertical-bounded bridge deck & near-stanchion shadow caster (skipped across entire gorge/sky!)
-  if (absX < 1.35 && pz < 11.35 && py < -0.45 && py > -2.65) {
+  // Macro bridge deck & landing shadow caster only (no thin 3.6 cm stanchion posts stalling Loop(10) cliff shadows!)
+  if (absX < 1.35 && pz < 11.35 && py < -1.48 && py > -2.65) {
     const sSpan = clampCpu((pz - WEST_BRIDGE_Z0) / BRIDGE_SPAN, 0, 1);
     const bx = Math.abs(px - Math.sin(Math.PI * sSpan) * swayBase);
     const yDeck = evalBridgeDeckYCpu(pz);
     const xDeck = evalBridgeDeckHalfWCpu(pz);
     const dDeck = sdBox3Cpu(bx, py - yDeck, pz - 6.08, xDeck - 0.015, 0.018, 4.95);
-    const dNearP = Math.max(
-      Math.hypot(bx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_NEAR_Z) - 0.036,
-      Math.max(-1.64 - py, py - -0.56)
-    );
     const dLanding = sdBox3Cpu(px, py + 1.865, pz - 0.56, 1.62, 0.08, 0.54);
-    dOut = Math.min(dOut, Math.min(dDeck, Math.min(dNearP, dLanding)));
+    dOut = Math.min(dOut, Math.min(dDeck, dLanding));
   }
 
   // Lean far promontory monolith & exact carved V-slot rear cliff silhouette (skips flutes/dentils/braziers/back-stays!)
@@ -1689,52 +1711,58 @@ const evalCapstanCoilsTsl = Fn(([cRad_in, py_in, ch_in, cx_in, cz_in]: [TslNode,
   ],
 });
 
-/** Outlined 3-strand braided near back-stay rope from capstan coils to near stanchion bronze saddle. */
+/** Outlined smooth-first 3-strand near back-stay rope (1.0x step speed far away, twist only when dSmooth < 0.032). */
 const evalNearBackStayRopeTsl = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
   const pAbs = vec3(abs(p.x), p.y, p.z);
   const pa = pAbs.sub(vec3(NEAR_BACKSTAY_FRAME.ax, NEAR_BACKSTAY_FRAME.ay, NEAR_BACKSTAY_FRAME.az));
   const T = vec3(NEAR_BACKSTAY_FRAME.tx, NEAR_BACKSTAY_FRAME.ty, NEAR_BACKSTAY_FRAME.tz);
-  const U = vec3(NEAR_BACKSTAY_FRAME.ux, NEAR_BACKSTAY_FRAME.uy, NEAR_BACKSTAY_FRAME.uz);
-  const V = vec3(NEAR_BACKSTAY_FRAME.vx, NEAR_BACKSTAY_FRAME.vy, NEAR_BACKSTAY_FRAME.vz);
   const arcS = clamp(dot(pa, T), float(0.0), float(NEAR_BACKSTAY_FRAME.len));
   const q = pa.sub(T.mul(arcS));
-  const rTube = length(q);
-  const layCos = evalRopeLay3CosTsl(
-    dot(q, U),
-    dot(q, V),
-    float(ROPE_NEAR_STAY_R0),
-    arcS.mul(WEST_ROPE_CABLE_LAY_K)
-  );
-  return rTube
-    .sub(float(ROPE_NEAR_STAY_R0).mul(float(1.0).add(layCos.mul(ROPE_TWIST_AMP))))
-    .mul(ROPE_LIPSCHITZ_SCALE);
+  const dSmooth = length(q).sub(ROPE_NEAR_STAY_R0);
+  const dOut = dSmooth.toVar();
+  If(dSmooth.lessThan(ROPE_TWIST_GATE), () => {
+    const U = vec3(NEAR_BACKSTAY_FRAME.ux, NEAR_BACKSTAY_FRAME.uy, NEAR_BACKSTAY_FRAME.uz);
+    const V = vec3(NEAR_BACKSTAY_FRAME.vx, NEAR_BACKSTAY_FRAME.vy, NEAR_BACKSTAY_FRAME.vz);
+    const twistW = clamp(float(ROPE_TWIST_GATE).sub(dSmooth).div(0.028), float(0.0), float(1.0));
+    const layCos = evalRopeLay3CosTsl(
+      dot(q, U),
+      dot(q, V),
+      float(ROPE_NEAR_STAY_R0),
+      arcS.mul(WEST_ROPE_CABLE_LAY_K)
+    );
+    dOut.assign(dSmooth.sub(twistW.mul(layCos).mul(ROPE_NEAR_STAY_R0 * ROPE_TWIST_AMP)));
+  });
+  return dOut;
 }).setLayout({
   name: 'westNearBackStay',
   type: 'float',
   inputs: [{ name: 'p', type: 'vec3' }],
 });
 
-/** Outlined 3-strand braided far back-stay rope from far stanchion saddle to far sanctuary anchor ring. */
+/** Outlined smooth-first 3-strand far back-stay rope (1.0x step speed far away, twist only when dSmooth < 0.032). */
 const evalFarBackStayRopeTsl = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
   const pAbs = vec3(abs(p.x), p.y, p.z);
   const pa = pAbs.sub(vec3(FAR_BACKSTAY_FRAME.ax, FAR_BACKSTAY_FRAME.ay, FAR_BACKSTAY_FRAME.az));
   const T = vec3(FAR_BACKSTAY_FRAME.tx, FAR_BACKSTAY_FRAME.ty, FAR_BACKSTAY_FRAME.tz);
-  const U = vec3(FAR_BACKSTAY_FRAME.ux, FAR_BACKSTAY_FRAME.uy, FAR_BACKSTAY_FRAME.uz);
-  const V = vec3(FAR_BACKSTAY_FRAME.vx, FAR_BACKSTAY_FRAME.vy, FAR_BACKSTAY_FRAME.vz);
   const arcS = clamp(dot(pa, T), float(0.0), float(FAR_BACKSTAY_FRAME.len));
   const q = pa.sub(T.mul(arcS));
-  const rTube = length(q);
-  const layCos = evalRopeLay3CosTsl(
-    dot(q, U),
-    dot(q, V),
-    float(ROPE_FAR_STAY_R0),
-    arcS.mul(WEST_ROPE_CABLE_LAY_K)
-  );
-  return rTube
-    .sub(float(ROPE_FAR_STAY_R0).mul(float(1.0).add(layCos.mul(ROPE_TWIST_AMP))))
-    .mul(ROPE_LIPSCHITZ_SCALE);
+  const dSmooth = length(q).sub(ROPE_FAR_STAY_R0);
+  const dOut = dSmooth.toVar();
+  If(dSmooth.lessThan(ROPE_TWIST_GATE), () => {
+    const U = vec3(FAR_BACKSTAY_FRAME.ux, FAR_BACKSTAY_FRAME.uy, FAR_BACKSTAY_FRAME.uz);
+    const V = vec3(FAR_BACKSTAY_FRAME.vx, FAR_BACKSTAY_FRAME.vy, FAR_BACKSTAY_FRAME.vz);
+    const twistW = clamp(float(ROPE_TWIST_GATE).sub(dSmooth).div(0.028), float(0.0), float(1.0));
+    const layCos = evalRopeLay3CosTsl(
+      dot(q, U),
+      dot(q, V),
+      float(ROPE_FAR_STAY_R0),
+      arcS.mul(WEST_ROPE_CABLE_LAY_K)
+    );
+    dOut.assign(dSmooth.sub(twistW.mul(layCos).mul(ROPE_FAR_STAY_R0 * ROPE_TWIST_AMP)));
+  });
+  return dOut;
 }).setLayout({
   name: 'westFarBackStay',
   type: 'float',
@@ -1801,7 +1829,26 @@ const evalCapstanHardwareTsl = Fn(([p_in, dBest_in]: [TslNode, TslNode]) => {
     const dCapDome = length(vec2(cRad.mul(0.92), ch.sub(0.412).mul(1.45))).mul(0.72).sub(0.07);
     dIronOut.assign(min(dIronOut, min(dCapBase, min(dCapDrum, min(dCapHead, dCapDome)))));
 
-    dRopeOut.assign(min(dRopeOut, evalCapstanCoilsTsl(cRad, p.y, ch, cx, cz)));
+    // Smooth 2-op coil cylinder proxy outside; evaluate 3-strand helical coils strictly inside cRad < 0.22 && y ∈ (-1.72, -1.38)
+    const rCoilOuter = float(0.127 + ROPE_CAPSTAN_COIL_R0).add(waist.mul(waist).mul(0.2));
+    const dCoilSmooth = max(
+      cRad.sub(rCoilOuter),
+      max(float(WEST_CAPSTAN_COIL_Y0).sub(p.y), p.y.sub(WEST_CAPSTAN_COIL_Y1))
+    ).mul(0.86);
+    const dCapCoils = dCoilSmooth.toVar();
+    If(
+      cRad
+        .lessThan(0.22)
+        .and(p.y.greaterThan(-1.72))
+        .and(p.y.lessThan(-1.38))
+        .and(dCoilSmooth.lessThan(0.038)),
+      () => {
+        const coilW = clamp(float(0.038).sub(dCoilSmooth).div(0.032), float(0.0), float(1.0));
+        const dExactCoils = evalCapstanCoilsTsl(cRad, p.y, ch, cx, cz);
+        dCapCoils.assign(dCoilSmooth.add(dExactCoils.sub(dCoilSmooth).mul(coilW)));
+      }
+    );
+    dRopeOut.assign(min(dRopeOut, dCapCoils));
 
     const dCapBronzeTop = max(abs(cRad.sub(0.168)).sub(0.009), abs(ch.sub(0.365)).sub(0.015)).sub(0.003);
     const dCapBronzeBase = max(abs(cRad.sub(0.212)).sub(0.008), abs(ch.sub(0.036)).sub(0.011)).sub(0.002);
@@ -1824,7 +1871,7 @@ const evalFarHardwareTsl = Fn(([p_in]: [TslNode]) => {
   const absX = abs(p.x);
   const dFarSillIron = sdBox3Tsl(
     vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(WEST_BRIDGE_Z1)),
-    vec3(0.7, 0.024, 0.035)
+    vec3(0.64, 0.024, 0.035)
   ).sub(0.004);
   const dFarBackStayRope = evalFarBackStayRopeTsl(p);
   const anchorRingR = length(vec2(absX.sub(WEST_FAR_ANCHOR_X), p.z.sub(WEST_FAR_ANCHOR_Z)));
@@ -1893,7 +1940,7 @@ const evalBridgeSpanScalarTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslN
     .mul(0.96)
     .sub(0.004);
 
-  // Fuller 3-strand braided main catenary hawsers & mid-railing tension ropes
+  // Fuller 3-strand braided main catenary hawsers & mid-railing ropes (smooth-first, twist only when dSmooth < 0.032!)
   const sc = clamp(p.z.sub(WEST_STANCHION_NEAR_Z).div(BRIDGE_CABLE_SPAN), float(0.0), float(1.0));
   const yCable = evalBridgeCableYTsl(p.z);
   const xCable = evalBridgeCableXTsl(p.z);
@@ -1903,39 +1950,40 @@ const evalBridgeSpanScalarTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslN
     sqrt(float(1.0).add(cableSlopeY.mul(cableSlopeY)).add(cableSlopeX.mul(cableSlopeX)))
   );
   const zInCableSpan = max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z));
-  const ropeArcS = p.z.sub(WEST_STANCHION_NEAR_Z);
 
   const dxMain = absBx.sub(xCable);
   const dyMain = p.y.sub(yCable);
-  const mainLayCos = evalRopeLay3CosTsl(
-    dxMain,
-    dyMain,
-    float(ROPE_MAIN_R0),
-    ropeArcS.mul(WEST_ROPE_CABLE_LAY_K)
-  );
-  const dMainCable = max(
-    length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos)))
-      .sub(float(ROPE_MAIN_R0).mul(float(1.0).add(mainLayCos.mul(ROPE_TWIST_AMP))))
-      .mul(ROPE_LIPSCHITZ_SCALE),
-    zInCableSpan
-  );
+  const dMainSmooth = length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos))).sub(ROPE_MAIN_R0);
+  const dMainTube = dMainSmooth.toVar();
+  If(dMainSmooth.lessThan(ROPE_TWIST_GATE).and(zInCableSpan.lessThan(ROPE_TWIST_GATE)), () => {
+    const mainW = clamp(float(ROPE_TWIST_GATE).sub(dMainSmooth).div(0.028), float(0.0), float(1.0));
+    const mainLayCos = evalRopeLay3CosTsl(
+      dxMain,
+      dyMain,
+      float(ROPE_MAIN_R0),
+      p.z.sub(WEST_STANCHION_NEAR_Z).mul(WEST_ROPE_CABLE_LAY_K)
+    );
+    dMainTube.assign(dMainSmooth.sub(mainW.mul(mainLayCos).mul(ROPE_MAIN_R0 * ROPE_TWIST_AMP)));
+  });
+  const dMainCable = max(dMainTube, zInCableSpan);
 
   const xMidWire = evalMidWireXTsl(p.z);
   const yMidWire = evalMidWireYTsl(p.z);
   const dxMid = absBx.sub(xMidWire);
   const dyMid = p.y.sub(yMidWire);
-  const midLayCos = evalRopeLay3CosTsl(
-    dxMid,
-    dyMid,
-    float(ROPE_MID_R0),
-    ropeArcS.mul(WEST_ROPE_MID_LAY_K)
-  );
-  const dMidWire = max(
-    length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos)))
-      .sub(float(ROPE_MID_R0).mul(float(1.0).add(midLayCos.mul(ROPE_TWIST_AMP))))
-      .mul(ROPE_LIPSCHITZ_SCALE),
-    zInCableSpan
-  );
+  const dMidSmooth = length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos))).sub(ROPE_MID_R0);
+  const dMidTube = dMidSmooth.toVar();
+  If(dMidSmooth.lessThan(ROPE_TWIST_GATE).and(zInCableSpan.lessThan(ROPE_TWIST_GATE)), () => {
+    const midW = clamp(float(ROPE_TWIST_GATE).sub(dMidSmooth).div(0.028), float(0.0), float(1.0));
+    const midLayCos = evalRopeLay3CosTsl(
+      dxMid,
+      dyMid,
+      float(ROPE_MID_R0),
+      p.z.sub(WEST_STANCHION_NEAR_Z).mul(WEST_ROPE_MID_LAY_K)
+    );
+    dMidTube.assign(dMidSmooth.sub(midW.mul(midLayCos).mul(ROPE_MID_R0 * ROPE_TWIST_AMP)));
+  });
+  const dMidWire = max(dMidTube, zInCableSpan);
 
   const dBridge = min(min(dPlank, dStringers), min(dMainCable, dMidWire)).toVar();
   const dMin = min(float(dBest_in), dBridge).toVar();
@@ -2105,39 +2153,40 @@ const evalBridgeSpanPartsTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNo
     sqrt(float(1.0).add(cableSlopeY.mul(cableSlopeY)).add(cableSlopeX.mul(cableSlopeX)))
   );
   const zInCableSpan = max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z));
-  const ropeArcS = p.z.sub(WEST_STANCHION_NEAR_Z);
 
   const dxMain = absBx.sub(xCable);
   const dyMain = p.y.sub(yCable);
-  const mainLayCos = evalRopeLay3CosTsl(
-    dxMain,
-    dyMain,
-    float(ROPE_MAIN_R0),
-    ropeArcS.mul(WEST_ROPE_CABLE_LAY_K)
-  );
-  const dMainCable = max(
-    length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos)))
-      .sub(float(ROPE_MAIN_R0).mul(float(1.0).add(mainLayCos.mul(ROPE_TWIST_AMP))))
-      .mul(ROPE_LIPSCHITZ_SCALE),
-    zInCableSpan
-  );
+  const dMainSmooth = length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos))).sub(ROPE_MAIN_R0);
+  const dMainTube = dMainSmooth.toVar();
+  If(dMainSmooth.lessThan(ROPE_TWIST_GATE).and(zInCableSpan.lessThan(ROPE_TWIST_GATE)), () => {
+    const mainW = clamp(float(ROPE_TWIST_GATE).sub(dMainSmooth).div(0.028), float(0.0), float(1.0));
+    const mainLayCos = evalRopeLay3CosTsl(
+      dxMain,
+      dyMain,
+      float(ROPE_MAIN_R0),
+      p.z.sub(WEST_STANCHION_NEAR_Z).mul(WEST_ROPE_CABLE_LAY_K)
+    );
+    dMainTube.assign(dMainSmooth.sub(mainW.mul(mainLayCos).mul(ROPE_MAIN_R0 * ROPE_TWIST_AMP)));
+  });
+  const dMainCable = max(dMainTube, zInCableSpan);
 
   const xMidWire = evalMidWireXTsl(p.z);
   const yMidWire = evalMidWireYTsl(p.z);
   const dxMid = absBx.sub(xMidWire);
   const dyMid = p.y.sub(yMidWire);
-  const midLayCos = evalRopeLay3CosTsl(
-    dxMid,
-    dyMid,
-    float(ROPE_MID_R0),
-    ropeArcS.mul(WEST_ROPE_MID_LAY_K)
-  );
-  const dMidWire = max(
-    length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos)))
-      .sub(float(ROPE_MID_R0).mul(float(1.0).add(midLayCos.mul(ROPE_TWIST_AMP))))
-      .mul(ROPE_LIPSCHITZ_SCALE),
-    zInCableSpan
-  );
+  const dMidSmooth = length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos))).sub(ROPE_MID_R0);
+  const dMidTube = dMidSmooth.toVar();
+  If(dMidSmooth.lessThan(ROPE_TWIST_GATE).and(zInCableSpan.lessThan(ROPE_TWIST_GATE)), () => {
+    const midW = clamp(float(ROPE_TWIST_GATE).sub(dMidSmooth).div(0.028), float(0.0), float(1.0));
+    const midLayCos = evalRopeLay3CosTsl(
+      dxMid,
+      dyMid,
+      float(ROPE_MID_R0),
+      p.z.sub(WEST_STANCHION_NEAR_Z).mul(WEST_ROPE_MID_LAY_K)
+    );
+    dMidTube.assign(dMidSmooth.sub(midW.mul(midLayCos).mul(ROPE_MID_R0 * ROPE_TWIST_AMP)));
+  });
+  const dMidWire = max(dMidTube, zInCableSpan);
 
   const dRope = min(dMainCable, dMidWire);
   const dIron = float(1e4).toVar();
@@ -2330,13 +2379,13 @@ const evalFarPromontoryStoneTsl = Fn(([p_in]: [TslNode]) => {
     .sub(0.025);
   const dFarPaving = sdBox3Tsl(
     vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(12.28)),
-    vec3(promHalfW.sub(0.06), float(0.02), float(1.22))
+    vec3(promHalfW.sub(0.1), float(0.02), float(1.22))
   )
     .mul(0.86)
     .sub(0.006);
   const dTerraceRetaining = sdBox3Tsl(
-    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.24), p.z.sub(12.34)),
-    vec3(promHalfW.sub(0.04), float(0.12), float(1.26))
+    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.24), p.z.sub(12.5)),
+    vec3(promHalfW.sub(0.16), float(0.12), float(1.08))
   )
     .mul(0.86)
     .sub(0.012);
@@ -2675,20 +2724,26 @@ const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dBest.assign(min(dOther, dSandstone));
   });
 
-  // Zone 3: Pure-scalar catenary cedar, 3-strand rope & iron bridge (sub-guarded inside!)
-  const yDeckApprox = evalBridgeDeckYTsl(p.z);
-  const yCableApprox = evalBridgeCableYTsl(p.z);
-  const xCableApprox = evalBridgeCableXTsl(p.z);
-  const dBridgeEnv = max(
-    abs(p.x).sub(xCableApprox.add(0.18)).mul(0.88),
-    max(
-      abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
-      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
-    )
-  );
-  If(dBridgeEnv.lessThan(dBest.add(0.04)), () => {
-    dOther.assign(min(dOther, evalBridgeSpanScalarTsl(p, swayAmp, dBest)));
-    dBest.assign(min(dOther, dSandstone));
+  // Zone 3: Pure-scalar catenary cedar, 3-strand rope & iron bridge (coarse 4-op pre-guard skips parabolas!)
+  const dBridgeQuick = max(
+    abs(p.x).sub(1.1),
+    max(abs(p.z.sub(6.08)).sub(5.36), max(float(-2.55).sub(p.y), p.y.add(0.36)))
+  ).mul(0.84);
+  If(dBridgeQuick.lessThan(dBest.add(0.04)), () => {
+    const yDeckApprox = evalBridgeDeckYTsl(p.z);
+    const yCableApprox = evalBridgeCableYTsl(p.z);
+    const xCableApprox = evalBridgeCableXTsl(p.z);
+    const dBridgeEnv = max(
+      abs(p.x).sub(xCableApprox.add(0.18)).mul(0.88),
+      max(
+        abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
+        max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+      )
+    );
+    If(dBridgeEnv.lessThan(dBest.add(0.04)), () => {
+      dOther.assign(min(dOther, evalBridgeSpanScalarTsl(p, swayAmp, dBest)));
+      dBest.assign(min(dOther, dSandstone));
+    });
   });
 
   // Zone 4a: Cliff-embedded rock-cut spillway channel (tightly bounded to y ∈ [-0.30, +1.52])
@@ -3083,12 +3138,12 @@ const westCanyonShadowSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dOut.assign(sminTsl(dOut, dArchSh, float(0.2)));
   });
 
-  // Tightly vertical-bounded bridge deck & near-stanchion shadow caster (skipped across gorge/sky!)
+  // Macro bridge deck & landing shadow caster only (no thin 3.6 cm stanchion posts stalling Loop(10) cliff shadows!)
   If(
     absX
       .lessThan(1.35)
       .and(p.z.lessThan(11.35))
-      .and(p.y.lessThan(-0.45))
+      .and(p.y.lessThan(-1.48))
       .and(p.y.greaterThan(-2.65)),
     () => {
       const sSpan = clamp(p.z.sub(WEST_BRIDGE_Z0).div(BRIDGE_SPAN), float(0.0), float(1.0));
@@ -3099,12 +3154,8 @@ const westCanyonShadowSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
         vec3(bx, p.y.sub(yDeck), p.z.sub(6.08)),
         vec3(xDeck.sub(0.015), float(0.018), float(4.95))
       );
-      const dNearP = max(
-        length(vec2(bx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_NEAR_Z))).sub(0.036),
-        max(float(-1.64).sub(p.y), p.y.sub(-0.56))
-      );
       const dLanding = sdBox3Tsl(vec3(p.x, p.y.add(1.865), p.z.sub(0.56)), vec3(1.62, 0.08, 0.54));
-      dOut.assign(min(dOut, min(dDeck, min(dNearP, dLanding))));
+      dOut.assign(min(dOut, min(dDeck, dLanding)));
     }
   );
 
@@ -3205,16 +3256,24 @@ const westCanyonNormal = Fn(
     const e = float(eps_in);
     const absX = abs(p.x);
 
-    const yDeckApprox = evalBridgeDeckYTsl(p.z);
-    const yCableApprox = evalBridgeCableYTsl(p.z);
-    const xCableApprox = evalBridgeCableXTsl(p.z);
-    const dBridgeEnv = max(
-      absX.sub(xCableApprox.add(0.18)).mul(0.88),
-      max(
-        abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
-        max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
-      )
-    );
+    const dBridgeQuick = max(
+      absX.sub(1.1),
+      max(abs(p.z.sub(6.08)).sub(5.36), max(float(-2.55).sub(p.y), p.y.add(0.36)))
+    ).mul(0.84);
+    const inBridge = float(0.0).toVar();
+    If(dBridgeQuick.lessThan(0.08), () => {
+      const yDeckApprox = evalBridgeDeckYTsl(p.z);
+      const yCableApprox = evalBridgeCableYTsl(p.z);
+      const xCableApprox = evalBridgeCableXTsl(p.z);
+      const dBridgeEnv = max(
+        absX.sub(xCableApprox.add(0.18)).mul(0.88),
+        max(
+          abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
+          max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+        )
+      );
+      inBridge.assign(dBridgeEnv.lessThan(0.08).select(float(1.0), float(0.0)));
+    });
     const dSpillBound = max(
       p.x.add(1.8),
       max(abs(p.z.sub(FALL_UPPER_Z)).sub(0.82), max(float(-0.3).sub(p.y), p.y.sub(1.52)))
@@ -3225,7 +3284,6 @@ const westCanyonNormal = Fn(
     ).mul(0.78);
 
     const inLanding = p.z.lessThan(1.65).and(p.y.lessThan(-0.35));
-    const inBridge = dBridgeEnv.lessThan(0.08);
     const inSpill = dSpillBound.lessThan(0.16);
     const inTrav = dTravBound.lessThan(0.14);
     const inTemple = p.z
@@ -3233,7 +3291,7 @@ const westCanyonNormal = Fn(
       .and(absX.lessThan(2.25))
       .and(p.y.greaterThan(-1.85))
       .and(p.y.lessThan(0.85));
-    const inDetail = inLanding.or(inBridge).or(inSpill).or(inTrav).or(inTemple);
+    const inDetail = inLanding.or(inBridge.greaterThan(0.5)).or(inSpill).or(inTrav).or(inTemple);
 
     const dx = float(0.0).toVar();
     const dy = float(0.0).toVar();
