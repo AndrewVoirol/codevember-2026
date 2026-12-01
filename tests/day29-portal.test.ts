@@ -37,10 +37,25 @@ import {
 } from '../src/days/29-portal/geometry';
 import { createPortalMaterials } from '../src/days/29-portal/materials';
 import {
+  FALL_LOWER_ARC_DX,
+  FALL_LOWER_BOT_Y,
+  FALL_LOWER_LIP_X,
+  FALL_LOWER_TOP_Y,
+  FALL_LOWER_Z,
+  FALL_UPPER_CHANNEL_FLOOR_Y,
+  FALL_UPPER_LIP_X,
+  FALL_UPPER_TOP_Y,
+  FALL_UPPER_Z,
+  WEST_BRAZIER_X,
+  WEST_BRAZIER_Y,
+  WEST_BRAZIER_Z,
   WEST_BRIDGE_TOWER_X,
   WEST_BRIDGE_Z0,
   WEST_CAPSTAN_X,
   WEST_CAPSTAN_Z,
+  WEST_FAR_ANCHOR_X,
+  WEST_FAR_ANCHOR_Y,
+  WEST_FAR_ANCHOR_Z,
   WEST_GORGE_WATER_Y,
   WEST_POOL_WATER_Y,
   WEST_POOL_X,
@@ -49,7 +64,12 @@ import {
   WEST_STANCHION_NEAR_Z,
   evalBridgeCableXCpu,
   evalBridgeCableYCpu,
+  evalBridgeDeckHalfWCpu,
   evalBridgeDeckYCpu,
+  evalMidWireXCpu,
+  evalMidWireYCpu,
+  evalWestCanyonEnvelopeCpu,
+  evalWestCanyonShadowCpu,
 } from '../src/days/29-portal/westCanyon';
 
 describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => {
@@ -778,5 +798,150 @@ describe('Day 29 - Portal (Four-World Non-Euclidean Architectural Cube)', () => 
       const gz = (evalWestCanyonSdfCpu(px, py, pz + epsW) - evalWestCanyonSdfCpu(px, py, pz - epsW)) / (2 * epsW);
       expect(Math.hypot(gx, gy, gz), `West SDF grad at (${px},${py},${pz})`).toBeLessThanOrEqual(1.08);
     }
+  });
+
+  it('enforces West Canyon mathematical invariants: conservative envelope, global Lipschitz <= 1.12, zero guard discontinuities, zero self-shadow mismatch, and cliff-embedded clearances', () => {
+    // 1. Stage-1 Envelope Conservatism Gate: dEnv <= dExact + 0.015 across 3D canyon grid (z in [0.2, 24])
+    let envViolations = 0;
+    let maxEnvExcess = 0;
+    for (let pz = 0.2; pz <= 24.0; pz += 0.85) {
+      for (let py = -6.4; py <= 3.6; py += 0.7) {
+        for (let px = -4.2; px <= 4.2; px += 0.7) {
+          const dEnv = evalWestCanyonEnvelopeCpu(px, py, pz);
+          const dExact = evalWestCanyonSdfCpu(px, py, pz, 0);
+          const excess = dEnv - dExact;
+          if (excess > maxEnvExcess) maxEnvExcess = excess;
+          if (excess > 0.015 && dEnv > 0.015) envViolations++;
+        }
+      }
+    }
+    expect(envViolations, `West envelope overestimation count (maxExcess=${maxEnvExcess.toFixed(4)})`).toBe(0);
+
+    // 2. Global Near-Surface Lipschitz Gate: |grad d| <= 1.12 across grotto, spillway, arch, capstans, bridge & sanctuary
+    const epsL = 0.002;
+    let maxGrad = 0;
+    let lipViolations = 0;
+    for (let pz = 0.3; pz <= 15.0; pz += 0.45) {
+      for (let py = -4.2; py <= 2.4; py += 0.35) {
+        for (let px = -3.8; px <= 3.2; px += 0.35) {
+          const d = evalWestCanyonSdfCpu(px, py, pz, 0);
+          if (Math.abs(d) > 0.14) continue;
+          const gx = (evalWestCanyonSdfCpu(px + epsL, py, pz) - evalWestCanyonSdfCpu(px - epsL, py, pz)) / (2 * epsL);
+          const gy = (evalWestCanyonSdfCpu(px, py + epsL, pz) - evalWestCanyonSdfCpu(px, py - epsL, pz)) / (2 * epsL);
+          const gz = (evalWestCanyonSdfCpu(px, py, pz + epsL) - evalWestCanyonSdfCpu(px, py, pz - epsL)) / (2 * epsL);
+          const mag = Math.hypot(gx, gy, gz);
+          if (mag > maxGrad) maxGrad = mag;
+          if (mag > 1.12) lipViolations++;
+        }
+      }
+    }
+    expect(lipViolations, `West near-surface Lipschitz violations (maxGrad=${maxGrad.toFixed(4)})`).toBe(0);
+
+    // 3. Zero Guard-Clip Discontinuity Gate: |d(p + 0.01) - d(p)| <= 0.025 across all historical guard planes
+    //    (arch y = -0.75 & -2.25, capstan y = -1.13, temple y = 0.75, pool zone z = 2.53 / 5.83)
+    const stepH = 0.01;
+    let maxJump = 0;
+    const assertNoJump = (x: number, y: number, z: number, axis: 'x' | 'y' | 'z') => {
+      const d0 = evalWestCanyonSdfCpu(x, y, z, 0);
+      const d1 = evalWestCanyonSdfCpu(
+        x + (axis === 'x' ? stepH : 0),
+        y + (axis === 'y' ? stepH : 0),
+        z + (axis === 'z' ? stepH : 0),
+        0
+      );
+      const jump = Math.abs(d1 - d0);
+      if (jump > maxJump) maxJump = jump;
+      expect(jump, `Guard discontinuity at (${x},${y},${z}) along ${axis}`).toBeLessThanOrEqual(0.025);
+    };
+    for (const x of [-3.0, -2.5, -2.0, -1.2, 0.0, 1.0]) {
+      assertNoJump(x, -0.755, 5.2, 'y');
+      assertNoJump(x, -2.255, 5.42, 'y');
+      assertNoJump(x, 0.745, 13.0, 'y');
+    }
+    for (const x of [-WEST_CAPSTAN_X, WEST_CAPSTAN_X]) {
+      assertNoJump(x, -1.135, WEST_CAPSTAN_Z, 'y');
+      assertNoJump(x, -1.125, WEST_CAPSTAN_Z, 'y');
+    }
+    for (const y of [-2.06, -0.5, 0.45]) {
+      assertNoJump(-2.2, y, 2.525, 'z');
+      assertNoJump(-2.2, y, 5.825, 'z');
+    }
+    expect(maxJump).toBeLessThanOrEqual(0.025);
+
+    // 4. Zero Self-Shadow Mismatch Gate: shadow SDF never falsely self-occludes sunlit exterior surfaces
+    const sunLen = Math.hypot(0.46, 0.77, -0.44);
+    const sunDir: [number, number, number] = [0.46 / sunLen, 0.77 / sunLen, -0.44 / sunLen];
+    let shadowTested = 0;
+    let selfShadowMismatches = 0;
+    for (let pz = 0.8; pz <= 14.0; pz += 0.4) {
+      for (let py = -3.6; py <= 1.8; py += 0.28) {
+        for (let px = -3.6; px <= 2.6; px += 0.28) {
+          const d = evalWestCanyonSdfCpu(px, py, pz, 0);
+          if (Math.abs(d) > 0.025) continue;
+          const gx = (evalWestCanyonSdfCpu(px + epsL, py, pz) - evalWestCanyonSdfCpu(px - epsL, py, pz)) / (2 * epsL);
+          const gy = (evalWestCanyonSdfCpu(px, py + epsL, pz) - evalWestCanyonSdfCpu(px, py - epsL, pz)) / (2 * epsL);
+          const gz = (evalWestCanyonSdfCpu(px, py, pz + epsL) - evalWestCanyonSdfCpu(px, py, pz - epsL)) / (2 * epsL);
+          const gl = Math.hypot(gx, gy, gz) || 1;
+          const nx = gx / gl;
+          const ny = gy / gl;
+          const nz = gz / gl;
+          const ndl = nx * sunDir[0] + ny * sunDir[1] + nz * sunDir[2];
+          if (ndl <= 0.25) continue;
+
+          // Only test genuinely unoccluded points (exact SDF is open air at shadow start offset)
+          const sx = px + nx * 0.028 + sunDir[0] * 0.06;
+          const sy = py + ny * 0.028 + sunDir[1] * 0.06;
+          const sz = pz + nz * 0.028 + sunDir[2] * 0.06;
+          if (evalWestCanyonSdfCpu(sx, sy, sz, 0) <= 0.01) continue;
+
+          shadowTested++;
+          const dSh = evalWestCanyonShadowCpu(sx, sy, sz, 0);
+          if (dSh <= -0.005) selfShadowMismatches++;
+        }
+      }
+    }
+    expect(shadowTested).toBeGreaterThan(80);
+    expect(selfShadowMismatches, 'West self-shadow mismatch count').toBe(0);
+
+    // 5. Architectural Embedment, Clearances, Exact Mid-Wire, Far Back-Stays, Petra Alcove & Braziers
+    // (a) Travertine terrace rear continuously embedded into left cliff wall (zero floating gap behind basin)
+    for (const x of [-3.4, -3.2, -3.05, -2.95]) {
+      expect(evalWestCanyonSdfCpu(x, -2.18, WEST_POOL_Z), `Basin rear embedded at x=${x}`).toBeLessThan(0);
+    }
+    // (b) Upper spillway shelf solidly embedded into left cliff (zero sky gap behind) & waterfall launch clear
+    for (const x of [-3.8, -3.4, -3.0, -2.75]) {
+      expect(evalWestCanyonSdfCpu(x, 0.45, FALL_UPPER_Z), `Spillway embedded at x=${x}`).toBeLessThan(0);
+    }
+    expect(evalWestCanyonSdfCpu(FALL_UPPER_LIP_X, FALL_UPPER_TOP_Y, FALL_UPPER_Z)).toBeGreaterThanOrEqual(0.04);
+    expect(evalWestCanyonSdfCpu(FALL_UPPER_LIP_X - 0.18, FALL_UPPER_CHANNEL_FLOOR_Y - 0.04, FALL_UPPER_Z)).toBeLessThan(0);
+    // (c) Lower cascade clear of rock apron & >= 0.40 m clear of left bridge cable all the way to -6.4 m
+    const cableLeftAtWeir = -evalBridgeCableXCpu(FALL_LOWER_Z);
+    for (const y of [-2.18, -2.6, -3.8, -5.8]) {
+      const dropL = Math.max(0, Math.min(1, (FALL_LOWER_TOP_Y - y) / (FALL_LOWER_TOP_Y - FALL_LOWER_BOT_Y)));
+      const xPlume = FALL_LOWER_LIP_X + Math.sqrt(dropL + 0.015) * FALL_LOWER_ARC_DX;
+      expect(evalWestCanyonSdfCpu(xPlume, y, FALL_LOWER_Z), `Lower fall rock clearance at y=${y}`).toBeGreaterThan(0.01);
+      expect(cableLeftAtWeir - (xPlume + 0.11), `Lower fall cable clearance at y=${y}`).toBeGreaterThanOrEqual(0.4);
+    }
+    // (d) Exact mid-wire attachment across all 15 hangers & solid far back-stay anchor tie-rods
+    for (let hIdx = 0; hIdx <= 14; hIdx++) {
+      const hZ = Math.min(10.54, 1.58 + hIdx * 0.64);
+      const xC = evalBridgeCableXCpu(hZ);
+      const yC = evalBridgeCableYCpu(hZ);
+      const xD = evalBridgeDeckHalfWCpu(hZ);
+      const yD = evalBridgeDeckYCpu(hZ);
+      expect(Math.abs(evalMidWireXCpu(hZ) - 0.5 * (xC + xD))).toBeLessThan(1e-5);
+      expect(Math.abs(evalMidWireYCpu(hZ) - 0.5 * (yC + yD))).toBeLessThan(1e-5);
+    }
+    const farStayMidX = 0.5 * (WEST_BRIDGE_TOWER_X + WEST_FAR_ANCHOR_X);
+    const farStayMidY = 0.5 * (-0.98 + WEST_FAR_ANCHOR_Y);
+    const farStayMidZ = 0.5 * (WEST_STANCHION_FAR_Z + WEST_FAR_ANCHOR_Z);
+    expect(evalWestCanyonSdfCpu(farStayMidX, farStayMidY, farStayMidZ)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-farStayMidX, farStayMidY, farStayMidZ)).toBeLessThan(0);
+    // (e) Towering rear Petra cliff solid high above temple, carved arched alcove open, twin braziers solid
+    expect(evalWestCanyonSdfCpu(0.0, 2.4, 14.8)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(1.2, -0.5, 13.85)).toBeGreaterThan(0.05);
+    expect(evalWestCanyonSdfCpu(-1.2, -0.5, 13.85)).toBeGreaterThan(0.05);
+    expect(evalWestCanyonSdfCpu(WEST_BRAZIER_X, WEST_BRAZIER_Y, WEST_BRAZIER_Z)).toBeLessThan(0);
+    expect(evalWestCanyonSdfCpu(-WEST_BRAZIER_X, WEST_BRAZIER_Y, WEST_BRAZIER_Z)).toBeLessThan(0);
   });
 });
