@@ -692,4 +692,136 @@ describe('Day 30 - Dissolve: Effervescent Mineral Cubes in a Borosilicate Glass 
     expect(sim.surfaceBubbleCount).toBe(0);
     sim.dispose();
   });
+
+  it('10. Dry Aerial Cube & Clearcoat Normal Guard: zero bubbles/crumbs above meniscus before plunge and explicit clearcoatNormalNode binding', () => {
+    const sim = new BeakerDissolveSim(false);
+    const markTex = createGraduatedMarkingsTexture();
+    const mats = createDissolveMaterials(sim, markTex);
+
+    // Every MeshPhysicalNodeMaterial with custom normalNode MUST bind clearcoatNormalNode so Three.js r187
+    // never renders a spherical vertex-normal clearcoat bubble over flat crystal faces!
+    for (const handle of mats.cubeHandles) {
+      expect(handle.crustMaterial.clearcoatNormalNode).toBe(handle.crustMaterial.normalNode);
+    }
+    expect(mats.waterMat.clearcoatNormalNode).toBe(mats.waterMat.normalNode);
+    expect(mats.crumbMat.clearcoatNormalNode).toBe(mats.crumbMat.normalNode);
+
+    // Drop two cubes above the rim into clean empty water and step while still in mid-air above meniscus
+    const c1 = sim.dropCube(-0.18, 0.06, 'realgarAmber')!;
+    const c2 = sim.dropCube(0.18, -0.06, 'azuritePrussian')!;
+    expect(c1.submerged).toBe(false);
+    expect(c1.submergeFraction).toBe(0);
+
+    for (let s = 0; s < 12; s++) {
+      sim.step(1 / 60);
+      if (!c1.submerged && !c2.submerged) {
+        expect(sim.activeBubbleCount).toBe(0);
+        expect(sim.activeCrumbCount).toBe(0);
+        expect(c1.submergeFraction).toBe(0);
+        expect(c2.submergeFraction).toBe(0);
+      }
+    }
+
+    // Step across waterline entry and verify zero live bubbles or crumbs EVER appear above localSurfY
+    for (let s = 0; s < 90; s++) {
+      sim.step(1 / 60);
+      for (let b = 0; b < sim.bubbleAlive.length; b++) {
+        if (sim.bubbleAlive[b] === 1) {
+          const surfY = WATER_REST_Y + sim.sampleMeniscusOffsetY(sim.bubblePosX[b], sim.bubblePosZ[b]);
+          expect(sim.bubblePosY[b]).toBeLessThanOrEqual(surfY + 0.008);
+        }
+      }
+      for (let g = 0; g < sim.crumbAlive.length; g++) {
+        if (sim.crumbAlive[g] === 1) {
+          const surfY = WATER_REST_Y + sim.sampleMeniscusOffsetY(sim.crumbPosX[g], sim.crumbPosZ[g]);
+          expect(sim.crumbPosY[g]).toBeLessThanOrEqual(surfY);
+        }
+      }
+    }
+    expect(sim.adheredBubbleCount).toBeGreaterThan(0);
+
+    mats.dispose();
+    markTex.dispose();
+    sim.dispose();
+  });
+
+  it('11. Hydrodynamic Bubble Advection & Stratified Kubelka-Munk Blending: center/circular stirring carries bubbles and homogenizes multi-pigment bath without mud', () => {
+    const sim = new BeakerDissolveSim(true);
+
+    // 1. Quiet dissolution builds bottom-heavy vertical stratification (bathBottomConc > bathTopConc)
+    sim.swirlAngularVel = 0;
+    for (let s = 0; s < 120; s++) {
+      sim.step(1 / 60);
+    }
+    expect(sim.bathBottomConc).toBeGreaterThan(sim.bathTopConc * 1.35);
+
+    // 2. Straight center-crossing rod stroke (rx=0, rz=0 -> r x v == 0) STILL sweeps bubbles laterally via confined dipole slosh!
+    for (let s = 0; s < 18; s++) {
+      const rx = -0.25 + (s / 18) * 0.50;
+      sim.setStirringRodTarget(true, rx, 0.0, 1 / 60);
+      sim.step(1 / 60);
+    }
+    let meanBubbleVx = 0;
+    let risingCount = 0;
+    for (let b = 0; b < sim.bubbleAlive.length; b++) {
+      if (sim.bubbleAlive[b] === 1 && sim.bubbleState[b] === 1) {
+        meanBubbleVx += sim.bubbleVelX[b];
+        risingCount++;
+      }
+    }
+    expect(risingCount).toBeGreaterThan(50);
+    expect(meanBubbleVx / risingCount).toBeGreaterThan(0.12);
+
+    // 3. Multi-pigment blend (Celadon + Realgar Amber + Azurite) + circular swirl homogenizes vertical zones & keeps luminous chroma
+    sim.dropCube(-0.20, 0.12, 'realgarAmber');
+    sim.dropCube(0.20, -0.12, 'azuritePrussian');
+    for (let s = 0; s < 240; s++) {
+      const ang = s * 0.14;
+      sim.setStirringRodTarget(true, Math.cos(ang) * 0.36, Math.sin(ang) * 0.36, 1 / 60);
+      sim.step(1 / 60);
+    }
+
+    // Swirl homogenized vertical zones tightly around bathSoluteMass
+    const zoneSpread = Math.abs(sim.bathBottomConc - sim.bathTopConc);
+    expect(zoneSpread).toBeLessThan(sim.bathSoluteMass * 0.35);
+
+    // Rising bubbles actively orbit in the direction of the vortex (angular velocity matches swirl sign)
+    let signedAngSum = 0;
+    let orbitSamples = 0;
+    for (let b = 0; b < sim.bubbleAlive.length; b++) {
+      if (sim.bubbleAlive[b] === 1 && sim.bubbleState[b] === 1) {
+        const dx = sim.bubblePosX[b] - sim.vortexCenterX;
+        const dz = sim.bubblePosZ[b] - sim.vortexCenterZ;
+        const rSq = dx * dx + dz * dz;
+        if (rSq > 0.002) {
+          // Right-handed +Y omega_est = (z * vx - x * vz) / r^2
+          signedAngSum += (dz * sim.bubbleVelX[b] - dx * sim.bubbleVelZ[b]) / rSq;
+          orbitSamples++;
+        }
+      }
+    }
+    expect(orbitSamples).toBeGreaterThan(40);
+    expect(Math.sign(signedAngSum / orbitSamples)).toBe(Math.sign(sim.swirlAngularVel));
+    expect(Math.abs(signedAngSum / orbitSamples)).toBeGreaterThan(1.0);
+
+    // Blended 3-pigment mineral tincture retains luminous non-muddy Viridian/Sea-Teal reflectance (green window > red & blue)
+    const luma =
+      0.2126 * sim.bathTintRgb.x + 0.7152 * sim.bathTintRgb.y + 0.0722 * sim.bathTintRgb.z;
+    expect(luma).toBeGreaterThan(0.14);
+    expect(sim.bathTintRgb.y).toBeGreaterThan(sim.bathTintRgb.x);
+    expect(sim.bathTintRgb.y).toBeGreaterThan(sim.bathTintRgb.z);
+
+    // Pure complementary pair (Realgar Amber + Azurite Prussian) also mixes subtractively to green-teal rather than brown
+    sim.flushBeaker(false);
+    expect(sim.pigmentCursor).toBe(0);
+    sim.dropCube(-0.14, 0.08, 'realgarAmber');
+    sim.dropCube(0.14, -0.08, 'azuritePrussian');
+    for (let s = 0; s < 300; s++) {
+      sim.step(1 / 60);
+    }
+    expect(sim.bathTintRgb.y).toBeGreaterThan(sim.bathTintRgb.x);
+    expect(sim.bathTintRgb.y).toBeGreaterThan(sim.bathTintRgb.z);
+
+    sim.dispose();
+  });
 });

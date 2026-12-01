@@ -9,7 +9,6 @@ import {
   dot,
   exp,
   float,
-  floor,
   length,
   max,
   mix,
@@ -24,7 +23,6 @@ import {
   screenUV,
   select,
   smoothstep,
-  sqrt,
   texture,
   transformNormalToView,
   uniform,
@@ -76,14 +74,14 @@ function createStudioStripTexture(
       const nx = ((x + 0.5) / size) * 2 - 1;
       let val: number;
       if (sharpEdges) {
-        // Razor-crisp dark-field glassware photographer's softbox strip (tight 8% scrim edge)
-        const wx = Math.max(0, Math.min(1, (1.0 - Math.abs(nx)) / 0.10));
-        const wy = Math.max(0, Math.min(1, (1.0 - Math.abs(ny)) / 0.12));
-        const sx = wx * wx * (3 - 2 * wx);
+        // Classic glassware photographer's asymmetric feathered scrim:
+        // razor-crisp outer silhouette edge (-1.0) that tapers smoothly inward so curved glass flanks
+        // carry a thin luminous edge catch instead of thick opaque white bars across the middle!
+        const outerSharp = Math.max(0, Math.min(1, (nx + 0.96) / 0.08));
+        const innerTaper = Math.pow(Math.max(0, (0.86 - nx) / 1.82), 1.85);
+        const wy = Math.max(0, Math.min(1, (1.0 - Math.abs(ny)) / 0.16));
         const sy = wy * wy * (3 - 2 * wy);
-        // Bright crisp inner spine tapering slightly toward one side like a studio feathered strip
-        const feather = 0.72 + 0.28 * Math.max(0, 1.0 - 0.55 * (nx + 0.25) * (nx + 0.25));
-        val = sx * sy * feather;
+        val = outerSharp * innerTaper * sy;
       } else {
         const d = Math.hypot(nx, ny);
         const f = Math.max(0, 1.0 - d * d);
@@ -106,15 +104,14 @@ function createStudioStripTexture(
 
 /**
  * Builds a high-contrast dark-field glass-lab studio PMREM cubemap with deep charcoal-black
- * negative fill and razor-sharp tall vertical strip windows so borosilicate glassware,
- * flared pouring spout, stirring rod, and silver micro-bubbles read as true crystal-clear glass.
+ * negative fill and feathered flank rim scrims so borosilicate glassware, flared pouring spout,
+ * stirring rod, and silver micro-bubbles read as true crystal-clear glass without center glare bars.
  */
 export function createBeakerStudioEnvironment(
   renderer: THREE.WebGPURenderer
 ): StudioGlassEnvironmentHandle {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  // Deep darkroom studio negative fill maximizes glass-to-backdrop contrast
   envScene.background = new THREE.Color(0x030507);
 
   const disposables: Array<{ dispose: () => void }> = [];
@@ -143,23 +140,22 @@ export function createBeakerStudioEnvironment(
     disposables.push(geo, tex, mat);
   };
 
-  // 1. Tall narrow front-left warm Eggshell strip blade (iconic curved vertical glassware reflection)
-  addPanel(1.35, 13.8, [-6.1, 1.0, 4.5], 1.0, 0.97, 0.92, 2.35, true);
+  // 1. Flank-positioned warm Eggshell feathered glass scrim (hugs left outer rim, leaves graduations crystal-clear)
+  addPanel(1.25, 13.6, [-7.2, 1.1, 2.8], 1.0, 0.97, 0.92, 1.58, true);
 
-  // 2. Smooth feathered front-right cool-calcite accent strip (angled cleanly off spout pinch azimuth)
-  addPanel(1.15, 13.2, [6.6, 0.8, 2.7], 0.94, 0.98, 1.0, 1.85, true);
+  // 2. Subtle right flank cool-calcite rim scrim
+  addPanel(1.05, 13.0, [7.4, 0.9, 2.1], 0.94, 0.98, 1.0, 1.34, true);
 
-  // 3. Focused overhead laboratory strip softbox (illuminates meniscus ripples & crystal top facets)
-  addPanel(5.6, 2.4, [0.3, 8.2, 1.8], 1.0, 0.96, 0.91, 1.75, true);
+  // 3. Soft overhead laboratory diffuser (illuminates meniscus ripples without stamping dots onto cubes)
+  addPanel(5.2, 2.2, [0.3, 8.6, 1.5], 1.0, 0.96, 0.91, 1.28, false);
 
-  // 4. Crisp rear-top rim strip (catches the rolled back pouring rim & rising silver bubble columns)
-  addPanel(8.2, 1.8, [-0.5, 4.4, -6.5], 0.91, 0.96, 1.0, 1.95, true);
+  // 4. Crisp rear-top rim strip (catches rolled pouring rim & rising silver bubble streams)
+  addPanel(7.8, 1.6, [-0.4, 4.5, -6.8], 0.92, 0.96, 1.0, 1.55, false);
 
-  // 5. Tight subtle cool rim kicker from rear-left so 360-deg orbits maintain crisp glass definition
-  addPanel(0.95, 11.5, [-5.6, 0.4, -5.2], 0.88, 0.95, 1.0, 1.45, true);
+  // 5. Subtle rear-left rim kicker for 360-deg orbit continuity
+  addPanel(0.95, 11.2, [-6.0, 0.4, -5.4], 0.88, 0.95, 1.0, 1.18, true);
 
-  // Ultra-low 0.008 PMREM blur keeps borosilicate studio window reflections razor sharp
-  const renderTarget = pmrem.fromScene(envScene, 0.008);
+  const renderTarget = pmrem.fromScene(envScene, 0.012);
   for (const item of disposables) item.dispose();
   pmrem.dispose();
 
@@ -173,8 +169,7 @@ export function createBeakerStudioEnvironment(
 
 // ---------------------------------------------------------------------------
 // Per-Cube Single Watertight High-Res 3D Eroding Crystalline Solid Handle:
-//   Zero flat maskNode pixel-clipping; genuine 3D geometric corner/edge spall bites,
-//   steep-rimmed concave karst pits, cleavage terraces & 4-tap tetrahedral normals.
+//   Dry pressed mineral crystal in air -> wet water-glossed crystal once submerged!
 // ---------------------------------------------------------------------------
 export interface CrystalCubeMaterialHandle {
   /** Single watertight FrontSide 3D eroding mineral crystal material (maskNode === null) */
@@ -183,6 +178,8 @@ export interface CrystalCubeMaterialHandle {
   uShapeParams: { value: THREE.Vector4 };
   /** x = scaleXZ, y = scaleY, z = seed, w = progress */
   uAspectSeed: { value: THREE.Vector4 };
+  /** x = submergeFraction [0..1], y = localSurfY, z = dissolveRate, w = mass */
+  uSubmergeMeta: { value: THREE.Vector4 };
   uPigmentRInf: { value: THREE.Vector3 };
   uPigmentK: { value: THREE.Vector3 };
   uPigmentS: { value: THREE.Vector3 };
@@ -203,7 +200,7 @@ const projectToCubeTsl = Fn(([v_in]: [TslNode]) => {
 
 /**
  * Evaluates the exact 3-scale watertight 3D crystal local position (xyz) AND normalized
- * cavity pit depth (w in [0..1]) in exact analytical lockstep with `evalCrystalSurfacePoint()`
+ * cavity dissolution depth (w in [0..1]) in exact analytical lockstep with `evalCrystalSurfacePoint()`
  * in `dissolveSim.ts`.
  */
 const evalCrystalMorphPack = Fn(
@@ -239,90 +236,67 @@ const evalCrystalMorphPack = Fn(
     const shiftB = vec3(seed.mul(7.9).add(11.3), seed.mul(3.7).sub(5.1), seed.mul(5.3).add(8.7));
     const shiftC = vec3(seed.mul(2.9).sub(4.2), seed.mul(6.7).add(9.4), seed.mul(8.1).sub(3.6));
 
-    // (a) Progressive asymmetric corner & edge stepped cleavage spall bites (progress 0.04..0.58)
-    const spallEnv = smoothstep(0.03, 0.14, progress).mul(
-      float(1.0).sub(smoothstep(0.46, 0.88, progress).mul(0.56))
+    // (a) Smooth asymmetric convective corner & edge softening (exact lockstep with dissolveSim.ts)
+    const spallEnv = smoothstep(0.03, 0.18, progress).mul(
+      float(1.0).sub(smoothstep(0.50, 0.92, progress).mul(0.58))
     );
-    const spallFbm = mineralToothFbm(u.mul(2.15).add(shiftA), float(1.0));
-    const rawBite = smoothstep(0.35, 0.71, spallFbm);
-    const s3 = rawBite.mul(3.0);
-    const s3Floor = floor(s3);
-    const steppedBite = s3Floor.add(smoothstep(0.16, 0.84, s3.sub(s3Floor))).div(3.0);
+    const spallFbm = mineralToothFbm(u.mul(1.85).add(shiftA), float(1.0));
+    const smoothBite = smoothstep(0.28, 0.76, spallFbm);
     const spallDepth = halfExtent
-      .mul(0.24)
+      .mul(0.085)
       .mul(spallEnv)
       .mul(edgeCornerMask)
-      .mul(float(0.30).add(steppedBite.mul(0.70)));
-    const spallNorm = spallEnv.mul(edgeCornerMask).mul(float(0.25).add(steppedBite.mul(0.75)));
+      .mul(float(0.35).add(smoothBite.mul(0.65)));
+    const spallNorm = spallEnv.mul(edgeCornerMask).mul(float(0.30).add(smoothBite.mul(0.70)));
 
-    // (b) Smooth crystallographic hopper face concavity + discrete sharp-rimmed etch pits (~70% smooth crystal planes)
-    const pitEnv = smoothstep(0.05, 0.18, progress).mul(
-      float(1.0).sub(smoothstep(0.82, 0.98, progress).mul(0.50))
+    // (b) Smooth crystallographic hopper face concavity + delicate flow-washed dissolution dimples
+    const pitEnv = smoothstep(0.05, 0.22, progress).mul(
+      float(1.0).sub(smoothstep(0.80, 0.98, progress).mul(0.52))
     );
-    const faceGateBase = smoothstep(0.08, 0.30, progress);
+    const faceGateBase = smoothstep(0.06, 0.26, progress);
     const facePitGate = mix(faceGateBase, float(1.0), smoothstep(0.15, 0.65, curvExp));
-    const fMacro = mineralToothFbm(u.mul(3.15).add(shiftB), float(1.0));
-    const pitThresh = float(0.585).sub(smoothstep(0.08, 0.72, progress).mul(0.085));
-    const eMacro = clamp(fMacro.sub(pitThresh).div(0.20), 0.0, 1.0);
-    const sMacro = smoothstep(0.0, 1.0, eMacro);
-    const omMacro = float(1.0).sub(sMacro);
-    const craterMacro = float(1.0).sub(omMacro.mul(omMacro).mul(sqrt(max(float(1e-5), omMacro))));
-    const rimLip = smoothstep(pitThresh.sub(0.065), pitThresh.sub(0.012), fMacro).mul(
-      float(1.0).sub(smoothstep(pitThresh.sub(0.012), pitThresh.add(0.036), fMacro))
-    );
+    const fMacro = mineralToothFbm(u.mul(2.35).add(shiftB), float(1.0));
+    const pitThresh = float(0.50).sub(smoothstep(0.08, 0.72, progress).mul(0.06));
+    const eMacro = clamp(fMacro.sub(pitThresh).div(0.34), 0.0, 1.0);
+    const craterMacro = smoothstep(0.0, 1.0, eMacro);
 
-    const fMid = valueNoise3DTsl(u.mul(6.4).add(shiftC));
-    const eMid = clamp(fMid.sub(0.63).div(0.24), 0.0, 1.0);
-    const sMid = smoothstep(0.0, 1.0, eMid);
-    const omMid = float(1.0).sub(sMid);
-    const craterMid = float(1.0).sub(omMid.mul(omMid));
+    const fMid = valueNoise3DTsl(u.mul(4.4).add(shiftC));
+    const eMid = clamp(fMid.sub(0.54).div(0.34), 0.0, 1.0);
+    const craterMid = smoothstep(0.0, 1.0, eMid);
 
-    const faceCenterMask = float(1.0).sub(smoothstep(0.08, 0.58, curvExp));
-    const hopperBowl = faceCenterMask.mul(pitEnv).mul(0.036).mul(float(0.72).add(spallFbm.mul(0.28)));
+    const faceCenterMask = float(1.0).sub(smoothstep(0.06, 0.62, curvExp));
+    const hopperBowl = faceCenterMask.mul(pitEnv).mul(0.052).mul(float(0.76).add(spallFbm.mul(0.24)));
 
-    const pitCurvWeight = float(0.72).add(curvExp.mul(0.28));
+    const pitCurvWeight = float(0.74).add(curvExp.mul(0.26));
     const pitCarve = halfExtent.mul(
       hopperBowl.add(
         pitEnv
           .mul(facePitGate)
           .mul(pitCurvWeight)
-          .mul(craterMacro.mul(0.195).add(craterMid.mul(0.075)).sub(rimLip.mul(0.010)))
+          .mul(craterMacro.mul(0.074).add(craterMid.mul(0.022)))
       )
     );
     const cavityDepth = clamp(
       pitEnv
         .mul(facePitGate)
-        .mul(craterMacro.mul(0.92).add(craterMid.mul(0.34)))
-        .add(spallNorm.mul(0.38))
-        .add(hopperBowl.mul(4.5)),
+        .mul(craterMacro.mul(0.68).add(craterMid.mul(0.24)))
+        .add(spallNorm.mul(0.28))
+        .add(hopperBowl.mul(3.6)),
       0.0,
       1.0
     );
 
-    // (c) Clean stepped cubic cleavage terraces & gentle underside convective scrub
-    const terraceEnv = smoothstep(0.08, 0.22, progress).mul(
-      float(1.0).sub(smoothstep(0.88, 0.99, progress).mul(0.35))
-    );
-    const cleaveCoord = abs(u.x)
-      .add(abs(u.y))
-      .add(abs(u.z))
-      .mul(2.85)
-      .add(u.x.mul(0.72).sub(u.y.mul(1.04)).add(u.z.mul(0.58)).mul(1.85))
-      .add(spallFbm.mul(0.75));
-    const cf = cleaveCoord.sub(floor(cleaveCoord));
-    const stairWave = smoothstep(0.14, 0.86, cf).sub(cf);
-    const terraceCarve = float(0.044).mul(float(0.20).sub(stairWave));
-
+    // (c) Gentle underside convective boundary-layer wash
     const underBias = float(1.0)
-      .sub(smoothstep(-0.85, 0.15, u.y))
-      .mul(smoothstep(0.10, 0.36, progress))
-      .mul(0.036)
-      .mul(float(0.60).add(fMacro.mul(0.40)));
-    const cleavageDepth = halfExtent.mul(terraceEnv.mul(terraceCarve).add(underBias));
+      .sub(smoothstep(-0.85, 0.20, u.y))
+      .mul(smoothstep(0.08, 0.36, progress))
+      .mul(0.032)
+      .mul(float(0.65).add(fMacro.mul(0.35)));
+    const cleavageDepth = halfExtent.mul(underBias);
 
-    // Strict star-shaped radial floor guarantees zero self-intersection & minRadius > 0.18 * halfExtent
+    // Strict star-shaped radial floor guarantees zero self-intersection & minRadius > 0.36 * halfExtent
     const totalCarve = spallDepth.add(pitCarve).add(cleavageDepth);
-    const minSafeR = halfExtent.mul(0.28);
+    const minSafeR = halfExtent.mul(0.38);
     const finalR = max(minSafeR, baseR.sub(totalCarve));
     const eroded = radDir.mul(finalR);
 
@@ -340,9 +314,8 @@ const evalCrystalMorphLocal = Fn(
 );
 
 /**
- * Evaluates exact 3D pit-wall, cleavage-step, and corner-bite view-space geometric normals
- * via 4-tap tetrahedral finite differences of `evalCrystalMorphLocal` itself around `u`,
- * layered with fine crystalline sparkle micro-normals (`u * 22.0`).
+ * Evaluates exact 3D crystal view-space geometric normals via 4-tap tetrahedral finite
+ * differences of `evalCrystalMorphLocal`, paired with subtle pressed-mineral tooth micro-normals.
  */
 const evalCrystalNormalView = Fn(
   ([u_in, shapeParams_in, aspectSeed_in]: [TslNode, TslNode, TslNode]) => {
@@ -356,13 +329,11 @@ const evalCrystalNormalView = Fn(
     const k3 = vec3(-1.0, 1.0, -1.0);
     const k4 = vec3(1.0, 1.0, 1.0);
 
-    // 4-tap tetrahedral finite differences of the true 3D crystal morph projected onto cube surface
     const p1 = evalCrystalMorphLocal(projectToCubeTsl(u.add(k1.mul(eps))), shapeParams_in, aspectSeed_in);
     const p2 = evalCrystalMorphLocal(projectToCubeTsl(u.add(k2.mul(eps))), shapeParams_in, aspectSeed_in);
     const p3 = evalCrystalMorphLocal(projectToCubeTsl(u.add(k3.mul(eps))), shapeParams_in, aspectSeed_in);
     const p4 = evalCrystalMorphLocal(projectToCubeTsl(u.add(k4.mul(eps))), shapeParams_in, aspectSeed_in);
 
-    // Orthonormal tangent basis (t1, t2) orthogonal to radial cube direction nR = normalize(u)
     const nR = normalize(u);
     const refAxis = select(abs(nR.y).lessThan(0.9), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
     const t1 = normalize(cross(refAxis, nR));
@@ -382,13 +353,13 @@ const evalCrystalNormalView = Fn(
     const rawN = cross(dPdt1, dPdt2);
     const geomN = select(length(rawN).greaterThan(1e-7), normalize(rawN), nR);
 
-    // Fine crystalline salt sparkle micro-normals (u * 22.0) layered onto geometric pit walls
-    const epsSpark = float(0.012);
+    // Subtle fine-pressed mineral salt grain micro-normals (kept gentle so faces never look like orange peel)
+    const epsSpark = float(0.015);
     const seedShift = vec3(seed.mul(4.7), seed.mul(2.3), seed.mul(6.1));
-    const s1 = valueNoise3DTsl(u.add(k1.mul(epsSpark)).mul(22.0).add(seedShift));
-    const s2 = valueNoise3DTsl(u.add(k2.mul(epsSpark)).mul(22.0).add(seedShift));
-    const s3 = valueNoise3DTsl(u.add(k3.mul(epsSpark)).mul(22.0).add(seedShift));
-    const s4 = valueNoise3DTsl(u.add(k4.mul(epsSpark)).mul(22.0).add(seedShift));
+    const s1 = valueNoise3DTsl(u.add(k1.mul(epsSpark)).mul(18.0).add(seedShift));
+    const s2 = valueNoise3DTsl(u.add(k2.mul(epsSpark)).mul(18.0).add(seedShift));
+    const s3 = valueNoise3DTsl(u.add(k3.mul(epsSpark)).mul(18.0).add(seedShift));
+    const s4 = valueNoise3DTsl(u.add(k4.mul(epsSpark)).mul(18.0).add(seedShift));
     const sparkGrad = k1
       .mul(s1)
       .add(k2.mul(s2))
@@ -397,43 +368,55 @@ const evalCrystalNormalView = Fn(
       .div(epsSpark.mul(4.0));
     const tanSpark = sparkGrad.sub(geomN.mul(dot(sparkGrad, geomN)));
 
-    const sparkWeight = float(0.015).add(progress.mul(0.022));
+    const sparkWeight = float(0.0065).add(progress.mul(0.010));
     return transformNormalToView(normalize(geomN.add(tanSpark.mul(sparkWeight))));
   }
 );
 
 /**
- * Shared intra-bath Beer-Lambert optical path attenuation from any submerged point inside
- * the cylindrical water column toward the front viewing wall (unites cubes, crumbs & bubbles
- * optically inside one colored liquid volume).
+ * Shared intra-bath Beer-Lambert + stratified solute immersion from any submerged point inside
+ * the cylindrical water column toward the front viewing wall.
  */
 const evalSubmergedBathAtten = Fn(
-  ([worldPos_in, bathExt_in, bathConc_in]: [TslNode, TslNode, TslNode]) => {
+  ([worldPos_in, bathExt_in, bathZones_in]: [TslNode, TslNode, TslNode]) => {
     const wp = vec3(worldPos_in);
+    const zones = vec3(bathZones_in);
     const submergeMask = float(1.0).sub(
       smoothstep(float(WATER_REST_Y - 0.016), float(WATER_REST_Y + 0.016), wp.y)
+    );
+    const hFrac = clamp(
+      wp.y.sub(BEAKER_INNER_FLOOR_Y).div(WATER_REST_Y - BEAKER_INNER_FLOOR_Y),
+      0.0,
+      1.0
+    );
+    const localConc = mix(
+      mix(zones.x, zones.y, smoothstep(0.0, 0.52, hFrac)),
+      zones.z,
+      smoothstep(0.48, 1.0, hFrac)
     );
     const toCamXZ = vec2(cameraPosition.x.sub(wp.x), cameraPosition.z.sub(wp.z));
     const viewXZ = normalize(toCamXZ.add(vec2(1e-5, 0.0)));
     const projFront = dot(wp.xz, viewXZ);
-    const chord = clamp(float(WATER_RADIUS).sub(projFront).mul(0.88), float(0.04), float(1.42)).mul(
+    const chord = clamp(float(WATER_RADIUS).sub(projFront).mul(0.84), float(0.04), float(1.36)).mul(
       submergeMask
     );
-    const concMix = float(1.0).sub(exp(float(bathConc_in).negate().mul(1.15)));
-    return mix(vec3(1.0), beerLambertTransmittance(bathExt_in, chord), concMix.mul(0.68));
+    const concMix = float(1.0).sub(exp(max(float(0.0), localConc).negate().mul(0.85)));
+    return mix(vec3(1.0), beerLambertTransmittance(bathExt_in, chord), concMix.mul(0.54));
   }
 );
 
 function createDissolvingCrystalMaterial(
   initialPigment: PigmentKey,
   uBathExtinction: TslNode,
-  uBathConcentration: TslNode
+  uBathZones: TslNode,
+  uBathScatter: TslNode
 ): CrystalCubeMaterialHandle {
   const pal = MINERAL_PALETTE[initialPigment];
   const calcite = MINERAL_PALETTE.boneCalcite;
 
   const uShapeParams = uniform(new THREE.Vector4(0.138, 0.130, 0.008, 0.0));
   const uAspectSeed = uniform(new THREE.Vector4(1.0, 1.0, 2.4, 0.0));
+  const uSubmergeMeta = uniform(new THREE.Vector4(1.0, WATER_REST_Y, 0.045, 1.0));
   const uPigmentRInf = uniform(new THREE.Vector3(...pal.rInfLinear));
   const uPigmentK = uniform(new THREE.Vector3(...pal.absorptionK));
   const uPigmentS = uniform(new THREE.Vector3(...pal.scatteringS));
@@ -442,106 +425,106 @@ function createDissolvingCrystalMaterial(
   const colCalcite = vec3(...calcite.rInfLinear);
 
   // =========================================================================
-  // Single Watertight FrontSide Solid 3D Wet Translucent Mineral Crystal (ZERO maskNode)
+  // Single Watertight FrontSide 3D Mineral Crystal (ZERO maskNode):
+  //   Dry matte crystalline mineral salt in air -> wet translucent salt underwater!
+  //   Explicitly binds `clearcoatNormalNode = crystalNormalView` so Three.js r187
+  //   NEVER falls back to spherical vertex normals (`( • )` phantom bubble fix!).
   // =========================================================================
   const crustMaterial = new THREE.MeshPhysicalNodeMaterial({
     side: THREE.FrontSide,
-    metalness: 0.02,
-    ior: 1.54,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.45,
+    metalness: 0.01,
+    ior: 1.52,
+    clearcoat: 0.0,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.72,
   });
 
   const vUnitPos = positionGeometry.toVarying();
   const vertexMorphPack = evalCrystalMorphPack(positionGeometry, uShapeParams, uAspectSeed);
   crustMaterial.positionNode = vertexMorphPack.xyz;
 
-  // Pass exact 3D cavity pit depth from vertex/fragment analytical morph into shading
   const fragMorphPack = evalCrystalMorphPack(vUnitPos, uShapeParams, uAspectSeed);
   const cavityDepth = fragMorphPack.w;
 
   const crystalNormalView = evalCrystalNormalView(vUnitPos, uShapeParams, uAspectSeed);
   crustMaterial.normalNode = crystalNormalView;
+  crustMaterial.clearcoatNormalNode = crystalNormalView;
 
   const seedC = uAspectSeed.z;
   const progC = clamp(uAspectSeed.w, 0.0, 1.0);
   const shiftA = vec3(seedC.mul(4.7), seedC.mul(2.3), seedC.mul(6.1));
   const shiftB = vec3(seedC.mul(7.9).add(11.3), seedC.mul(3.7).sub(5.1), seedC.mul(5.3).add(8.7));
 
+  // Per-fragment dry-vs-submerged wetting mask: strictly 0.0 in mid-air before plopping into beaker!
+  const belowLocalMeniscus = float(1.0).sub(
+    smoothstep(uSubmergeMeta.y.sub(0.010), uSubmergeMeta.y.add(0.012), positionWorld.y)
+  );
+  const wetMask = belowLocalMeniscus.mul(smoothstep(0.0, 0.06, uSubmergeMeta.x));
+
   const curvExpC = clamp(length(vUnitPos).sub(1.0).div(0.7320508), 0.0, 1.0);
-  const fMacroC = mineralToothFbm(vUnitPos.mul(3.15).add(shiftB), float(1.0));
-  const pitThreshC = float(0.585).sub(smoothstep(0.08, 0.72, progC).mul(0.085));
-  const hopperRimC = smoothstep(pitThreshC.sub(0.065), pitThreshC.sub(0.012), fMacroC)
-    .mul(float(1.0).sub(smoothstep(pitThreshC.sub(0.012), pitThreshC.add(0.036), fMacroC)))
-    .mul(smoothstep(0.04, 0.18, progC));
-  const fineSparkleC = valueNoise3DTsl(vUnitPos.mul(22.0).add(shiftA));
+  const mineralStrat = mineralToothFbm(vUnitPos.mul(2.8).add(shiftB), float(1.0));
+  const fineSparkleC = valueNoise3DTsl(vUnitPos.mul(20.0).add(shiftA));
 
-  // Jewel-like wet translucent mineral salt body (saturated submerged color, zero chalky plaster wash)
-  const wetPitMask = clamp(cavityDepth.mul(1.22), 0.0, 1.0);
-  const filmThickC = mix(float(1.38), float(2.75), wetPitMask).mul(
-    float(0.90).add(fineSparkleC.mul(0.20))
+  // Kubelka-Munk pressed-mineral body: slightly chalkier dry calcite tooth in air,
+  // darkening & deepening richly by optical index-matching the instant water wets its skin!
+  const wetPitMask = clamp(cavityDepth.mul(1.15), 0.0, 1.0);
+  const filmThickC = mix(float(1.25), float(2.35), wetPitMask).mul(
+    float(0.92).add(mineralStrat.mul(0.16))
   );
-  const wetFaceBacking = mix(uPigmentRInf.mul(0.88), colCalcite.mul(0.96), float(0.18));
-  const wetCoreBacking = uPigmentRInf.mul(0.46);
-  const kmColor = kubelkaMunkGlaze(
-    uPigmentK,
-    uPigmentS,
-    filmThickC,
-    mix(wetFaceBacking, wetCoreBacking, wetPitMask)
-  );
+  const dryBacking = mix(uPigmentRInf, colCalcite, float(0.24));
+  const wetFaceBacking = mix(uPigmentRInf.mul(0.84), colCalcite.mul(0.92), float(0.10));
+  const wetCoreBacking = uPigmentRInf.mul(0.48);
+  const activeBacking = mix(dryBacking, mix(wetFaceBacking, wetCoreBacking, wetPitMask), wetMask);
+  const kmColor = kubelkaMunkGlaze(uPigmentK, uPigmentS, filmThickC, activeBacking);
 
-  // Cavity self-occlusion deepens recessed etch pits & stepped cleavage shelves while keeping wet salt luminous
-  const cavityAO = mix(
-    float(1.0),
-    float(0.56),
-    cavityDepth.mul(cavityDepth).mul(0.76).add(cavityDepth.mul(0.24))
-  );
-  const wetRichCore = kmColor.mul(cavityAO);
+  const cavityAO = mix(float(1.0), float(0.72), cavityDepth.mul(0.85));
+  const mineralBody = kmColor.mul(cavityAO);
 
-  // Subtle glistening wet bevel-edge highlight (capped cleanly at 18% so crystals never look chalky!)
-  const edgeHighlightMask = clamp(
-    float(1.0)
-      .sub(cavityDepth)
-      .mul(curvExpC.mul(0.45).add(hopperRimC.mul(0.62)).add(fineSparkleC.mul(0.16))),
-    0.0,
-    1.0
-  );
-  const crispEdgeLuster = smoothstep(0.42, 0.88, edgeHighlightMask).mul(float(1.0).sub(wetPitMask.mul(0.82)));
+  // Subtle pressed-salt crystalline bevel catch + active effervescent boundary-layer froth sheen underwater
+  const bevelLuster = smoothstep(0.32, 0.88, curvExpC).mul(float(1.0).sub(wetPitMask.mul(0.65)));
+  const fizzBoundaryRim = wetMask
+    .mul(smoothstep(0.02, 0.35, progC))
+    .mul(float(0.25).add(fineSparkleC.mul(0.75)));
 
-  // Beer-Lambert internal edge translucency + surrounding bath liquid optical immersion
   const rimTerm = float(1.0).sub(
     clamp(abs(dot(normalize(crystalNormalView), normalize(positionViewDirection))), 0.0, 1.0)
   );
   const rimPow = rimTerm.mul(rimTerm);
   const thinChord = clamp(
-    uShapeParams.x.mul(2.85).mul(float(1.0).sub(rimTerm.mul(0.62))),
+    uShapeParams.x.mul(2.6).mul(float(1.0).sub(rimTerm.mul(0.58))),
     0.04,
     0.85
   );
   const trans = beerLambertTransmittance(uPigmentExt, thinChord);
-  const bathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathConcentration);
+  const bathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathZones);
 
+  // Late-stage soft dissolving blend into surrounding tinted solution so tiny remnants melt away seamlessly
+  const lateSoftBlend = smoothstep(0.76, 0.99, progC).mul(wetMask);
   const surfaceBase = mix(
-    wetRichCore,
-    mix(uPigmentRInf.mul(1.24), colCalcite, float(0.50)),
-    clamp(crispEdgeLuster.mul(0.18).add(hopperRimC.mul(fineSparkleC).mul(0.12)), 0.0, 0.22)
+    mineralBody,
+    mix(uPigmentRInf.mul(1.12), colCalcite, float(0.46)),
+    clamp(bevelLuster.mul(0.14).add(fizzBoundaryRim.mul(rimPow).mul(0.16)), 0.0, 0.24)
   );
-  crustMaterial.colorNode = surfaceBase.mul(bathAtten);
+  const blendedWithBath = mix(surfaceBase.mul(bathAtten), uBathScatter.mul(1.15), lateSoftBlend.mul(0.45));
+
+  crustMaterial.colorNode = blendedWithBath;
   crustMaterial.emissiveNode = uPigmentRInf
     .mul(trans)
-    .mul(float(0.18).add(rimPow.mul(0.48)).add(progC.mul(0.18)))
-    .mul(mix(float(1.0), float(0.64), cavityDepth))
-    .add(colCalcite.mul(hopperRimC.mul(fineSparkleC).mul(0.12)))
+    .mul(
+      mix(float(0.05), float(0.16), wetMask)
+        .add(rimPow.mul(mix(float(0.12), float(0.44), wetMask)))
+        .add(progC.mul(wetMask).mul(0.20))
+    )
+    .mul(mix(float(1.0), float(0.75), cavityDepth))
     .mul(bathAtten);
 
-  // Submerged crystals stay authentically wet & water-glossed (0.11 in cavities, 0.24 on smooth planes)
-  crustMaterial.roughnessNode = clamp(
-    mix(float(0.24).add(fineSparkleC.mul(0.08)), float(0.11), wetPitMask),
-    0.10,
-    0.34
-  );
-  crustMaterial.clearcoatRoughnessNode = clamp(mix(float(0.14), float(0.06), wetPitMask), 0.05, 0.18);
+  // Dry mineral salt in air: matte crystalline roughness (~0.64) & ZERO clearcoat!
+  // Submerged in water: smooth water-wetted sheen (roughness ~0.28, gentle clearcoat ~0.26)!
+  const dryRough = float(0.62).add(fineSparkleC.mul(0.10));
+  const wetRough = mix(float(0.32).add(fineSparkleC.mul(0.06)), float(0.18), wetPitMask);
+  crustMaterial.roughnessNode = clamp(mix(dryRough, wetRough, wetMask), 0.16, 0.74);
+  crustMaterial.clearcoatNode = wetMask.mul(0.26);
+  crustMaterial.clearcoatRoughnessNode = clamp(mix(float(0.24), float(0.14), wetPitMask), 0.12, 0.30);
 
   const setPigment = (key: PigmentKey) => {
     const p = MINERAL_PALETTE[key];
@@ -555,6 +538,7 @@ function createDissolvingCrystalMaterial(
     crustMaterial,
     uShapeParams,
     uAspectSeed,
+    uSubmergeMeta,
     uPigmentRInf,
     uPigmentK,
     uPigmentS,
@@ -583,6 +567,10 @@ export interface DissolveMaterialSuite {
   cubeHandles: CrystalCubeMaterialHandle[];
   uBathExtinction: { value: THREE.Vector3 };
   uBathTint: { value: THREE.Vector3 };
+  uBathScatter: { value: THREE.Vector3 };
+  uBathZones: { value: THREE.Vector3 };
+  uBathKM_K: { value: THREE.Vector3 };
+  uBathKM_S: { value: THREE.Vector3 };
   uBathConcentration: { value: number };
   uSwirlOmega: { value: number };
   uRodOpacity: { value: number };
@@ -598,8 +586,12 @@ export function createDissolveMaterials(
   const calciteCol = vec3(...MINERAL_PALETTE.boneCalcite.rInfLinear);
   const celadonCol = vec3(...MINERAL_PALETTE.celadonGlauconite.rInfLinear);
 
-  const uBathExtinction = uniform(new THREE.Vector3(0.095, 0.062, 0.052));
+  const uBathExtinction = uniform(new THREE.Vector3(0.068, 0.044, 0.038));
   const uBathTint = uniform(new THREE.Vector3(0.68, 0.78, 0.80));
+  const uBathScatter = uniform(new THREE.Vector3(0.10, 0.14, 0.15));
+  const uBathZones = uniform(new THREE.Vector3(0.0, 0.0, 0.0)); // x=bottom, y=mid, z=top
+  const uBathKM_K = uniform(new THREE.Vector3(0.02, 0.02, 0.02));
+  const uBathKM_S = uniform(new THREE.Vector3(0.05, 0.05, 0.05));
   const uBathConcentration = uniform(0.0);
   const uSwirlOmega = uniform(0.0);
   const uRodOpacity = uniform(0.0);
@@ -607,16 +599,15 @@ export function createDissolveMaterials(
 
   const uKeyDir = uniform(new THREE.Vector3(2.8, 4.4, 3.3).normalize());
   const uRimDir = uniform(new THREE.Vector3(-1.5, 3.2, -3.6).normalize());
-  const uLeftStripDir = uniform(new THREE.Vector3(-0.78, 0.16, 0.60).normalize());
-  const uRightStripDir = uniform(new THREE.Vector3(0.84, 0.18, 0.51).normalize());
+  const uLeftStripDir = uniform(new THREE.Vector3(-0.92, 0.15, 0.36).normalize());
 
   // -------------------------------------------------------------------------
   // 1. Crystal-Clear Dark-Field Optical Borosilicate Glassware (Split Far/Near Passes)
-  //    Zero milky alpha washout; real viewportSharedTexture cylindrical Snell refraction,
-  //    delicate edge dispersion, double-wall thickness contours & razor-sharp studio strips.
+  //    Zero milky collar/floor washout; true air-vs-water-vs-base Snell refraction,
+  //    subtle green-calcite Boro 3.3 edge chord tint & razor-crisp grazing rim lines.
   // -------------------------------------------------------------------------
   const aGlassMeta = attribute('aGlassMeta', 'vec4'); // x=isExt, y=rimBead, z=basePuck, w=thicknessNorm
-  const boroEdgeTint = mix(celadonCol, calciteCol, float(0.62));
+  const boroEdgeTint = mix(celadonCol, calciteCol, float(0.66));
 
   // 1A. Far Exterior Glass Wall (`BackSide`, `isExt > 0.45`, rendered BEHIND liquid at renderOrder=2)
   const beakerBackOuterMat = new THREE.MeshBasicNodeMaterial({
@@ -627,22 +618,33 @@ export function createDissolveMaterials(
   beakerBackOuterMat.maskNode = aGlassMeta.x.greaterThan(0.45);
   {
     const bView = normalize(cameraPosition.sub(positionWorld));
-    const bNdotV = clamp(abs(dot(normalize(normalWorld), bView)), 0.0, 1.0);
+    const bNorm = normalize(normalWorld);
+    const bNdotV = clamp(abs(dot(bNorm, bView)), 0.0, 1.0);
     const bEdge = float(1.0).sub(bNdotV);
     const bEdge2 = bEdge.mul(bEdge);
-    const bFresnel = bEdge2.mul(bEdge2);
-    // Crisp far outer silhouette & rolled back lip ONLY — zero milky center haze
-    const backLip = aGlassMeta.y.mul(float(0.18).add(bEdge2.mul(0.32)));
-    const backHeel = aGlassMeta.z.mul(bEdge2.mul(bEdge)).mul(0.28);
-    beakerBackOuterMat.colorNode = mix(boroEdgeTint.mul(0.82), calciteCol, bFresnel.mul(0.75).add(backLip));
+    const bFresnel = bEdge2.mul(bEdge2).mul(bEdge);
+    const bRefl = normalize(bView.negate().sub(bNorm.mul(dot(bView.negate(), bNorm).mul(2.0))));
+    const backLipSpec = aGlassMeta.y.mul(
+      smoothstep(0.86, 0.995, dot(bRefl, uRimDir))
+        .mul(0.36)
+        .add(smoothstep(0.88, 0.996, dot(bRefl, uKeyDir)).mul(0.28))
+        .add(bEdge2.mul(bEdge).mul(0.16))
+    );
+    const backHeelRim = aGlassMeta.z.mul(bFresnel).mul(0.18);
+    beakerBackOuterMat.colorNode = mix(
+      boroEdgeTint.mul(0.85),
+      calciteCol,
+      clamp(bFresnel.mul(0.80).add(backLipSpec), 0.0, 1.0)
+    );
     beakerBackOuterMat.opacityNode = clamp(
-      bFresnel.mul(0.34).add(backLip).add(backHeel),
+      bFresnel.mul(0.24).add(backLipSpec).add(backHeelRim),
       0.0,
-      0.52
+      0.42
     );
   }
 
-  // 1B. Far Inner Glass Wall & Inner Floor Edge (`FrontSide`, `isExt <= 0.45`, rendered BEHIND liquid at renderOrder=2)
+  // 1B. Far Inner Glass Wall (`FrontSide`, `isExt <= 0.45`, rendered BEHIND liquid at renderOrder=2)
+  //     Strictly grazing-only (ZERO flat collar or floor haze!).
   const beakerBackInnerMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
@@ -654,33 +656,25 @@ export function createDissolveMaterials(
     const biNdotV = clamp(abs(dot(normalize(normalWorld), biView)), 0.0, 1.0);
     const biEdge = float(1.0).sub(biNdotV);
     const biEdge2 = biEdge.mul(biEdge);
-    const biRim = biEdge2.mul(biEdge2).mul(biEdge);
-    const aboveWaterBI = smoothstep(float(WATER_REST_Y - 0.010), float(WATER_REST_Y + 0.015), positionLocal.y);
-    const meniscusWetRing = smoothstep(float(WATER_REST_Y - 0.016), float(WATER_REST_Y), positionLocal.y)
-      .mul(float(1.0).sub(smoothstep(float(WATER_REST_Y), float(WATER_REST_Y + 0.018), positionLocal.y)));
-    const floorRadNorm = clamp(length(positionLocal.xz).div(WATER_RADIUS), 0.0, 1.0);
-    const innerFloorFillet = aGlassMeta.z
-      .mul(smoothstep(0.74, 0.99, floorRadNorm))
-      .mul(float(0.18).add(biEdge.mul(0.28)));
-    const innerLip = aGlassMeta.y.mul(float(0.16).add(biEdge2.mul(0.28)));
-    beakerBackInnerMat.colorNode = mix(
-      boroEdgeTint.mul(0.88),
-      calciteCol,
-      clamp(biRim.mul(0.75).add(innerLip).add(meniscusWetRing.mul(0.7)), 0.0, 1.0)
+    const biRim = biEdge2.mul(biEdge2).mul(biEdge2); // 6th power -> razor-thin inner wall tangent ONLY!
+    // Air-glass above waterline has strong refractive step; water-glass (1.474 vs 1.333) nearly vanishes!
+    const aboveWaterBI = smoothstep(
+      float(WATER_REST_Y - 0.010),
+      float(WATER_REST_Y + 0.014),
+      positionLocal.y
     );
+    const innerLipCrest = aGlassMeta.y.mul(biEdge2.mul(biEdge)).mul(0.14);
+    beakerBackInnerMat.colorNode = mix(boroEdgeTint.mul(0.88), calciteCol, biRim.mul(0.8));
     beakerBackInnerMat.opacityNode = clamp(
-      biRim.mul(mix(float(0.26), float(0.46), aboveWaterBI))
-        .add(innerFloorFillet)
-        .add(innerLip)
-        .add(meniscusWetRing.mul(0.32)),
+      biRim.mul(mix(float(0.04), float(0.28), aboveWaterBI)).add(innerLipCrest),
       0.0,
-      0.58
+      0.34
     );
   }
 
   // 1C. Near Inner Glass Wall Interface (`BackSide`, `isExt <= 0.45`, rendered IN FRONT of water at renderOrder=8)
-  //     Carves the unmistakable double-wall borosilicate glass thickness doublet (stronger air-glass above water,
-  //     subtle water-glass below + crisp capillary meniscus wetting line!)
+  //     Crisp double-wall borosilicate thickness line in dry air zone above water, vanishing cleanly into
+  //     index-matched water column below (eliminating the artificial grey shelf at 100 mL!).
   const beakerNearInnerMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
@@ -692,40 +686,44 @@ export function createDissolveMaterials(
     const niNdotV = clamp(abs(dot(normalize(normalWorld), niView)), 0.0, 1.0);
     const niEdge = float(1.0).sub(niNdotV);
     const niEdge2 = niEdge.mul(niEdge);
-    const niTangent = niEdge2.mul(niEdge2);
-    const aboveWaterNI = smoothstep(float(WATER_REST_Y - 0.010), float(WATER_REST_Y + 0.015), positionLocal.y);
-    const meniscusContact = smoothstep(float(WATER_REST_Y - 0.014), float(WATER_REST_Y), positionLocal.y)
-      .mul(float(1.0).sub(smoothstep(float(WATER_REST_Y), float(WATER_REST_Y + 0.016), positionLocal.y)));
-    const floorRadNorm = clamp(length(positionLocal.xz).div(WATER_RADIUS), 0.0, 1.0);
-    const innerFloorRim = aGlassMeta.z.mul(smoothstep(0.78, 0.99, floorRadNorm)).mul(0.28);
+    const niTangent = niEdge2.mul(niEdge2).mul(niEdge2);
+    const aboveWaterNI = smoothstep(
+      float(WATER_REST_Y - 0.008),
+      float(WATER_REST_Y + 0.014),
+      positionLocal.y
+    );
+    const meniscusContact = smoothstep(float(WATER_REST_Y - 0.008), float(WATER_REST_Y + 0.001), positionLocal.y)
+      .mul(float(1.0).sub(smoothstep(float(WATER_REST_Y + 0.001), float(WATER_REST_Y + 0.011), positionLocal.y)));
     beakerNearInnerMat.colorNode = mix(
       boroEdgeTint,
       calciteCol,
-      clamp(niTangent.mul(0.80).add(meniscusContact.mul(0.85)), 0.0, 1.0)
+      clamp(niTangent.mul(0.82).add(meniscusContact.mul(0.88)), 0.0, 1.0)
     );
     beakerNearInnerMat.opacityNode = clamp(
-      niTangent.mul(mix(float(0.32), float(0.56), aboveWaterNI))
-        .add(innerFloorRim)
-        .add(meniscusContact.mul(0.38))
-        .add(aGlassMeta.y.mul(niEdge2).mul(0.26)),
+      niTangent
+        .mul(mix(float(0.05), float(0.38), aboveWaterNI))
+        .add(meniscusContact.mul(0.18).mul(niEdge))
+        .add(aGlassMeta.y.mul(niEdge2.mul(niEdge)).mul(0.16)),
       0.0,
-      0.64
+      0.44
     );
   }
 
   // 1D. Hero Front-Face Refractive Borosilicate Glass Shell (`FrontSide`, `isExt > 0.45`, renderOrder=9)
-  //     Live waterline Snell refraction split: thin-shell air glass above WATER_REST_Y vs. true
-  //     cylindrical water-column magnifying lens below WATER_REST_Y + thick base-puck optics!
+  //     Exact 3-zone Snell refraction:
+  //       (1) Dry air cylinder above WATER_REST_Y (double-wall thickness visible, zero center warp)
+  //       (2) Water-filled cylindrical lens in [BEAKER_INNER_FLOOR_Y .. WATER_REST_Y] (liquid fills cleanly to outer wall)
+  //       (3) Solid clear Boro 3.3 glass base puck below BEAKER_INNER_FLOOR_Y (crisp optical punt, zero cloudy fog!)
   const beakerFrontMat = new THREE.MeshPhysicalNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.FrontSide,
     metalness: 0.0,
-    roughness: 0.016,
-    ior: 1.474, // True Borosilicate 3.3 (Pyrex) refractive index
+    roughness: 0.018,
+    ior: 1.474,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
-    envMapIntensity: 2.35,
+    clearcoatRoughness: 0.020,
+    envMapIntensity: 1.16,
   });
   beakerFrontMat.maskNode = aGlassMeta.x.greaterThan(0.45);
 
@@ -734,39 +732,54 @@ export function createDissolveMaterials(
   const gNdotV = clamp(abs(dot(gNorm, gView)), 0.0, 1.0);
   const gEdge = float(1.0).sub(gNdotV);
   const gEdge2 = gEdge.mul(gEdge);
-  // Exact Schlick Fresnel for n = 1.474 (F0 = 0.0367)
   const gFresnel = float(0.0367).add(float(0.9633).mul(gEdge2.mul(gEdge2).mul(gEdge)));
 
-  // Live waterline split across borosilicate wall: dry air shell above vs. water-filled cylindrical lens below
-  const belowWaterFront = float(1.0).sub(
-    smoothstep(float(WATER_REST_Y - 0.014), float(WATER_REST_Y + 0.016), positionLocal.y)
+  // Exact 3-zone vertical gate so solid glass base below BEAKER_INNER_FLOOR_Y is NEVER treated as water!
+  const belowMeniscus = float(1.0).sub(
+    smoothstep(float(WATER_REST_Y - 0.012), float(WATER_REST_Y + 0.014), positionLocal.y)
   );
-  const atMeniscusBand = smoothstep(float(WATER_REST_Y - 0.022), float(WATER_REST_Y), positionLocal.y)
-    .mul(float(1.0).sub(smoothstep(float(WATER_REST_Y), float(WATER_REST_Y + 0.022), positionLocal.y)));
+  const aboveInnerFloor = smoothstep(
+    float(BEAKER_INNER_FLOOR_Y - 0.008),
+    float(BEAKER_INNER_FLOOR_Y + 0.014),
+    positionLocal.y
+  );
+  const inWaterColumn = belowMeniscus.mul(aboveInnerFloor);
+  const inSolidBase = float(1.0).sub(aboveInnerFloor);
+
+  const atMeniscusBand = smoothstep(float(WATER_REST_Y - 0.016), float(WATER_REST_Y), positionLocal.y)
+    .mul(float(1.0).sub(smoothstep(float(WATER_REST_Y), float(WATER_REST_Y + 0.016), positionLocal.y)));
 
   const nViewG = normalize(normalView);
-  const baseHeelMask = aGlassMeta.z.mul(smoothstep(0.18, 0.95, gEdge));
+  const baseHeelMask = aGlassMeta.z.mul(smoothstep(0.24, 0.96, gEdge));
 
-  // Above waterline: thin-shell cylindrical air refraction (gentle edge wall shift, near-zero center distortion)
-  const airAmp = float(0.0028).add(gEdge2.mul(0.026)).add(aGlassMeta.y.mul(0.018));
+  // Zone 1: Thin-walled air cylinder above water (distortion restricted strictly to outer curved wall)
+  const airAmp = gEdge2.mul(gEdge).mul(0.018).add(aGlassMeta.y.mul(0.012));
   const refractOffAir = vec2(nViewG.x.negate(), nViewG.y).mul(airAmp);
 
-  // Below waterline: authentic cylindrical water-column magnifying lens (n_water=1.333 -> horizontal magnification + meniscus jog!)
-  const waterLensHoriz = float(0.034)
-    .mul(float(1.0).sub(gEdge2.mul(0.28)))
-    .add(gEdge2.mul(0.044))
-    .add(baseHeelMask.mul(0.022));
-  const waterLensVert = float(0.009).add(baseHeelMask.mul(0.028)).add(gEdge2.mul(0.012));
+  // Zone 2: Cylindrical water lens — gentle lateral magnification stretches interior liquid cleanly toward outer wall
+  // without pulling dark exterior #212529 background pixels inside the silhouette!
+  const outerSilhouetteGuard = float(1.0).sub(smoothstep(0.84, 0.985, gEdge));
+  const waterLensHoriz = float(0.015).add(gEdge2.mul(0.014)).mul(outerSilhouetteGuard);
+  const waterLensVert = float(0.004).add(gEdge2.mul(0.008));
   const refractOffWater = vec2(
     nViewG.x.negate().mul(waterLensHoriz),
-    nViewG.y.mul(waterLensVert).add(atMeniscusBand.mul(0.014))
+    nViewG.y.mul(waterLensVert).add(atMeniscusBand.mul(0.008))
   );
-  const refractOff = mix(refractOffAir, refractOffWater, belowWaterFront);
 
-  // Subtle borosilicate chromatic dispersion (Abbe V_d ~ 65.4) along thick wall curves & solid base heel
-  const dispScale = float(0.00018)
-    .add(gEdge2.mul(0.00068))
-    .add(baseHeelMask.mul(0.00072));
+  // Zone 3: Solid clear borosilicate base puck below inner floor (gentle upward refraction without dragging floor plumes into bottom rim!)
+  const refractOffBase = vec2(
+    nViewG.x.negate().mul(float(0.007).add(gEdge2.mul(0.012))).mul(outerSilhouetteGuard),
+    float(0.006).add(gEdge2.mul(0.010))
+  );
+
+  const refractOff = mix(
+    mix(refractOffAir, refractOffBase, inSolidBase),
+    refractOffWater,
+    inWaterColumn
+  );
+
+  // Subtle borosilicate chromatic dispersion along thick grazing curves & solid base heel
+  const dispScale = gEdge2.mul(0.00048).add(baseHeelMask.mul(0.00052));
   const dispDir = vec2(nViewG.x.negate(), nViewG.y);
 
   const uvR = clamp(screenUV.add(refractOff).add(dispDir.mul(dispScale)), vec2(0.003), vec2(0.997));
@@ -779,63 +792,46 @@ export function createDissolveMaterials(
     viewportSharedTexture(uvB).b
   );
 
-  // Borosilicate optical chord absorption + true multiplicative Beer-Lambert liquid transmission below waterline
-  const glassOpticalChord = float(0.022)
-    .add(gEdge2.mul(gEdge).mul(0.72))
-    .add(aGlassMeta.z.mul(0.32).mul(float(0.40).add(gEdge2.mul(0.60))))
-    .add(aGlassMeta.y.mul(0.32));
-  const boroAtten = exp(vec3(0.24, 0.082, 0.118).negate().mul(glassOpticalChord));
-  const bathConcMix = float(1.0).sub(exp(uBathConcentration.negate().mul(1.15)));
-  const waterWallChord = mix(float(0.55), float(1.25), gNdotV).mul(belowWaterFront);
-  const waterBeerLambert = mix(
-    vec3(1.0),
-    beerLambertTransmittance(uBathExtinction, waterWallChord),
-    bathConcMix.mul(0.48)
-  );
+  // Pure low-iron Borosilicate 3.3 optical chord absorption (crystal-clear face, faint seafoam-calcite grazing edge)
+  const glassOpticalChord = float(0.012)
+    .add(gEdge2.mul(gEdge).mul(0.62))
+    .add(aGlassMeta.z.mul(0.22).mul(gEdge2))
+    .add(aGlassMeta.y.mul(0.20));
+  const boroAtten = exp(vec3(0.18, 0.062, 0.088).negate().mul(glassOpticalChord));
 
-  // Classic dark-field laboratory glassware total-internal-reflection dark band + double-wall contrast
-  const innerDarkBand = smoothstep(0.56, 0.78, gEdge).mul(float(1.0).sub(smoothstep(0.83, 0.96, gEdge)));
+  // Classic dark-field laboratory glassware TIR dark rim line right inside outer tangent edge
+  const innerDarkBand = smoothstep(0.66, 0.84, gEdge).mul(float(1.0).sub(smoothstep(0.88, 0.97, gEdge)));
   const glassTransmission = refractedBg
     .mul(boroAtten)
-    .mul(waterBeerLambert)
-    .mul(float(1.0).sub(gFresnel.mul(0.68)))
-    .mul(float(1.0).sub(innerDarkBand.mul(0.38)));
+    .mul(float(1.0).sub(gFresnel.mul(0.56)))
+    .mul(float(1.0).sub(innerDarkBand.mul(0.34)));
 
-  // Restrained optical edge catches + solid base puck internal bath bounce
+  // Razor-crisp fire-polished lip & extreme grazing silhouette catch ONLY (zero painted vertical bars!)
   const gRefl = normalize(gView.negate().sub(gNorm.mul(dot(gView.negate(), gNorm).mul(2.0))));
-  const stripLeft = smoothstep(0.955, 0.997, dot(gRefl, uLeftStripDir));
-  const stripRight = smoothstep(0.96, 0.998, dot(gRefl, uRightStripDir)).mul(0.68);
-  const keySpark = smoothstep(0.965, 0.998, dot(gRefl, uKeyDir)).mul(0.74);
-  const rimWire = smoothstep(0.93, 0.995, dot(gRefl, uRimDir)).mul(0.52);
+  const keySpark = smoothstep(0.972, 0.999, dot(gRefl, uKeyDir)).mul(0.68);
+  const rimWire = smoothstep(0.945, 0.997, dot(gRefl, uRimDir)).mul(0.48);
 
-  const sharpEdgeSilhouette = smoothstep(0.76, 0.986, gEdge).mul(gEdge2);
-  const lipHighlight = aGlassMeta.y.mul(float(0.16).add(keySpark.mul(0.58)).add(rimWire.mul(0.48)));
-  const heelBathReflect = aGlassMeta.z
-    .mul(smoothstep(0.42, 0.96, gEdge))
-    .mul(float(0.10).add(gEdge2.mul(0.34)))
-    .mul(mix(boroEdgeTint, uBathTint, bathConcMix.mul(0.72)));
-  const meniscusRimSpark = atMeniscusBand
-    .mul(float(0.08).add(gEdge2.mul(0.24)))
-    .mul(mix(calciteCol, uBathTint, bathConcMix.mul(0.25)));
+  const sharpEdgeSilhouette = smoothstep(0.84, 0.992, gEdge).mul(gEdge2);
+  const lipHighlight = aGlassMeta.y.mul(keySpark.add(rimWire).add(gEdge2.mul(gEdge).mul(0.18)));
+  const bathConcMix = float(1.0).sub(exp(uBathConcentration.negate().mul(0.95)));
+  const heelBathReflect = inSolidBase
+    .mul(smoothstep(0.58, 0.96, gEdge))
+    .mul(gEdge2.mul(0.22))
+    .mul(mix(boroEdgeTint, uBathScatter.mul(1.25), bathConcMix.mul(0.75)));
 
-  // Zero diffuse chalkiness: 100% refracted backdrop + physical GGX PMREM reflections + crisp edge optics!
   beakerFrontMat.colorNode = vec3(0.0);
   beakerFrontMat.backdropNode = glassTransmission;
   beakerFrontMat.backdropAlphaNode = float(1.0);
   beakerFrontMat.opacityNode = float(1.0);
   beakerFrontMat.emissiveNode = calciteCol
-    .mul(
-      stripLeft
-        .mul(0.12)
-        .add(stripRight.mul(0.08))
-        .add(lipHighlight.mul(0.38))
-        .add(sharpEdgeSilhouette.mul(0.24))
-    )
-    .add(heelBathReflect.mul(0.42))
-    .add(meniscusRimSpark);
+    .mul(lipHighlight.mul(0.42).add(sharpEdgeSilhouette.mul(0.22)))
+    .add(heelBathReflect);
 
   // -------------------------------------------------------------------------
-  // 2. Limpid Watertight Deformable Water Volume (Crystal Clear -> Rich Beer-Lambert Solute)
+  // 2. Stratified Luminous Kubelka-Munk / Beer-Lambert Water Volume
+  //    - Top meniscus (`isTop = 1`): crisp air-water specular + wave normal clearcoat
+  //    - Wetted side wall (`isTop = 0`): ZERO air-water clearcoat ghost bar; smooth 3-zone
+  //      vertical pigment stratification (pooling at bottom -> homogenizing when swirled!)
   // -------------------------------------------------------------------------
   const aWaterMeta = attribute('aWaterMeta', 'vec4'); // x=isTop, y=radialFrac, z=heightFrac, w=capillaryRim
 
@@ -844,11 +840,11 @@ export function createDissolveMaterials(
     depthWrite: false,
     side: THREE.FrontSide,
     metalness: 0.0,
-    roughness: 0.026,
+    roughness: 0.024,
     ior: 1.333,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.025,
-    envMapIntensity: 1.82,
+    clearcoat: 0.0,
+    clearcoatRoughness: 0.024,
+    envMapIntensity: 0.95,
   });
 
   // Unconditional uniform-control-flow sample of live 48x48 gravity-capillary wave PDE texture
@@ -862,13 +858,18 @@ export function createDissolveMaterials(
   );
   const waveSamp = texture(sim.waveTexture, waveUv).level(float(0.0));
 
-  // Perturb top free-surface normal via live wave gradients (dH/dx, dH/dz) so ripples steer Fresnel & softbox!
-  const waterWaveSlopeX = waveSamp.g.mul(aWaterMeta.x).mul(1.08);
-  const waterWaveSlopeZ = waveSamp.b.mul(aWaterMeta.x).mul(1.08);
+  // Perturb BOTH base normal AND clearcoat normal on top meniscus so wave ripples steer studio reflections!
+  const waterWaveSlopeX = waveSamp.g.mul(aWaterMeta.x).mul(1.25);
+  const waterWaveSlopeZ = waveSamp.b.mul(aWaterMeta.x).mul(1.25);
   const waterLocalPerturbed = normalize(
     normalLocal.add(vec3(waterWaveSlopeX.negate(), float(0.0), waterWaveSlopeZ.negate()))
   );
-  waterMat.normalNode = transformNormalToView(waterLocalPerturbed);
+  const waterViewNorm = transformNormalToView(waterLocalPerturbed);
+  waterMat.normalNode = waterViewNorm;
+  waterMat.clearcoatNormalNode = waterViewNorm;
+  // Clearcoat active ONLY on top air-water interface (glass-wetted vertical side wall has R_0 = 0.0025 -> zero ghost bar!)
+  waterMat.clearcoatNode = aWaterMeta.x.mul(0.92);
+  waterMat.roughnessNode = mix(float(0.72), float(0.022), aWaterMeta.x);
 
   const wView = normalize(cameraPosition.sub(positionWorld));
   const wNorm = normalize(
@@ -880,67 +881,98 @@ export function createDissolveMaterials(
     float(0.98).mul(wOneMinus.mul(wOneMinus).mul(wOneMinus).mul(wOneMinus))
   );
 
-  // Beer-Lambert optical chord transmittance across the cylindrical water column
-  const opticalChord = mix(float(1.45), float(0.65), wNdotV).mul(
-    float(0.75).add(float(1.0).sub(aWaterMeta.z).mul(0.35))
+  // Smoothly interpolate 3-zone vertical solute concentration across heightFrac (0 = floor .. 1 = meniscus)
+  const hFracW = clamp(aWaterMeta.z, 0.0, 1.0);
+  const zoneConcSide = mix(
+    mix(uBathZones.x, uBathZones.y, smoothstep(0.0, 0.50, hFracW)),
+    uBathZones.z,
+    smoothstep(0.46, 1.0, hFracW)
   );
-  const bathTrans = beerLambertTransmittance(uBathExtinction, opticalChord);
-  const soluteStrength = float(1.0).sub(exp(uBathConcentration.negate().mul(1.25)));
+  const activeZoneConc = max(float(0.0), select(aWaterMeta.x.greaterThan(0.5), uBathZones.z, zoneConcSide));
+  const localSoluteStrength = float(1.0).sub(exp(activeZoneConc.negate().mul(0.82)));
+
+  // Cylindrical optical path chord (thickest through beaker center, tapering toward curved outer glass edges)
+  const opticalChord = mix(float(0.48), float(1.38), wNdotV);
+  const kmSolutionGlaze = kubelkaMunkGlaze(
+    uBathKM_K,
+    uBathKM_S,
+    activeZoneConc.mul(opticalChord).mul(0.42),
+    mix(vec3(0.18, 0.22, 0.24), uBathTint, clamp(localSoluteStrength.mul(0.92), 0.0, 0.92))
+  );
+
+  // Studio overhead + rear-rim forward/internal colloidal scatter keeps blended multi-pigments jewel-clear (never brown mud!)
+  const keyForward = clamp(dot(wNorm, uKeyDir).mul(0.5).add(0.5), 0.0, 1.0);
+  const rimThrough = clamp(dot(wView.negate(), uRimDir).mul(0.5).add(0.5), 0.0, 1.0);
+  const litSolutionCol = mix(kmSolutionGlaze, uBathScatter.mul(1.22), float(0.46)).mul(
+    float(0.68).add(keyForward.mul(0.36)).add(rimThrough.mul(0.28))
+  );
 
   const wRefl = normalize(wView.negate().sub(wNorm.mul(dot(wView.negate(), wNorm).mul(2.0))));
-  const topSoftbox = smoothstep(0.80, 0.985, dot(wRefl, uKeyDir)).mul(aWaterMeta.x);
-  const topRimBand = smoothstep(0.84, 0.985, dot(wRefl, uRimDir)).mul(aWaterMeta.x).mul(0.65);
+  const topSoftbox = smoothstep(0.82, 0.988, dot(wRefl, uKeyDir)).mul(aWaterMeta.x);
+  const topRimBand = smoothstep(0.85, 0.988, dot(wRefl, uRimDir)).mul(aWaterMeta.x).mul(0.60);
 
   const rippleSlopeMag = length(vec2(waveSamp.g, waveSamp.b));
-  const rippleSlopeCue = clamp(waveSamp.g.mul(0.55).sub(waveSamp.b.mul(0.42)), -0.34, 0.34)
+  const rippleSlopeCue = clamp(waveSamp.g.mul(0.52).sub(waveSamp.b.mul(0.40)), -0.32, 0.32)
     .mul(aWaterMeta.x);
-  const boilSparkle = smoothstep(0.06, 0.36, rippleSlopeMag).mul(aWaterMeta.x);
+  const boilSparkle = smoothstep(0.05, 0.34, rippleSlopeMag).mul(aWaterMeta.x);
 
-  // Authentic double-band concave optical meniscus right where water climbs the inner borosilicate glass wall:
-  // thin dark refractive trough immediately below a razor-bright silvery capillary rim crest!
-  const meniscusCrest = smoothstep(0.60, 0.98, aWaterMeta.w);
-  const meniscusTrough = smoothstep(0.18, 0.54, aWaterMeta.w).mul(float(1.0).sub(meniscusCrest));
+  // Authentic double-band concave capillary meniscus right where water wets the inner borosilicate wall
+  const meniscusCrest = smoothstep(0.64, 0.985, aWaterMeta.w);
+  const meniscusTrough = smoothstep(0.22, 0.58, aWaterMeta.w).mul(float(1.0).sub(meniscusCrest));
 
-  const clearWaterHue = mix(celadonCol.mul(0.50), vec3(0.06, 0.09, 0.11), float(0.78));
-  const tintedBathColor = mix(clearWaterHue, uBathTint, clamp(soluteStrength.mul(1.28), 0.0, 0.96))
-    .mul(mix(vec3(1.0), bathTrans.mul(0.62).add(0.46), soluteStrength.mul(0.72)));
+  const clearWaterHue = vec3(0.08, 0.12, 0.14);
+  const tintedBathColor = mix(clearWaterHue, litSolutionCol, clamp(localSoluteStrength.mul(1.15), 0.0, 0.96));
+  const topMeniscusTint = mix(clearWaterHue, litSolutionCol, clamp(localSoluteStrength.mul(0.55), 0.0, 0.72));
+  const sideOrTopBase = mix(tintedBathColor, topMeniscusTint, aWaterMeta.x);
 
-  const floorPoolRichness = float(1.0).sub(aWaterMeta.z).mul(soluteStrength).mul(0.28);
-  // Keep top meniscus reflection crisp, cool, & glass-clear (ZERO opaque muddy pigment skin across the top disc!)
-  const sideOrTopBase = mix(tintedBathColor, clearWaterHue.mul(0.85), aWaterMeta.x.mul(0.76));
   const waterSurfaceCol = mix(
-    sideOrTopBase.mul(float(1.0).sub(meniscusTrough.mul(0.64))),
+    sideOrTopBase.mul(float(1.0).sub(meniscusTrough.mul(0.55))),
     calciteCol,
     clamp(
-      wFresnel.mul(0.46).add(meniscusCrest.mul(0.90)).add(topSoftbox.mul(0.74)).add(boilSparkle.mul(0.28)),
+      wFresnel
+        .mul(aWaterMeta.x.mul(0.42).add(0.06))
+        .add(meniscusCrest.mul(0.82))
+        .add(topSoftbox.mul(0.68))
+        .add(boilSparkle.mul(0.26)),
       0.0,
-      0.95
+      0.94
     )
-  ).add(calciteCol.mul(rippleSlopeCue.mul(0.24)));
+  ).add(calciteCol.mul(rippleSlopeCue.mul(0.20)));
 
   waterMat.colorNode = waterSurfaceCol;
   waterMat.emissiveNode = calciteCol
     .mul(
       meniscusCrest
-        .mul(0.42)
-        .add(topSoftbox.mul(0.36))
-        .add(topRimBand.mul(0.24))
-        .add(boilSparkle.mul(0.20))
+        .mul(0.32)
+        .add(topSoftbox.mul(0.28))
+        .add(topRimBand.mul(0.18))
+        .add(boilSparkle.mul(0.18))
     )
-    .add(uBathTint.mul(float(1.0).sub(aWaterMeta.x).mul(soluteStrength.mul(0.065).add(floorPoolRichness.mul(0.09)))));
+    .add(
+      litSolutionCol.mul(
+        float(1.0)
+          .sub(aWaterMeta.x.mul(0.55))
+          .mul(localSoluteStrength.mul(0.22).mul(float(0.65).add(rimThrough.mul(0.55))))
+      )
+    );
 
-  // Crystal-limpid water: top meniscus stays optically clear (reflecting sky/softbox & crisp silver rim),
-  // while side column carries gentle Beer-Lambert depth without turning opaque or muddy!
-  const sideSoluteAlpha = float(1.0).sub(aWaterMeta.x).mul(soluteStrength.mul(0.14).add(floorPoolRichness.mul(0.12)));
+  // Translucent mineral tincture: crystal-clear distilled water at conc=0 (alpha ~ 0.006 on sides),
+  // smoothly building translucent jewel-like solution tint up to ~0.38 alpha so submerged crystals,
+  // swirling dye ribbons, and silver bubbles ALWAYS stay crisp & legible through the colored bath!
+  const sideSoluteAlpha = float(1.0)
+    .sub(aWaterMeta.x)
+    .mul(localSoluteStrength.mul(0.32).mul(float(0.55).add(wNdotV.mul(0.45))));
+  const topSoluteAlpha = aWaterMeta.x.mul(localSoluteStrength.mul(0.14));
   waterMat.opacityNode = clamp(
-    float(0.008)
+    float(0.006)
       .add(sideSoluteAlpha)
-      .add(wFresnel.mul(0.24).mul(aWaterMeta.x.add(0.18)))
-      .add(meniscusCrest.mul(0.56))
-      .add(meniscusTrough.mul(0.30))
-      .add(aWaterMeta.x.mul(0.022).add(topSoftbox.mul(0.30)).add(boilSparkle.mul(0.14))),
-    0.008,
-    0.58
+      .add(topSoluteAlpha)
+      .add(wFresnel.mul(0.22).mul(aWaterMeta.x))
+      .add(meniscusCrest.mul(0.46))
+      .add(meniscusTrough.mul(0.20))
+      .add(aWaterMeta.x.mul(0.018).add(topSoftbox.mul(0.26)).add(boilSparkle.mul(0.14))),
+    0.006,
+    0.54
   );
 
   // -------------------------------------------------------------------------
@@ -950,46 +982,47 @@ export function createDissolveMaterials(
     transparent: true,
     depthWrite: false,
     side: THREE.FrontSide,
-    metalness: 0.12,
-    roughness: 0.025,
+    metalness: 0.08,
+    roughness: 0.022,
     ior: 1.333,
     clearcoat: 1.0,
     clearcoatRoughness: 0.018,
-    envMapIntensity: 2.2,
+    envMapIntensity: 1.65,
   });
 
   const bView = normalize(cameraPosition.sub(positionWorld));
   const bNorm = normalize(normalWorld);
   const bNdotV = clamp(abs(dot(bNorm, bView)), 0.0, 1.0);
   const bRim = float(1.0).sub(bNdotV);
-  const bSilverRim = bRim.mul(bRim).mul(float(0.35).add(bRim.mul(0.65)));
+  // Underwater air bubble (n_water=1.333 -> n_air=1.0) undergoes Total Internal Reflection past sin(theta)=0.75!
+  const bSilverRim = smoothstep(0.34, 0.88, bRim);
   const bRefl = normalize(bView.negate().sub(bNorm.mul(dot(bView.negate(), bNorm).mul(2.0))));
-  const bKeySpec = smoothstep(0.86, 0.988, dot(bRefl, uKeyDir));
-  const bLeftSpec = smoothstep(0.86, 0.985, dot(bRefl, uLeftStripDir)).mul(0.85);
+  const bKeySpec = smoothstep(0.88, 0.992, dot(bRefl, uKeyDir));
+  const bLeftSpec = smoothstep(0.88, 0.990, dot(bRefl, uLeftStripDir)).mul(0.75);
 
-  const bBathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathConcentration);
-  const bubbleTint = mix(calciteCol, uBathTint, clamp(uBathConcentration.mul(0.22), 0.0, 0.34));
+  const bBathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathZones);
+  const bubbleTint = mix(calciteCol, uBathTint, clamp(uBathConcentration.mul(0.26), 0.0, 0.42));
   bubbleMat.colorNode = mix(bubbleTint, calciteCol, clamp(bSilverRim.add(bKeySpec), 0.0, 1.0)).mul(bBathAtten);
   bubbleMat.emissiveNode = calciteCol
-    .mul(bSilverRim.mul(0.62).add(bKeySpec.mul(0.95)).add(bLeftSpec.mul(0.50)))
-    .mul(mix(vec3(1.0), bBathAtten, float(0.65)));
+    .mul(bSilverRim.mul(0.58).add(bKeySpec.mul(0.92)).add(bLeftSpec.mul(0.44)))
+    .mul(mix(vec3(1.0), bBathAtten, float(0.55)));
   bubbleMat.opacityNode = clamp(
-    float(0.08).add(bSilverRim.mul(0.84)).add(bKeySpec.mul(0.72)).add(bLeftSpec.mul(0.36)),
-    0.08,
-    0.96
+    float(0.06).add(bSilverRim.mul(0.84)).add(bKeySpec.mul(0.72)).add(bLeftSpec.mul(0.32)),
+    0.06,
+    0.95
   );
 
   // -------------------------------------------------------------------------
-  // 4. Solid Faceted Detaching Mineral Crumbs / Granules (Per-Instance Pigment + Wet Immersion)
+  // 4. Fine Crystalline Settling Mineral Salt Grains (Per-Instance Pigment + Wet Immersion)
   // -------------------------------------------------------------------------
   const aCrumbColor = attribute('aCrumbColor', 'vec3');
   const crumbMat = new THREE.MeshPhysicalNodeMaterial({
-    metalness: 0.02,
-    roughness: 0.22,
-    ior: 1.54,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.09,
-    envMapIntensity: 1.4,
+    metalness: 0.01,
+    roughness: 0.28,
+    ior: 1.52,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.16,
+    envMapIntensity: 0.85,
   });
 
   const vCrumbLocal = positionGeometry.toVarying();
@@ -1000,31 +1033,30 @@ export function createDissolveMaterials(
     vCrumbLocal.mul(8.5).add(crSeedShift).add(vec3(13.7, 5.1, 9.3))
   ).sub(0.5);
 
-  // Crisp facet micro-normal perturbation in view space (safe for anisotropic InstancedMesh)
   const crBaseNV = normalize(normalView);
   const crRefV = select(abs(crBaseNV.y).lessThan(0.9), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
   const crTanV = normalize(cross(crRefV, crBaseNV));
   const crBitanV = cross(crBaseNV, crTanV);
   const crMicroNV = normalize(
-    crBaseNV.add(crTanV.mul(crSlope1.mul(0.22))).add(crBitanV.mul(crSlope2.mul(0.22)))
+    crBaseNV.add(crTanV.mul(crSlope1.mul(0.16))).add(crBitanV.mul(crSlope2.mul(0.16)))
   );
   crumbMat.normalNode = crMicroNV;
+  crumbMat.clearcoatNormalNode = crMicroNV;
 
   const crNdotV = clamp(abs(dot(crMicroNV, normalize(positionViewDirection))), 0.0, 1.0);
   const crRim = float(1.0).sub(crNdotV);
   const crWet = smoothstep(0.35, 0.78, crGrain);
-  const crBathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathConcentration);
+  const crBathAtten = evalSubmergedBathAtten(positionWorld, uBathExtinction, uBathZones);
 
-  // Wet jewel-toned mineral salt chips matching parent submerged crystal (zero chalky white coating)
-  const crDeepCol = aCrumbColor.mul(mix(float(0.92), float(0.64), crWet));
-  crumbMat.colorNode = mix(crDeepCol, calciteCol, clamp(crRim.mul(crRim).mul(0.18), 0.0, 0.20)).mul(
+  const crDeepCol = aCrumbColor.mul(mix(float(0.88), float(0.62), crWet));
+  crumbMat.colorNode = mix(crDeepCol, calciteCol, clamp(crRim.mul(crRim).mul(0.14), 0.0, 0.18)).mul(
     crBathAtten
   );
   crumbMat.emissiveNode = aCrumbColor
-    .mul(float(0.14).add(crRim.mul(crRim).mul(0.34)))
+    .mul(float(0.12).add(crRim.mul(crRim).mul(0.28)))
     .mul(crBathAtten);
-  crumbMat.roughnessNode = clamp(mix(float(0.26), float(0.11), crWet), 0.10, 0.34);
-  crumbMat.clearcoatRoughnessNode = clamp(mix(float(0.15), float(0.06), crWet), 0.05, 0.18);
+  crumbMat.roughnessNode = clamp(mix(float(0.34), float(0.18), crWet), 0.16, 0.42);
+  crumbMat.clearcoatRoughnessNode = clamp(mix(float(0.22), float(0.12), crWet), 0.10, 0.28);
 
   // -------------------------------------------------------------------------
   // 5. Slender Tactile Borosilicate Glass Stirring Rod Material
@@ -1033,29 +1065,29 @@ export function createDissolveMaterials(
     transparent: true,
     depthWrite: false,
     side: THREE.FrontSide,
-    metalness: 0.04,
-    roughness: 0.022,
+    metalness: 0.02,
+    roughness: 0.020,
     ior: 1.474,
     clearcoat: 1.0,
     clearcoatRoughness: 0.02,
-    envMapIntensity: 2.1,
+    envMapIntensity: 1.55,
   });
 
   const rView = normalize(cameraPosition.sub(positionWorld));
   const rNorm = normalize(normalWorld);
   const rNdotV = clamp(abs(dot(rNorm, rView)), 0.0, 1.0);
   const rEdge = float(1.0).sub(rNdotV);
-  const rFresnel = float(0.06).add(float(0.94).mul(rEdge.mul(rEdge).mul(rEdge)));
+  const rFresnel = float(0.05).add(float(0.95).mul(rEdge.mul(rEdge).mul(rEdge)));
   const rRefl = normalize(rView.negate().sub(rNorm.mul(dot(rView.negate(), rNorm).mul(2.0))));
-  const rHighlight = smoothstep(0.86, 0.99, dot(rRefl, uKeyDir))
-    .add(smoothstep(0.88, 0.99, dot(rRefl, uLeftStripDir)).mul(0.82));
+  const rHighlight = smoothstep(0.88, 0.992, dot(rRefl, uKeyDir))
+    .add(smoothstep(0.88, 0.992, dot(rRefl, uLeftStripDir)).mul(0.76));
 
   rodMat.colorNode = mix(boroEdgeTint, calciteCol, clamp(rFresnel.add(rHighlight), 0.0, 1.0));
-  rodMat.emissiveNode = calciteCol.mul(rFresnel.mul(0.22).add(rHighlight.mul(0.55)));
+  rodMat.emissiveNode = calciteCol.mul(rFresnel.mul(0.18).add(rHighlight.mul(0.48)));
   rodMat.opacityNode = clamp(
-    float(0.08).add(rFresnel.mul(0.68)).add(rHighlight.mul(0.38)),
+    float(0.06).add(rFresnel.mul(0.64)).add(rHighlight.mul(0.36)),
     0.0,
-    0.92
+    0.90
   ).mul(uRodOpacity);
 
   // -------------------------------------------------------------------------
@@ -1073,13 +1105,13 @@ export function createDissolveMaterials(
   const mView = normalize(cameraPosition.sub(positionWorld));
   const mNorm = normalize(normalWorld);
   const mNdotV = clamp(abs(dot(mNorm, mView)), 0.0, 1.0);
-  const mLightShade = float(0.76).add(clamp(dot(mNorm, uKeyDir), 0.0, 1.0).mul(0.26));
-  const mAngleSeat = smoothstep(0.14, 0.48, mNdotV);
+  const mLightShade = float(0.78).add(clamp(dot(mNorm, uKeyDir), 0.0, 1.0).mul(0.24));
+  const mAngleSeat = smoothstep(0.16, 0.50, mNdotV);
   markingsMat.colorNode = calciteCol.mul(mLightShade);
-  markingsMat.opacityNode = markSamp.a.mul(0.86).mul(mAngleSeat);
+  markingsMat.opacityNode = markSamp.a.mul(0.88).mul(mAngleSeat);
 
   // -------------------------------------------------------------------------
-  // 7. Focused Refracted Floor Caustic Filaments (ZERO Milky Disc Washout)
+  // 7. Focused Wave-Driven Floor Caustic Filaments (ZERO Static Floor Fog!)
   // -------------------------------------------------------------------------
   const causticDiscMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
@@ -1100,22 +1132,21 @@ export function createDissolveMaterials(
   const cSlopeMag = length(vec2(cWave.g, cWave.b));
   const cCausticNoise = mineralToothFbm(
     vec3(
-      positionLocal.x.mul(4.4).add(cWave.g.mul(2.8)),
-      uTime.mul(0.32),
-      positionLocal.z.mul(4.4).add(cWave.b.mul(2.8))
+      positionLocal.x.mul(4.2).add(cWave.g.mul(3.2)),
+      uTime.mul(0.30),
+      positionLocal.z.mul(4.2).add(cWave.b.mul(3.2))
     ),
-    float(1.8)
+    float(1.7)
   );
-  // Crisp thin wall caustic ring + high-threshold bright ripple filaments ONLY (zero flat floor fog!)
-  const wallCausticRing = smoothstep(0.80, 0.955, cRad).mul(smoothstep(1.0, 0.955, cRad));
-  const causticFilaments = smoothstep(0.64, 0.88, cCausticNoise)
-    .mul(float(0.22).add(cSlopeMag.mul(2.8)));
-  const causticEnergy = causticFilaments.add(wallCausticRing.mul(0.62));
-  const floorEdgeFade = float(1.0).sub(smoothstep(0.95, 1.0, cRad));
+  // Delicate glass-heel focal ring + dynamic surface-wave caustic shimmer ONLY (zero milky floor disc!)
+  const wallCausticRing = smoothstep(0.88, 0.968, cRad).mul(smoothstep(1.0, 0.968, cRad));
+  const causticFilaments = smoothstep(0.68, 0.92, cCausticNoise).mul(cSlopeMag.mul(3.4));
+  const causticEnergy = causticFilaments.add(wallCausticRing.mul(0.38));
+  const floorEdgeFade = float(1.0).sub(smoothstep(0.96, 1.0, cRad));
 
-  const floorTint = mix(calciteCol, uBathTint, clamp(uBathConcentration.mul(0.68), 0.0, 0.88));
-  causticDiscMat.colorNode = mix(floorTint, calciteCol, clamp(causticEnergy.mul(0.70), 0.0, 0.90));
-  causticDiscMat.opacityNode = clamp(causticEnergy.mul(0.24), 0.0, 0.30).mul(floorEdgeFade);
+  const floorTint = mix(calciteCol, uBathScatter.mul(1.25), clamp(uBathZones.x.mul(0.65), 0.0, 0.85));
+  causticDiscMat.colorNode = mix(floorTint, calciteCol, clamp(causticEnergy.mul(0.65), 0.0, 0.90));
+  causticDiscMat.opacityNode = clamp(causticEnergy.mul(0.18), 0.0, 0.24).mul(floorEdgeFade);
 
   // -------------------------------------------------------------------------
   // 8. Four Single Watertight 3D Eroding Crystalline Mineral Cube Materials
@@ -1123,13 +1154,22 @@ export function createDissolveMaterials(
   const cubeHandles: CrystalCubeMaterialHandle[] = [];
   for (let i = 0; i < MAX_ACTIVE_CUBES; i++) {
     cubeHandles.push(
-      createDissolvingCrystalMaterial('celadonGlauconite', uBathExtinction, uBathConcentration)
+      createDissolvingCrystalMaterial(
+        'celadonGlauconite',
+        uBathExtinction,
+        uBathZones,
+        uBathScatter
+      )
     );
   }
 
   const syncFromSim = (s: BeakerDissolveSim) => {
     uBathExtinction.value.copy(s.bathExtinctionRgb);
     uBathTint.value.copy(s.bathTintRgb);
+    uBathScatter.value.copy(s.bathScatterRgb);
+    uBathZones.value.set(s.bathBottomConc, s.bathMidConc, s.bathTopConc);
+    uBathKM_K.value.copy(s.bathKM_K);
+    uBathKM_S.value.copy(s.bathKM_S);
     uBathConcentration.value = s.bathSoluteMass;
     uSwirlOmega.value = s.swirlAngularVel;
     uRodOpacity.value = Math.min(1.0, s.rod.dip * 1.45);
@@ -1166,6 +1206,10 @@ export function createDissolveMaterials(
     cubeHandles,
     uBathExtinction,
     uBathTint,
+    uBathScatter,
+    uBathZones,
+    uBathKM_K,
+    uBathKM_S,
     uBathConcentration,
     uSwirlOmega,
     uRodOpacity,

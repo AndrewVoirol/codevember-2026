@@ -40,14 +40,14 @@ function buildBeakerProfile(): BeakerProfileNode[] {
   const yFloor = BEAKER_INNER_FLOOR_Y;
   const yTop = BEAKER_TOP_Y;
 
-  // 1. Exterior underside punt & thick base puck (strictly bottom-to-top -> outward winding!)
-  pts.push({ r: 0.0, y: yBot + 0.011, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
-  pts.push({ r: 0.24, y: yBot + 0.009, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
-  pts.push({ r: 0.50, y: yBot + 0.004, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
-  pts.push({ r: rOut - 0.068, y: yBot, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
+  // 1. Exterior underside punt & crisp laboratory Boro 3.3 base puck (strictly bottom-to-top -> outward winding!)
+  pts.push({ r: 0.0, y: yBot + 0.009, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
+  pts.push({ r: 0.26, y: yBot + 0.007, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
+  pts.push({ r: 0.54, y: yBot + 0.003, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
+  pts.push({ r: rOut - 0.044, y: yBot, isExterior: 1, rimBead: 0, basePuck: 1, thicknessNorm: 1 });
 
-  // 2. Smooth quarter-round outer bottom heel bevel
-  const heelR = 0.068;
+  // 2. Crisp quarter-round outer bottom heel bevel (Griffin laboratory beaker profile)
+  const heelR = 0.044;
   const heelSegs = 6;
   for (let i = 1; i <= heelSegs; i++) {
     const a = (i / heelSegs) * (Math.PI * 0.5);
@@ -58,35 +58,35 @@ function buildBeakerProfile(): BeakerProfileNode[] {
       y,
       isExterior: 1,
       rimBead: 0,
-      basePuck: 1.0 - (i / heelSegs) * 0.25,
-      thicknessNorm: 0.95 - (i / heelSegs) * 0.35,
+      basePuck: 1.0 - (i / heelSegs) * 0.45,
+      thicknessNorm: 0.92 - (i / heelSegs) * 0.48,
     });
   }
 
-  // 3. Crisp vertical cylindrical outer borosilicate wall
+  // 3. Crisp vertical cylindrical outer borosilicate wall (zero collar fog!)
   const wallY0 = yBot + heelR;
-  const wallY1 = yTop - 0.085;
+  const wallY1 = yTop - 0.068;
   const wallSegs = 18;
   for (let i = 1; i <= wallSegs; i++) {
     const t = i / wallSegs;
     const y = wallY0 + (wallY1 - wallY0) * t;
-    const baseBlend = Math.max(0, 1.0 - (y - yBot) / (yFloor - yBot + 0.075));
+    const baseBlend = Math.max(0, 1.0 - (y - yBot) / (yFloor - yBot + 0.036));
     pts.push({
       r: rOut,
       y,
       isExterior: 1,
-      rimBead: Math.max(0, (t - 0.85) / 0.15) * 0.25,
+      rimBead: 0,
       basePuck: baseBlend * baseBlend,
-      thicknessNorm: 0.32 + baseBlend * 0.68,
+      thicknessNorm: 0.30 + baseBlend * 0.70,
     });
   }
 
   // 4. Gently flared upper collar & fire-polished rolled laboratory rim bead
   const flareSteps = 5;
-  const rRimOut = rOut + 0.036;
-  const rRimIn = rIn + 0.022;
+  const rRimOut = rOut + 0.032;
+  const rRimIn = rIn + 0.020;
   const lipCenterR = 0.5 * (rRimOut + rRimIn);
-  const lipHalfW = 0.5 * (rRimOut - rRimIn); // ~0.028
+  const lipHalfW = 0.5 * (rRimOut - rRimIn); // ~0.027
 
   for (let i = 1; i <= flareSteps; i++) {
     const t = i / flareSteps;
@@ -97,9 +97,9 @@ function buildBeakerProfile(): BeakerProfileNode[] {
       r,
       y,
       isExterior: 1,
-      rimBead: 0.25 + 0.65 * smooth,
+      rimBead: Math.pow(t, 3.0) * 0.55,
       basePuck: 0,
-      thicknessNorm: 0.35 + 0.45 * smooth,
+      thicknessNorm: 0.32 + 0.42 * smooth,
     });
   }
 
@@ -115,7 +115,7 @@ function buildBeakerProfile(): BeakerProfileNode[] {
       isExterior: a <= Math.PI * 0.55 ? 1 : 0,
       rimBead: 1.0,
       basePuck: 0,
-      thicknessNorm: 0.92,
+      thicknessNorm: 0.90,
     });
   }
 
@@ -129,26 +129,26 @@ function buildBeakerProfile(): BeakerProfileNode[] {
       r,
       y,
       isExterior: 0,
-      rimBead: 0.25 + 0.65 * smooth,
+      rimBead: Math.pow(t, 3.0) * 0.55,
       basePuck: 0,
-      thicknessNorm: 0.35 + 0.45 * smooth,
+      thicknessNorm: 0.32 + 0.42 * smooth,
     });
   }
 
   // 6. Inner cylindrical wall descending top-to-bottom
-  const innerFilletR = 0.048;
+  const innerFilletR = 0.034;
   const innerWallY0 = yFloor + innerFilletR;
   for (let i = wallSegs; i >= 0; i--) {
     const t = i / wallSegs;
     const y = innerWallY0 + (wallY1 - innerWallY0) * t;
-    const baseBlend = Math.max(0, 1.0 - (y - yFloor) / 0.14);
+    const baseBlend = Math.max(0, 1.0 - (y - yFloor) / 0.065);
     pts.push({
       r: rIn,
       y,
       isExterior: 0,
       rimBead: 0,
       basePuck: baseBlend * baseBlend,
-      thicknessNorm: 0.32 + baseBlend * 0.68,
+      thicknessNorm: 0.30 + baseBlend * 0.70,
     });
   }
 
@@ -164,7 +164,7 @@ function buildBeakerProfile(): BeakerProfileNode[] {
       isExterior: 0,
       rimBead: 0,
       basePuck: 1.0,
-      thicknessNorm: 0.96,
+      thicknessNorm: 0.94,
     });
   }
 
@@ -886,6 +886,8 @@ export function buildSubdividedUnitCubeGeometry(segs = 22): THREE.BufferGeometry
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geom.setIndex(indices);
+  // Compute true planar face normals (with smooth edge miters) rather than spherical radial normals!
+  geom.computeVertexNormals();
   return geom;
 }
 

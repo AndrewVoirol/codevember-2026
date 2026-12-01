@@ -64,12 +64,14 @@ const _instPos = new THREE.Vector3();
 const _instScale = new THREE.Vector3();
 const _instQuat = new THREE.Quaternion();
 const _instEuler = new THREE.Euler();
+const _upVec = new THREE.Vector3(0, 1, 0);
+const _velDir = new THREE.Vector3(0, 1, 0);
 
 // Pre-baked linear RGB table for fast zero-allocation crumb color sync
 const PIGMENT_LINEAR_RGB: ReadonlyArray<readonly [number, number, number]> =
   DISSOLVE_PIGMENT_CYCLE.map((key) => MINERAL_PALETTE[key].rInfLinear);
 
-// Deterministic per-instance anisotropic cleavage aspect ratios (tabular, rhombohedral & splintery chips; zero GC)
+// Deterministic per-instance crystalline salt grain aspect ratios (compact cubic/rhombohedral salt grains; zero rice-sprinkle needles!)
 const CRUMB_ASPECT_X = new Float32Array(CRUMB_COUNT);
 const CRUMB_ASPECT_Y = new Float32Array(CRUMB_COUNT);
 const CRUMB_ASPECT_Z = new Float32Array(CRUMB_COUNT);
@@ -87,21 +89,21 @@ const CRUMB_ASPECT_Z = new Float32Array(CRUMB_COUNT);
     let ax: number;
     let ay: number;
     let az: number;
-    if (hHabit < 0.42) {
-      // Tabular cleaved mineral plate
-      ax = 1.32 + hA * 0.36;
-      ay = 0.40 + hB * 0.22;
-      az = 1.04 + hC * 0.28;
-    } else if (hHabit < 0.76) {
-      // Rhombohedral crystalline chunk
-      ax = 1.04 + hA * 0.28;
-      ay = 0.78 + hB * 0.24;
-      az = 0.84 + hC * 0.26;
+    if (hHabit < 0.45) {
+      // Cubic / tabular halite-like mineral crystal grain
+      ax = 1.05 + hA * 0.20;
+      ay = 0.68 + hB * 0.18;
+      az = 0.96 + hC * 0.20;
+    } else if (hHabit < 0.82) {
+      // Rhombohedral calcite-like mineral grain
+      ax = 0.98 + hA * 0.22;
+      ay = 0.84 + hB * 0.20;
+      az = 0.90 + hC * 0.20;
     } else {
-      // Prismatic / splintery cleavage chip
-      ax = 1.48 + hA * 0.40;
-      ay = 0.54 + hB * 0.22;
-      az = 0.64 + hC * 0.24;
+      // Slightly cleaved mineral chip
+      ax = 1.16 + hA * 0.22;
+      ay = 0.72 + hB * 0.18;
+      az = 0.82 + hC * 0.18;
     }
     const norm = Math.cbrt(ax * ay * az);
     CRUMB_ASPECT_X[i] = ax / norm;
@@ -392,6 +394,10 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     }
   };
 
+  let lastHoverX = 0;
+  let lastHoverZ = 0;
+  let lastHoverTimeMs = 0;
+
   const onPointerMove = (ev: PointerEvent) => {
     if (isPointerDownOnBeaker) {
       const movedPx = Math.hypot(ev.clientX - downClientX, ev.clientY - downClientY);
@@ -409,6 +415,22 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     if (ev.buttons !== 0) return;
     const overBeaker = raycastBeaker(ev.clientX, ev.clientY);
     canvas.style.cursor = overBeaker ? 'pointer' : 'grab';
+
+    // Gentle hover breeze across the open beaker meniscus (subtle ripple & surface-bubble drift without lowering rod)
+    if (overBeaker && projectPointerToBeakerXZ(ev.clientX, ev.clientY, true, _projScratch)) {
+      const now = performance.now();
+      const dtH = (now - lastHoverTimeMs) * 0.001;
+      if (dtH > 0.004 && dtH < 0.12) {
+        const hvx = (_projScratch.x - lastHoverX) / dtH;
+        const hvz = (_projScratch.z - lastHoverZ) / dtH;
+        sim.applyHoverBreeze(_projScratch.x, _projScratch.z, hvx, hvz, dtH);
+      }
+      lastHoverX = _projScratch.x;
+      lastHoverZ = _projScratch.z;
+      lastHoverTimeMs = now;
+    } else {
+      lastHoverTimeMs = 0;
+    }
   };
 
   const finishBeakerPointer = (ev: PointerEvent, allowDropClick: boolean) => {
@@ -450,7 +472,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
       sim.flushBeaker(true);
       const starter = sim.cubes[0];
       const starterRgb = MINERAL_PALETTE[starter.pigmentKey].rInfLinear;
-      plumes.reset(stage.renderer, starterRgb);
+      plumes.reset(stage.renderer, starterRgb, true);
     }
   };
 
@@ -492,6 +514,12 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
       const m = evalCrystalErosionMetrics(c.mass);
       handle.uShapeParams.value.set(m.halfExtent, m.coreHalf, m.filletRadius, m.pitAmp);
       handle.uAspectSeed.value.set(m.scaleXZ, m.scaleY, c.seed, m.progress);
+      handle.uSubmergeMeta.value.set(
+        c.submergeFraction,
+        c.localSurfY,
+        c.lastDissolveRate,
+        c.mass
+      );
     }
   };
 
@@ -508,22 +536,37 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     }
   };
 
-  // Sync all 2,000 rising & meniscus-riding effervescent bubble instances without heap allocations
+  // Sync all 2,400 crystal-skin, rising/swirling & meniscus-riding effervescent bubble instances (zero GC)
   const syncBubbleInstances = () => {
-    _instQuat.identity();
     for (let i = 0; i < BUBBLE_COUNT; i++) {
       if (sim.bubbleAlive[i] === 0) {
         _instPos.set(0, -10, 0);
         _instScale.set(0, 0, 0);
+        _instQuat.identity();
       } else {
-        const r = sim.bubbleRadius[i];
+        const state = sim.bubbleState[i];
+        const r = sim.bubbleRadius[i] * sim.bubbleVisualGrowth[i];
         _instPos.set(sim.bubblePosX[i], sim.bubblePosY[i], sim.bubblePosZ[i]);
-        if (sim.bubbleState[i] === 2) {
+
+        if (state === 2) {
           // Hemispherical meniscus-riding surface bubble nestled flush in the surface film
+          _instQuat.identity();
           _instScale.set(r * 1.18, r * 0.58, r * 1.18);
+        } else if (state === 3) {
+          // Growing hemispherical/spherical silver pearl nucleating on submerged crystal skin
+          _instQuat.identity();
+          _instScale.set(r, r * 0.94, r);
         } else {
-          const oblate = 1.0 - Math.min(0.22, r * 14.0);
-          _instScale.set(r, r * oblate, r);
+          // Rising/swirling oblate bubble banking naturally along its 3D fluid streamline!
+          const vx = sim.bubbleVelX[i];
+          const vy = Math.max(0.08, sim.bubbleVelY[i]);
+          const vz = sim.bubbleVelZ[i];
+          _velDir.set(vx * 0.42, vy, vz * 0.42).normalize();
+          _instQuat.setFromUnitVectors(_upVec, _velDir);
+          const speed = Math.hypot(vx, vy, vz);
+          const oblate = 1.0 - Math.min(0.24, r * 13.0 + speed * 0.03);
+          const widen = 1.0 / Math.sqrt(Math.max(0.65, oblate));
+          _instScale.set(r * widen, r * oblate, r * widen);
         }
       }
       _instMat.compose(_instPos, _instQuat, _instScale);
@@ -532,7 +575,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     bubbleInstancedMesh.instanceMatrix.needsUpdate = true;
   };
 
-  // Sync all 512 solid faceted detaching mineral crumbs with deterministic anisotropic cleavage aspect ratios
+  // Sync all 384 fine crystalline settling mineral salt grains
   const syncCrumbInstances = () => {
     for (let i = 0; i < CRUMB_COUNT; i++) {
       if (sim.crumbAlive[i] === 0 || sim.crumbScale[i] <= 1e-5) {
@@ -589,11 +632,10 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     driveDemo: {
       flush: (dropStarter = true) => {
         sim.flushBeaker(dropStarter);
-        if (dropStarter) {
-          const starter = sim.cubes[0];
-          const starterRgb = MINERAL_PALETTE[starter.pigmentKey].rInfLinear;
-          plumes.reset(stage.renderer, starterRgb);
-        }
+        const starterRgb = dropStarter
+          ? MINERAL_PALETTE[sim.cubes[0].pigmentKey].rInfLinear
+          : MINERAL_PALETTE[DISSOLVE_PIGMENT_CYCLE[0]].rInfLinear;
+        plumes.reset(stage.renderer, starterRgb, dropStarter);
         syncAllVisuals();
       },
       dropCube: (worldX, worldZ, pigment) => {
@@ -610,10 +652,11 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
       prewarmSteps: (steps, dtSec = 1 / 60) => {
         const count = Math.max(0, Math.min(2400, Math.round(steps)));
         const dt = Math.min(0.04, Math.max(0.001, dtSec));
+        stage.camera.updateMatrixWorld();
         for (let s = 0; s < count; s++) {
           sim.setStirringRodTarget(isStirring, stirTargetX, stirTargetZ, dt);
           sim.step(dt);
-          plumes.update(stage.renderer, sim, dt);
+          plumes.update(stage.renderer, sim, dt, stage.camera);
         }
         syncAllVisuals();
       },
@@ -623,7 +666,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
   // -------------------------------------------------------------------------
   // Main Animation Tick (Zero Per-Frame Allocations)
   // -------------------------------------------------------------------------
-  stage.onTick(({ dtSec, elapsedSec, renderer }) => {
+  stage.onTick(({ dtSec, elapsedSec, renderer, camera }) => {
     const dt = Math.min(0.04, Math.max(0.001, dtSec));
 
     // Gentle laboratory buoyancy hover on the suspended beaker plinth
@@ -637,7 +680,7 @@ export async function bootDay30Dissolve(): Promise<SpecimenStage> {
     syncAllVisuals();
 
     // 3. Dispatch 16,384-particle WebGPU TSL-Compute descending schlieren & swirling pigment plumes
-    plumes.update(renderer, sim, dt);
+    plumes.update(renderer, sim, dt, camera);
   });
 
   // Full resource cleanup on page unload / dispose

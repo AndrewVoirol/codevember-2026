@@ -97,8 +97,17 @@ export interface DissolvePlumesSystem {
   sprite: THREE.Sprite;
   particleCount: number;
   runInit: (renderer: THREE.WebGPURenderer) => void;
-  reset: (renderer: THREE.WebGPURenderer, starterPigmentRgb: readonly [number, number, number]) => void;
-  update: (renderer: THREE.WebGPURenderer, sim: BeakerDissolveSim, dtSec: number) => void;
+  reset: (
+    renderer: THREE.WebGPURenderer,
+    starterPigmentRgb: readonly [number, number, number],
+    seedStarter?: boolean
+  ) => void;
+  update: (
+    renderer: THREE.WebGPURenderer,
+    sim: BeakerDissolveSim,
+    dtSec: number,
+    camera?: THREE.Camera
+  ) => void;
   dispose: () => void;
 }
 
@@ -116,7 +125,11 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
   const uDt = uniform(0.016);
   const uTime = uniform(0);
+  const uInitSeedCount = uniform(3200.0);
   const uSwirlMeta = uniform(new THREE.Vector4(0, 0, 0, 1)); // x=omega, y=ekman, z=conc, w=activeCount
+  const uFlowDipole = uniform(new THREE.Vector4(0, 0, 0, 0)); // x=sloshVx, y=sloshVz, z=vortexCenterX, w=vortexCenterZ
+  const uCamRight = uniform(new THREE.Vector3(1, 0, 0));
+  const uCamUp = uniform(new THREE.Vector3(0, 1, 0));
   const uRodPosDip = uniform(new THREE.Vector4(0.24, WATER_REST_Y, 0.14, 0));
   const uRodVel = uniform(new THREE.Vector3(0, 0, 0));
   const uSpawnWindow = uniform(new THREE.Vector4(0, 0, 0, 0)); // x=cursor, y=count, z=rateScale, w=frameSeed
@@ -173,21 +186,21 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
     const life = float(0.0).toVar();
     const age = float(0.0).toVar();
 
-    // Seed 3,600 dense initial solute streamers peeling straight off the plunging crystal & pooling on the floor
-    If(fIdx.lessThan(3600.0), () => {
+    // Seed initial solute streamers peeling straight off the plunging starter crystal (or 0 when flushed clear)
+    If(fIdx.lessThan(uInitSeedCount), () => {
       const azim = h0.mul(6.2831853);
-      const isFloorPool = h1.lessThan(0.46);
+      const isFloorPool = h1.lessThan(0.42);
 
       const descFrac = h2;
-      const poolR = float(0.06).add(sqrt(h3).mul(0.38));
-      const streamR = float(0.05).add(h3.mul(0.16)).add(descFrac.mul(0.10));
+      const poolR = float(0.05).add(sqrt(h3).mul(0.32));
+      const streamR = float(0.04).add(h3.mul(0.14)).add(descFrac.mul(0.08));
       const r = select(isFloorPool, poolR, streamR);
 
-      const yPool = float(FLOOR_LIMIT).add(h2.mul(h2).mul(0.13));
-      const yStream = float(BEAKER_INNER_FLOOR_Y + 0.45).sub(descFrac.mul(0.42));
+      const yPool = float(FLOOR_LIMIT).add(h2.mul(h2).mul(0.11));
+      const yStream = float(BEAKER_INNER_FLOOR_Y + 0.42).sub(descFrac.mul(0.38));
       const y = clamp(select(isFloorPool, yPool, yStream), float(FLOOR_LIMIT), float(TOP_LIMIT));
 
-      const swirlShift = sin(y.mul(10.5).add(azim)).mul(0.032);
+      const swirlShift = sin(y.mul(9.5).add(azim)).mul(0.028);
       pos.assign(
         vec3(
           cos(azim).mul(r).add(0.04).add(swirlShift),
@@ -198,14 +211,14 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
       vel.assign(
         vec3(
-          cos(azim).mul(0.055).add(sin(azim).mul(0.085)),
-          select(isFloorPool, float(0.012), float(-0.15)),
-          sin(azim).mul(0.055).sub(cos(azim).mul(0.085))
+          cos(azim).mul(0.045).add(sin(azim).mul(0.075)),
+          select(isFloorPool, float(0.010), float(-0.14)),
+          sin(azim).mul(0.045).sub(cos(azim).mul(0.075))
         )
       );
 
-      age.assign(select(isFloorPool, float(1.1).add(h4.mul(2.4)), h2.mul(1.2)));
-      life.assign(clamp(float(0.95).sub(h4.mul(0.42)), 0.34, 0.96));
+      age.assign(select(isFloorPool, float(1.4).add(h4.mul(2.8)), h2.mul(1.4)));
+      life.assign(clamp(float(0.95).sub(h4.mul(0.40)), 0.36, 0.96));
     });
 
     posLifeBuf.element(idx).assign(vec4(pos, life));
@@ -395,7 +408,7 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       });
     });
 
-    // B. Advect Live Solute Ribbons (Gravity Current + Floor Pool + Curl + Vortex Spiral + Rod Wake)
+    // B. Advect Live Solute Ribbons (Vortex Core + Dipole Slosh + Gravity Current + Ekman + Curl + Rod Wake)
     If(life.greaterThan(0.001), () => {
       const dt = uDt;
       const omega = uSwirlMeta.x;
@@ -404,63 +417,79 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       const rHoriz = length(pos.xz);
       const rNorm = clamp(rHoriz.div(WATER_RADIUS), 0.0, 1.0);
       const r2 = rNorm.mul(rNorm);
-      const wallNoSlip = max(float(0.0), float(1.0).sub(r2.mul(r2)));
-      const omegaLocal = omega.mul(float(0.26).add(wallNoSlip.mul(0.74)));
+      const wallNoSlip = max(float(0.0), float(1.0).sub(r2.mul(r2).mul(rNorm)));
+      const omegaLocal = omega.mul(float(0.24).add(wallNoSlip.mul(0.82)));
 
-      // Right-handed +Y vortex tangential velocity: omega x r = (+omega * z, 0, -omega * x)
-      const swirlVel = vec3(omegaLocal.mul(pos.z), float(0.0), omegaLocal.mul(pos.x).negate());
+      // 1. Right-handed +Y vortex tangential velocity around live precessing vortex core (uFlowDipole.zw)
+      const relVortexXZ = pos.xz.sub(uFlowDipole.zw);
+      const swirlVel = vec3(
+        omegaLocal.mul(relVortexXZ.y),
+        float(0.0),
+        omegaLocal.mul(relVortexXZ.x).negate()
+      );
+
+      // 2. Confined-cylinder dipole slosh cell matching BeakerDissolveSim.evalFluidVelocityXZ!
+      const sloshVec = uFlowDipole.xy;
+      const radDirWall = pos.xz.div(max(rHoriz, float(1e-4)));
+      const sDotR = dot(sloshVec, radDirWall);
+      const sTan = sloshVec.sub(radDirWall.mul(sDotR));
+      const dipoleRad = radDirWall.mul(sDotR.mul(float(1.0).sub(r2.mul(1.25))));
+      const dipoleTan = sTan.mul(float(1.0).sub(r2.mul(0.25)).mul(max(float(0.0), float(1.0).sub(r2.mul(r2)))));
+      const dipoleXZ = select(rHoriz.greaterThan(1e-4), dipoleRad.add(dipoleTan), sloshVec).mul(0.88);
+      const dipoleVel = vec3(dipoleXZ.x, float(0.0), dipoleXZ.y);
 
       // Height above borosilicate glass floor & proximity to top meniscus
       const heightAboveFloor = max(float(0.0), pos.y.sub(FLOOR_LIMIT));
-      const floorLayer = exp(heightAboveFloor.negate().mul(12.0));
+      const floorLayer = exp(heightAboveFloor.negate().mul(11.0));
       const distBelowTop = max(float(0.0), float(TOP_LIMIT).sub(pos.y));
-      const topLayer = exp(distBelowTop.negate().mul(10.5));
+      const topLayer = exp(distBelowTop.negate().mul(10.0));
 
       // Coupled convective cell:
-      //  - Bubble-entrained filaments (seed < 0.16) rise gently inside the central bubble fountain, spread out radially under the meniscus, then overturn along the outer wall
-      //  - Heavy brine filaments (seed >= 0.16) sink directly to the floor, spread in a bottom gravity current, then curl into marbled ribbons
-      const isUpdraft = seed.lessThan(0.16);
-      const updraftRise = float(0.14)
-        .mul(exp(age.negate().mul(0.75)))
+      //  - Bubble-entrained filaments (seed < 0.22) rise inside the bubble updraft, fan out under the meniscus, then overturn
+      //  - Heavy brine curtains (seed >= 0.22) sink smoothly to the glass floor, pool in a gravity current, & lift into Ekman spirals
+      const isUpdraft = seed.lessThan(0.22);
+      const updraftRise = float(0.16)
+        .mul(exp(age.negate().mul(0.68)))
         .mul(float(1.0).sub(topLayer.mul(0.92)));
-      const wallOverturnSink = smoothstep(0.52, 0.94, rNorm).mul(float(-0.11));
-      const heavySink = float(-0.22)
-        .mul(exp(age.negate().mul(0.62)))
-        .mul(float(1.0).sub(floorLayer.mul(0.85)));
-      const convectiveLift = smoothstep(1.2, 4.8, age).mul(float(0.048).add(seed.mul(0.038)));
+      const wallOverturnSink = smoothstep(0.52, 0.94, rNorm).mul(float(-0.10));
+      const heavySink = float(-0.19)
+        .mul(exp(age.negate().mul(0.58)))
+        .mul(float(1.0).sub(floorLayer.mul(0.86)));
+      const convectiveLift = smoothstep(1.2, 5.2, age).mul(float(0.044).add(seed.mul(0.036)));
       const verticalBuoyancy = select(
         isUpdraft,
         updraftRise.add(wallOverturnSink),
         heavySink.add(convectiveLift)
       );
 
-      // Radial outflow under meniscus (bubble fountain crown) + gravity current radial spread along glass floor
-      const radDir = pos.xz.div(max(rHoriz, float(1e-4)));
-      const topFountainSpread = radDir.mul(topLayer.mul(select(isUpdraft, float(0.22), float(0.05))));
-      const gravitySpread = radDir.mul(floorLayer.mul(exp(age.negate().mul(0.45))).mul(0.16)).add(topFountainSpread);
+      // Radial outflow under meniscus + bottom gravity-current spread
+      const radDirVortex = relVortexXZ.div(max(length(relVortexXZ), float(1e-4)));
+      const topFountainSpread = radDirWall.mul(topLayer.mul(select(isUpdraft, float(0.22), float(0.05))));
+      const gravitySpread = radDirWall.mul(floorLayer.mul(exp(age.negate().mul(0.45))).mul(0.15)).add(topFountainSpread);
 
-      // Secondary Ekman tea-leaf spiral circulation when stirred:
-      // pulls floor-pooled pigment inward & lifts tight marbled ribbons up the center axis!
-      const ekmanInward = radDir.mul(floorLayer.mul(ekman).mul(-0.34));
-      const ekmanUpCore = exp(r2.negate().mul(5.2)).mul(ekman).mul(0.32);
+      // Secondary Ekman tea-leaf spiral circulation around live vortex core
+      const rV2 = clamp(dot(relVortexXZ, relVortexXZ).div(WATER_RADIUS * WATER_RADIUS), 0.0, 1.5);
+      const ekmanInward = radDirVortex.mul(floorLayer.mul(ekman).mul(-0.36));
+      const ekmanUpCore = exp(rV2.negate().mul(5.2)).mul(ekman).mul(0.32);
       const ekmanDownWall = smoothstep(0.55, 0.96, rNorm).mul(ekman).mul(-0.14);
 
-      // 3D divergence-free convective curl marbling (grows smoothly with age & swirl energy)
-      const curlGain = mix(float(0.052), float(0.17), smoothstep(0.5, 4.2, age)).add(ekman.mul(0.10));
+      // 3D divergence-free convective curl marbling
+      const curlGain = mix(float(0.048), float(0.16), smoothstep(0.5, 4.4, age)).add(ekman.mul(0.09));
       const curlVel = sampleBeakerCurl3D(pos, uTime).mul(curlGain);
 
       // Direct local hydrodynamic shear wake around the dipped borosilicate glass stirring rod
       const rodForce = vec3(0.0, 0.0, 0.0).toVar();
-      If(uRodPosDip.w.greaterThan(0.15), () => {
+      If(uRodPosDip.w.greaterThan(0.08), () => {
         const dRodXZ = pos.xz.sub(uRodPosDip.xz);
         const dRodSq = dot(dRodXZ, dRodXZ);
         const rodImmersedMask = smoothstep(uRodPosDip.y.sub(0.08), uRodPosDip.y.add(0.06), pos.y);
-        const rodFalloff = exp(dRodSq.negate().mul(26.0)).mul(uRodPosDip.w).mul(rodImmersedMask);
-        const shedVortex = vec3(dRodXZ.y.negate(), float(0.0), dRodXZ.x).mul(length(uRodVel).mul(1.8));
-        rodForce.assign(uRodVel.mul(1.15).add(shedVortex).mul(rodFalloff));
+        const rodFalloff = exp(dRodSq.negate().mul(24.0)).mul(uRodPosDip.w).mul(rodImmersedMask);
+        const shedVortex = vec3(dRodXZ.y.negate(), float(0.0), dRodXZ.x).mul(length(uRodVel).mul(1.5));
+        rodForce.assign(uRodVel.mul(1.05).add(shedVortex).mul(rodFalloff));
       });
 
       const targetVel = swirlVel
+        .add(dipoleVel)
         .add(curlVel)
         .add(
           vec3(
@@ -471,11 +500,10 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
         )
         .add(rodForce);
 
-      const dragRate = float(2.8).add(seed.mul(1.1));
+      const dragRate = float(3.6).add(seed.mul(1.4));
       const relax = float(1.0).sub(exp(dt.negate().mul(dragRate)));
       vel.assign(mix(vel, targetVel, relax));
 
-      // Speed safety clamp
       const spd = length(vel);
       const maxSpd = float(3.2);
       If(spd.greaterThan(maxSpd), () => {
@@ -484,13 +512,19 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
       pos.addAssign(vel.mul(dt));
 
-      // Strict containment inside the borosilicate water column (curved wall, floor, meniscus)
+      // Soft boundary-layer turn near outer cylinder wall & bottom heel so centrifuged plumes
+      // recirculate upward/inward instead of accumulating into a bright perimeter ring!
       const newR = length(pos.xz);
+      const nXZ = pos.xz.div(max(newR, float(1e-4)));
+      const wallProx = smoothstep(float(RAD_LIMIT * 0.86), float(RAD_LIMIT), newR);
+      const floorProx = float(1.0).sub(smoothstep(float(FLOOR_LIMIT), float(FLOOR_LIMIT + 0.07), pos.y));
+      vel.x.subAssign(nXZ.x.mul(wallProx.mul(0.45).mul(dt)));
+      vel.z.subAssign(nXZ.y.mul(wallProx.mul(0.45).mul(dt)));
+      vel.y.addAssign(wallProx.mul(floorProx).mul(0.42).mul(dt));
+
       If(newR.greaterThan(RAD_LIMIT), () => {
-        const nXZ = pos.xz.div(max(newR, float(1e-4)));
         pos.x.assign(nXZ.x.mul(RAD_LIMIT));
         pos.z.assign(nXZ.y.mul(RAD_LIMIT));
-        // Deflect radial velocity cleanly into vertical & azimuthal flow along glass wall
         const vRad = dot(vel.xz, nXZ);
         If(vRad.greaterThan(0.0), () => {
           vel.x.subAssign(nXZ.x.mul(vRad));
@@ -501,22 +535,22 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       If(pos.y.lessThan(FLOOR_LIMIT), () => {
         pos.y.assign(FLOOR_LIMIT);
         If(vel.y.lessThan(0.0), () => {
-          vel.y.mulAssign(-0.15);
+          vel.y.mulAssign(-0.12);
         });
       });
 
       const vortexTopCeil = float(TOP_LIMIT).add(
-        minScalar(float(0.045), omega.mul(omega).mul(0.0012)).mul(r2.mul(2.0).sub(1.0))
+        minScalar(float(0.045), omega.mul(omega).mul(0.0012)).mul(rV2.mul(2.0).sub(1.0))
       );
       If(pos.y.greaterThan(vortexTopCeil), () => {
         pos.y.assign(vortexTopCeil);
         If(vel.y.greaterThan(0.0), () => {
-          vel.y.mulAssign(-0.2);
+          vel.y.mulAssign(-0.18);
         });
       });
 
       age.addAssign(dt);
-      const maxLife = float(9.0).add(seed.mul(7.0));
+      const maxLife = float(8.5).add(seed.mul(6.5));
       life.assign(max(float(0.0), life.sub(dt.div(maxLife))));
     });
 
@@ -526,7 +560,7 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   })().compute(N);
 
   // -------------------------------------------------------------------------
-  // 3. Refractive Schlieren Wisp & Suspended Mineral Crystal Sprite Material
+  // 3. Continuous Overlapping Silky Liquid Solute Veils (Zero Tiger-Stripe Dashes!)
   // -------------------------------------------------------------------------
   const plumeMaterial = new THREE.SpriteNodeMaterial({
     transparent: true,
@@ -551,58 +585,45 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   const vPigment = pPigment.toVarying();
   const vSeed = pSeed.toVarying();
   const vWorldPos = pWorld.toVarying();
-  const vSpeed = length(pVel).toVarying();
 
-  // 94% silky elongated refractive liquid dye filaments, 6% delicate micro-specks (eliminates dusty static!)
-  const isWisp = float(1.0).sub(smoothstep(0.92, 0.96, pSeed));
-  const aliveGate = smoothstep(0.003, 0.018, pLife);
-  const spawnRamp = smoothstep(0.0, 0.24, pAge);
+  const aliveGate = smoothstep(0.003, 0.020, pLife);
+  const spawnRamp = smoothstep(0.0, 0.28, pAge);
 
-  const wispSize = mix(float(0.024), float(0.074), smoothstep(0.0, 5.4, pAge))
-    .mul(float(0.76).add(fractSimple(pSeed.mul(7.31)).mul(0.48)));
-  const stretchFactor = clamp(float(1.18).add(length(pVel).mul(1.25)), 1.15, 2.05);
-  const grainSize = mix(float(0.0032), float(0.0060), fractSimple(pSeed.mul(13.7)));
+  // Broad, overlapping watercolor/solute silk veils:
+  // starts tight (~0.046) right on the dissolving block's boundary layer and diffuses smoothly
+  // up to ~0.20 as it shears & mixes into the liquid bath (eliminating discrete horizontal dashes!).
+  const wispSize = mix(float(0.046), float(0.205), smoothstep(0.0, 5.2, pAge))
+    .mul(float(0.82).add(fractSimple(pSeed.mul(7.31)).mul(0.38)));
+  const vScreenX = dot(pVel, uCamRight);
+  const vScreenY = dot(pVel, uCamUp);
+  const projSpeed = sqrt(vScreenX.mul(vScreenX).add(vScreenY.mul(vScreenY)).add(1e-6));
+  const stretchFactor = clamp(float(1.06).add(projSpeed.mul(0.42)), 1.06, 1.48);
 
-  const scaleX = mix(grainSize, wispSize.mul(stretchFactor), isWisp)
-    .mul(aliveGate)
-    .mul(float(0.50).add(spawnRamp.mul(0.50)));
-  const scaleY = mix(grainSize, wispSize.div(sqrt(stretchFactor)), isWisp)
-    .mul(aliveGate)
-    .mul(float(0.50).add(spawnRamp.mul(0.50)));
+  const scaleEnv = aliveGate.mul(float(0.52).add(spawnRamp.mul(0.48)));
+  const scaleX = wispSize.mul(stretchFactor).mul(scaleEnv);
+  const scaleY = wispSize.div(sqrt(stretchFactor)).mul(scaleEnv);
 
   plumeMaterial.positionNode = pWorld;
   plumeMaterial.scaleNode = vec2(scaleX, scaleY);
-  // Orient stretched schlieren dye ribbons cleanly along velocity flow angle
-  const velAngle = atan(pVel.y, pVel.x.add(1e-4));
-  plumeMaterial.rotationNode = select(
-    pSeed.lessThan(0.94),
-    velAngle.add(pSeed.sub(0.47).mul(0.32)),
-    pSeed.mul(6.2831853).add(pAge.mul(1.0))
-  );
+  // Orient stretched solute ribbons along TRUE camera-projected 3D streamline tangent!
+  plumeMaterial.rotationNode = atan(vScreenY, vScreenX.add(1e-5)).add(pSeed.sub(0.5).mul(0.22));
 
-  // Fragment shading: rich transparent Beer-Lambert liquid dye filaments (zero chalky smoke or static dots!)
+  // Fragment shading: smooth Gaussian watercolor solute silk (zero speckles or hard sprite rims!)
   const quadUv = uv().sub(0.5).mul(2.0);
   const r2 = dot(quadUv, quadUv);
   const rDist = sqrt(max(r2, float(1e-6)));
 
-  const wispDetail = valueNoise3DTsl(vec3(quadUv.mul(2.0), vSeed.mul(23.0).add(vAge.mul(0.16))));
-  const softBell = exp(r2.negate().mul(2.85))
-    .mul(float(1.0).sub(smoothstep(0.48, 0.98, rDist)))
-    .mul(float(0.75).add(wispDetail.mul(0.38)));
-
-  // Delicate pigment-tinted refractive schlieren edge sheen on freshly peeled concentrated tendrils
-  const schlierenRing = exp(abs(rDist.sub(0.40)).negate().mul(10.5))
-    .mul(float(1.0).sub(smoothstep(0.15, 3.0, vAge)))
-    .mul(float(0.28).add(vSpeed.mul(0.40)));
-
-  const grainMask = float(1.0).sub(smoothstep(0.22, 0.84, rDist));
+  const wispDetail = valueNoise3DTsl(vec3(quadUv.mul(1.65), vSeed.mul(19.0).add(vAge.mul(0.14))));
+  const softBell = exp(r2.negate().mul(2.45))
+    .mul(float(1.0).sub(smoothstep(0.32, 0.98, rDist)))
+    .mul(float(0.82).add(wispDetail.mul(0.30)));
 
   // Studio 3-point softbox illumination across the cylindrical water column
   const keyDir = normalize(vec3(2.8, 4.2, 3.2));
   const rimDir = normalize(vec3(-1.5, 3.2, -3.6));
   const macroNorm = normalize(
-    vec3(vWorldPos.x.mul(1.3), vWorldPos.y.add(0.15).mul(0.9), vWorldPos.z.mul(1.3))
-      .add(vec3(quadUv.x.mul(0.24), quadUv.y.mul(0.24), 0.25))
+    vec3(vWorldPos.x.mul(1.2), vWorldPos.y.add(0.15).mul(0.85), vWorldPos.z.mul(1.2))
+      .add(vec3(quadUv.x.mul(0.18), quadUv.y.mul(0.18), 0.25))
   );
   const keyLit = clamp(dot(macroNorm, keyDir).mul(0.5).add(0.5), 0.0, 1.0);
   const rimLit = clamp(dot(macroNorm, rimDir).mul(0.5).add(0.5), 0.0, 1.0);
@@ -610,36 +631,28 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   const viewDir = normalize(cameraPosition.sub(vWorldPos));
   const backScatter = clamp(dot(viewDir.negate(), rimDir).mul(0.5).add(0.5), 0.0, 1.0);
 
-  // Pure saturated jewel-clear mineral dye ribbons (NO white calcite smoke wash!)
-  const freshRichness = float(1.0).sub(smoothstep(0.1, 3.6, vAge));
-  const corePigment = mix(vPigment, vPigment.mul(vPigment.mul(0.42).add(0.72)), freshRichness.mul(0.58));
-  const shadedPigment = corePigment
-    .mul(float(0.58).add(keyLit.mul(0.62)).add(backScatter.mul(0.34)).add(rimLit.mul(0.14)))
-    .add(vPigment.mul(schlierenRing.mul(0.35)));
-
-  const fragIsWisp = float(1.0).sub(smoothstep(0.92, 0.96, vSeed));
-  const grainSparkle = smoothstep(
-    0.84,
-    0.99,
-    sin(vAge.mul(5.8).add(vSeed.mul(53.0))).mul(0.5).add(0.5)
+  // Rich luminous mineral dye curtains (naturally brightening under rear/key studio light)
+  const freshRichness = float(1.0).sub(smoothstep(0.1, 3.8, vAge));
+  const corePigment = mix(vPigment, vPigment.mul(0.92).add(0.06), freshRichness.mul(0.35));
+  const shadedPigment = corePigment.mul(
+    float(0.68).add(keyLit.mul(0.56)).add(backScatter.mul(0.36)).add(rimLit.mul(0.16))
   );
-  const grainCol = vPigment.mul(float(1.05).add(grainSparkle.mul(0.35)));
 
-  const finalColor = mix(grainCol, shadedPigment, fragIsWisp);
-
-  const fadeIn = smoothstep(0.0, 0.16, vAge);
-  const fadeOut = smoothstep(0.0, 0.36, vLife);
-  // Silky translucent liquid dye filaments (zero brush-stroke dashes; keeps submerged crystals & rising bubbles razor-clear!)
-  const concentrationAlpha = mix(float(0.135), float(0.028), smoothstep(0.35, 5.4, vAge));
-  const wispAlpha = softBell.mul(concentrationAlpha).add(schlierenRing.mul(0.022));
-  const grainAlpha = grainMask.mul(float(0.16).add(grainSparkle.mul(0.14)));
-
-  plumeMaterial.colorNode = finalColor;
-  plumeMaterial.opacityNode = clamp(
-    mix(grainAlpha, wispAlpha, fragIsWisp).mul(fadeIn).mul(fadeOut),
-    0.0,
-    0.68
+  const fadeIn = smoothstep(0.0, 0.22, vAge);
+  const fadeOut = smoothstep(0.0, 0.42, vLife);
+  // Low per-sprite Gaussian opacity integrates 16,384 overlapping veils into seamless continuous silk plumes!
+  const concentrationAlpha = mix(float(0.052), float(0.0085), smoothstep(0.25, 5.2, vAge));
+  const rWallFrac = length(vWorldPos.xz).div(RAD_LIMIT);
+  const wallFeather = float(1.0).sub(smoothstep(0.84, 1.005, rWallFrac));
+  const floorCornerFeather = float(1.0).sub(
+    smoothstep(0.74, 0.98, rWallFrac)
+      .mul(float(1.0).sub(smoothstep(float(FLOOR_LIMIT), float(FLOOR_LIMIT + 0.08), vWorldPos.y)))
+      .mul(0.68)
   );
+  const wispAlpha = softBell.mul(concentrationAlpha).mul(wallFeather).mul(floorCornerFeather);
+
+  plumeMaterial.colorNode = shadedPigment;
+  plumeMaterial.opacityNode = clamp(wispAlpha.mul(fadeIn).mul(fadeOut), 0.0, 0.34);
 
   const sprite = new THREE.Sprite(plumeMaterial);
   sprite.name = 'SchlierenPigmentPlumes';
@@ -647,30 +660,44 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
   sprite.frustumCulled = false;
   sprite.renderOrder = 3;
 
-  let spawnCursor = 3600;
+  let spawnCursor = 3200;
   let spawnAccum = 0;
   let initialized = false;
 
   const runInit = (renderer: THREE.WebGPURenderer) => {
     if (initialized) return;
     initialized = true;
+    uInitSeedCount.value = 3200.0;
     renderer.compute(initCompute);
   };
 
   const reset = (
     renderer: THREE.WebGPURenderer,
-    starterPigmentRgb: readonly [number, number, number]
+    starterPigmentRgb: readonly [number, number, number],
+    seedStarter = true
   ) => {
     uStarterColor.value.set(starterPigmentRgb[0], starterPigmentRgb[1], starterPigmentRgb[2]);
-    spawnCursor = 3600;
+    uInitSeedCount.value = seedStarter ? 3200.0 : 0.0;
+    spawnCursor = seedStarter ? 3200 : 0;
     spawnAccum = 0;
     initialized = true;
     renderer.compute(initCompute);
   };
 
-  const update = (renderer: THREE.WebGPURenderer, sim: BeakerDissolveSim, dtSec: number) => {
+  const update = (
+    renderer: THREE.WebGPURenderer,
+    sim: BeakerDissolveSim,
+    dtSec: number,
+    camera?: THREE.Camera
+  ) => {
     if (!initialized) {
       runInit(renderer);
+    }
+
+    if (camera) {
+      const e = camera.matrixWorld.elements;
+      uCamRight.value.set(e[0], e[1], e[2]).normalize();
+      uCamUp.value.set(e[4], e[5], e[6]).normalize();
     }
 
     const dt = Math.min(0.04, Math.max(0.001, dtSec));
@@ -682,10 +709,12 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
 
     for (let k = 0; k < MAX_ACTIVE_CUBES; k++) {
       const c = sim.cubes[k];
-      if (c.active && c.submerged && c.mass > 0.002) {
+      if (c.active && c.submerged && c.submergeFraction > 0.08 && c.mass > 0.002) {
         const metrics = evalCrystalErosionMetrics(c.mass);
         const pal = MINERAL_PALETTE[c.pigmentKey];
-        uCubePosRad[k].value.set(c.pos.x, c.pos.y, c.pos.z, metrics.halfExtent);
+        // Anchor emitter center slightly toward submerged portion when crossing waterline
+        const emitY = Math.min(c.pos.y, c.localSurfY - metrics.halfExtent * 0.55 - 0.015);
+        uCubePosRad[k].value.set(c.pos.x, emitY, c.pos.z, metrics.halfExtent);
         uCubeColorRate[k].value.set(
           pal.rInfLinear[0],
           pal.rInfLinear[1],
@@ -709,7 +738,7 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       }
     }
 
-    // Zero-GC update of up to 8 active heavy sinking/floor-dissolving crumb schlieren emitters
+    // Zero-GC update of up to 8 active settling/floor-dissolving grain schlieren emitters
     const activeCrumbEmitters = sim.collectActiveCrumbEmitters(
       crumbPosScratch,
       crumbColScratch,
@@ -723,21 +752,25 @@ export function createDissolvePlumesSystem(): DissolvePlumesSystem {
       sim.bathSoluteMass,
       activeSubmerged
     );
+    uFlowDipole.value.set(
+      sim.sloshVx,
+      sim.sloshVz,
+      sim.vortexCenterX,
+      sim.vortexCenterZ
+    );
 
-    // Rod immersed tip height inside water column
-    const rodBottomY = WATER_REST_Y + 0.45 - sim.rod.dip * (WATER_REST_Y - BEAKER_INNER_FLOOR_Y + 0.30);
+    const rodBottomY =
+      WATER_REST_Y + 0.45 - sim.rod.dip * (WATER_REST_Y - BEAKER_INNER_FLOOR_Y + 0.30);
     uRodPosDip.value.set(sim.rod.x, rodBottomY, sim.rod.z, sim.rod.dip);
     uRodVel.value.set(sim.rod.vx, 0, sim.rod.vz);
 
     if (activeSubmerged > 0 || activeCrumbEmitters > 0) {
-      // Rich continuous ink-like solute ribbon shedding (~1,450..3,400 particles/sec across active cubes,
-      // plus delicate trailing tendrils off heavy sinking/floor-dissolving mineral crumbs)
       const emitPerSec =
         activeSubmerged > 0
-          ? 1450.0 + totalDissolveRate * 22500.0 + activeCrumbEmitters * 32.0
-          : activeCrumbEmitters * 42.0;
+          ? 1650.0 + totalDissolveRate * 24000.0 + activeCrumbEmitters * 28.0
+          : activeCrumbEmitters * 36.0;
       spawnAccum += emitPerSec * dt;
-      const count = Math.min(340, Math.floor(spawnAccum));
+      const count = Math.min(360, Math.floor(spawnAccum));
       spawnAccum -= count;
       uSpawnWindow.value.set(spawnCursor, count, totalDissolveRate, sim.simTime * 1.37 + 0.51);
       spawnCursor = (spawnCursor + count) % N;

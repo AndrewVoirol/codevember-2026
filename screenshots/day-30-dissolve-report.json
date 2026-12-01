@@ -8,14 +8,14 @@
     "drawerCount": 30
   },
   "telemetry": {
-    "frameCount": 362,
-    "avgFrameMs": 8.34,
-    "p95FrameMs": 9.2,
+    "frameCount": 335,
+    "avgFrameMs": 11.07,
+    "p95FrameMs": 15.7,
     "sceneState": {
       "day": 30,
       "slug": "30-dissolve",
       "headerLabel": "Day 30 - Dissolve",
-      "frameCount": 362,
+      "frameCount": 335,
       "cameraPos": [
         0,
         0.7199999999999996,
@@ -27,13 +27,13 @@
         0.03703896526877681
       ],
       "pointerSpeed": 0,
-      "pointerDwellSec": 1.9561,
-      "pointerImpulse": 0.0007
+      "pointerDwellSec": 2.1918,
+      "pointerImpulse": 0.0003
     }
   },
   "metrics": {
-    "specimenCoverageRatio": 0.1818,
-    "interactionMad": 2.949
+    "specimenCoverageRatio": 0.1231,
+    "interactionMad": 4.184
   },
   "gpuErrors": [],
   "gateFailures": [],
