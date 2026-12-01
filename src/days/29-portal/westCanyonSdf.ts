@@ -4,6 +4,7 @@ import {
   abs,
   clamp,
   cos,
+  dot,
   float,
   floor,
   length,
@@ -36,6 +37,7 @@ import {
   SANCTUARY_CLIFF_RIM_Y,
   SANCTUARY_DOOR_Z,
   TERRACE_TOP_Y,
+  TWO_PI,
   WEST_ARCH_APEX_X,
   WEST_ARCH_BOUND_Y_MIN,
   WEST_ARCH_CURV,
@@ -48,6 +50,10 @@ import {
   WEST_BRIDGE_TOWER_X,
   WEST_BRIDGE_Z0,
   WEST_BRIDGE_Z1,
+  WEST_CAPSTAN_COIL_LAY_K,
+  WEST_CAPSTAN_COIL_PITCH,
+  WEST_CAPSTAN_COIL_Y0,
+  WEST_CAPSTAN_COIL_Y1,
   WEST_CAPSTAN_X,
   WEST_CAPSTAN_Z,
   WEST_FAR_ANCHOR_X,
@@ -59,6 +65,9 @@ import {
   WEST_POOL_WATER_Y,
   WEST_POOL_X,
   WEST_POOL_Z,
+  WEST_ROPE_CABLE_LAY_K,
+  WEST_ROPE_MID_LAY_K,
+  WEST_ROPE_STRANDS,
   WEST_STANCHION_FAR_Z,
   WEST_STANCHION_NEAR_Z,
   bellCpu,
@@ -111,6 +120,79 @@ const WALL_GRAD_NORM = 0.87;
 const ARCH_BOUND_TOP_Y = 2.15;
 const ARCH_BOUND_CENTER_Y = 0.5 * (WEST_ARCH_BOUND_Y_MIN + ARCH_BOUND_TOP_Y);
 const ARCH_BOUND_HALF_Y = 0.5 * (ARCH_BOUND_TOP_Y - WEST_ARCH_BOUND_Y_MIN);
+
+/** 3-strand laid-rope geometric relief & Lipschitz safety constants (1:1 CPU / GPU parity). */
+const ROPE_MAIN_R0 = 0.029;
+const ROPE_MID_R0 = 0.0145;
+const ROPE_NEAR_STAY_R0 = 0.022;
+const ROPE_FAR_STAY_R0 = 0.021;
+const ROPE_CAPSTAN_COIL_R0 = 0.0215;
+const ROPE_TWIST_AMP = 0.096; // yields ~0.072*R0 (~2.1 mm on main hawser) surface strand relief
+const ROPE_CORE_SMOOTH = 0.46; // smooth r^3 decay into axis (keeps |grad| <= 1.07 with 0.965 step speed!)
+const ROPE_LIPSCHITZ_SCALE = 0.965;
+
+interface RopeFrame {
+  ax: number;
+  ay: number;
+  az: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  len: number;
+}
+
+function buildRopeFrame(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number
+): RopeFrame {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dy, dz);
+  const tx = dx / len;
+  const ty = dy / len;
+  const tz = dz / len;
+  // U = normalize(cross((0, 1, 0), T)) = normalize((tz, 0, -tx))
+  const uLen = Math.hypot(tz, tx);
+  const ux = tz / uLen;
+  const uy = 0;
+  const uz = -tx / uLen;
+  // V = cross(T, U)
+  const vx = ty * uz - tz * uy;
+  const vy = tz * ux - tx * uz;
+  const vz = tx * uy - ty * ux;
+  return { ax, ay, az, tx, ty, tz, ux, uy, uz, vx, vy, vz, len };
+}
+
+/** Near back-stay hawser peeling tangentially off the upper capstan coils up to the near stanchion bronze saddle. */
+const NEAR_BACKSTAY_FRAME = buildRopeFrame(
+  WEST_CAPSTAN_X - 0.11,
+  -1.49,
+  WEST_CAPSTAN_Z + 0.09,
+  WEST_BRIDGE_TOWER_X,
+  -0.62,
+  WEST_STANCHION_NEAR_Z
+);
+
+/** Far back-stay hawser running from the far stanchion bronze saddle down to the far sanctuary anchor ring. */
+const FAR_BACKSTAY_FRAME = buildRopeFrame(
+  WEST_BRIDGE_TOWER_X,
+  -0.98,
+  WEST_STANCHION_FAR_Z,
+  WEST_FAR_ANCHOR_X,
+  WEST_FAR_ANCHOR_Y,
+  WEST_FAR_ANCHOR_Z
+);
 
 /** Three tripod leg unit directions (0, 120°, 240°) for the ornate sanctuary braziers. */
 const BRAZIER_LEG_DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -430,12 +512,83 @@ function evalRearCliffAndDoorVoidCpu(px: number, py: number, pz: number): {
   return { dRearCliff, dDoorwayVoid, dInnerChamberBack };
 }
 
+/**
+ * Smooth C^inf 3-strand helical lay cosine `cos(3 * atan2(dv, du) - phase)` using exact
+ * homogeneous cubic Chebyshev identities (`u*(u^2 - 3v^2)`, `v*(3u^2 - v^2)`) with smooth
+ * `r^3` attenuation near the rope centerline (`0` atan2 singularity, `|grad| <= 1.04`).
+ */
+function evalRopeLay3CosCpu(du: number, dv: number, r0: number, phase: number): number {
+  const c = ROPE_CORE_SMOOTH * r0;
+  const invRho = 1.0 / Math.sqrt(du * du + dv * dv + c * c);
+  const u = du * invRho;
+  const v = dv * invRho;
+  const u2 = u * u;
+  const v2 = v * v;
+  return (
+    u * (u2 - WEST_ROPE_STRANDS * v2) * Math.cos(phase) +
+    v * (WEST_ROPE_STRANDS * u2 - v2) * Math.sin(phase)
+  );
+}
+
+/** 3-strand twisted rope capsule along a precomputed orthonormal frame (strict 1:1 CPU / GPU parity). */
+function evalTwistedRopeFrameCpu(
+  pxAbs: number,
+  py: number,
+  pz: number,
+  frame: RopeFrame,
+  r0: number,
+  layK: number
+): number {
+  const pax = pxAbs - frame.ax;
+  const pay = py - frame.ay;
+  const paz = pz - frame.az;
+  const arcS = clampCpu(pax * frame.tx + pay * frame.ty + paz * frame.tz, 0, frame.len);
+  const qx = pax - frame.tx * arcS;
+  const qy = pay - frame.ty * arcS;
+  const qz = paz - frame.tz * arcS;
+  const rTube = Math.hypot(qx, qy, qz);
+  const du = qx * frame.ux + qy * frame.uy + qz * frame.uz;
+  const dv = qx * frame.vx + qy * frame.vy + qz * frame.vz;
+  const layCos = evalRopeLay3CosCpu(du, dv, r0, layK * arcS);
+  return (rTube - r0 * (1.0 + ROPE_TWIST_AMP * layCos)) * ROPE_LIPSCHITZ_SCALE;
+}
+
+/** Stacked 3-strand helical hawser coils wrapped tightly around each blackened iron capstan barrel. */
+function evalCapstanCoilsCpu(
+  cRad: number,
+  py: number,
+  ch: number,
+  cx: number,
+  cz: number
+): number {
+  const waist = ch - 0.195;
+  const rCoilCenter = 0.127 + 0.2 * waist * waist;
+  const phiCap = Math.atan2(cz, cx < 0 ? cx - 1e-5 : cx + 1e-5);
+  const phaseHelix = (py - WEST_CAPSTAN_COIL_Y0) / WEST_CAPSTAN_COIL_PITCH - phiCap / TWO_PI;
+  const dyCoil = (phaseHelix - Math.floor(phaseHelix + 0.5)) * WEST_CAPSTAN_COIL_PITCH;
+  const drCoil = cRad - rCoilCenter;
+  const yOut = Math.max(
+    0.0,
+    Math.max(WEST_CAPSTAN_COIL_Y0 + 0.018 - py, py - (WEST_CAPSTAN_COIL_Y1 - 0.018))
+  );
+  const dyEff = Math.max(Math.abs(dyCoil), yOut);
+  const rTube = Math.hypot(drCoil, dyEff);
+  const layCos = evalRopeLay3CosCpu(
+    drCoil,
+    dyCoil,
+    ROPE_CAPSTAN_COIL_R0,
+    WEST_CAPSTAN_COIL_LAY_K * phiCap
+  );
+  const capFade = invSmoothstepCpu(0.0, 0.018, yOut);
+  return (rTube - ROPE_CAPSTAN_COIL_R0 * (1.0 + 0.082 * capFade * layCos)) * 0.86;
+}
+
 /** Grounded stepped stratified promontory & carved masonry buttress piers descending solidly into -6.4 m river. */
 function evalFarPromontoryCpu(px: number, py: number, pz: number): {
   dPromSandstone: number;
   dPromLimestone: number;
-  dFarSillIron: number;
-  dFarBackStayIron: number;
+  dFarIron: number;
+  dFarRope: number;
   dFarAnchorBronze: number;
 } {
   const absX = Math.abs(px);
@@ -500,18 +653,14 @@ function evalFarPromontoryCpu(px: number, py: number, pz: number): {
     0.016;
   const dPromMasonry = Math.min(dFarPromontoryCap, Math.min(dFrontButtressPier, dCornerButtressPier));
 
-  // Twin forged-iron far back-stay tie-rods from far bollards to cliff/plinth iron anchor rings
-  const dFarBackStayRod = sdCapsuleCpu(
+  // Twin 3-strand braided far back-stay anchor ropes from far bollards to cliff/plinth iron anchor rings
+  const dFarBackStayRope = evalTwistedRopeFrameCpu(
     absX,
     py,
     pz,
-    WEST_BRIDGE_TOWER_X,
-    -0.98,
-    WEST_STANCHION_FAR_Z,
-    WEST_FAR_ANCHOR_X,
-    WEST_FAR_ANCHOR_Y,
-    WEST_FAR_ANCHOR_Z,
-    0.017
+    FAR_BACKSTAY_FRAME,
+    ROPE_FAR_STAY_R0,
+    WEST_ROPE_CABLE_LAY_K
   );
   const anchorRingR = Math.hypot(absX - WEST_FAR_ANCHOR_X, pz - WEST_FAR_ANCHOR_Z);
   const dFarAnchorPost =
@@ -527,13 +676,13 @@ function evalFarPromontoryCpu(px: number, py: number, pz: number): {
       0.044,
       0.072
     ) - 0.006;
-  const dFarBackStaySleeve = Math.hypot(absX - 1.03, py - -1.39, pz - 11.91) - 0.028;
+  const dFarBackStaySleeve = Math.hypot(absX - 1.03, py - -1.39, pz - 11.91) - 0.032;
 
   return {
     dPromSandstone: sminCpu(dPromMasonry, dFarCliffPillar, 0.09),
     dPromLimestone: Math.min(Math.min(dFarPaving, dTerraceRetaining), dFarStonePier),
-    dFarSillIron,
-    dFarBackStayIron: Math.min(dFarBackStayRod, dFarAnchorPost),
+    dFarIron: Math.min(dFarSillIron, dFarAnchorPost),
+    dFarRope: dFarBackStayRope,
     dFarAnchorBronze: Math.min(dFarAnchorCollar, dFarBackStaySleeve),
   };
 }
@@ -731,9 +880,9 @@ export function evalWestCanyonEnvelopeCpu(px: number, py: number, pz: number): n
   const yCabEnv = evalBridgeCableYCpu(pz);
   const xCabEnv = evalBridgeCableXCpu(pz);
   const dBridgeBox = Math.max(
-    Math.abs(px) - (xCabEnv + 0.2),
+    (Math.abs(px) - (xCabEnv + 0.2)) * 0.88,
     Math.max(
-      Math.abs(pz - 6.08) - 5.36,
+      (Math.abs(pz - 6.08) - 5.36) * 0.88,
       Math.max((yDeckEnv - 0.36 - py) * 0.84, (py - (yCabEnv + 0.24)) * 0.88)
     )
   );
@@ -767,7 +916,7 @@ export function evalWestCanyonEnvelopeCpu(px: number, py: number, pz: number): n
 /**
  * Exact 1:1 CPU mirror of `WEST_CANYON_SDF.westCanyonSdf`.
  * Evaluates full West Canyon architecture, stratified geology, travertine terrace,
- * natural arch, precision catenary bridge + bronze hardware, Petra sanctuary, and braziers.
+ * natural arch, 3-strand laid-rope & cedar suspension bridge, bronze hardware, Petra sanctuary, and braziers.
  */
 export function evalWestCanyonSdfCpu(
   px: number,
@@ -782,13 +931,14 @@ export function evalWestCanyonSdfCpu(
   let dLimestone = 1e4;
   let dTimber = 1e4;
   let dIron = 1e4;
+  let dRope = 1e4;
   let dBronze = 1e4;
   let dBrazier = 1e4;
 
   let dBest = Math.min(dWater, dSandstone);
 
-  // Zone 2: Foreground Cliffhead Flagstone Landing, Dressed Piers & Fixed Capstans (z <= 1.55, y <= -0.45)
-  if (Math.max(pz - 1.55, py - -0.45) < dBest + 0.04) {
+  // Zone 2: Foreground Cliffhead Flagstone Landing, Dressed Piers, Capstans & Helical Coils (z <= 1.55, y <= -0.45)
+  if (Math.max(pz - 1.55, py - -0.45) * 0.9 < dBest + 0.04) {
     const lipChisel = 0.018 * Math.sin(px * 3.2) + 0.01 * Math.cos(px * 7.5);
     const dSlabTop =
       sdBox3Cpu(px, py + 1.845, pz - 0.56, 1.66, 0.095, 0.58 + lipChisel) * 0.94 - 0.012;
@@ -814,21 +964,24 @@ export function evalWestCanyonSdfCpu(
     dSandstone = Math.min(dSandstone, dCliffAbutment);
     dIron = Math.min(dIron, dSillIron);
 
-    // Fixed Foreground Capstans: strictly conservative bounding cylinder (ZERO sliced-off dome!)
+    // Fixed Foreground Capstans: strictly conservative bounding cylinder (0.72x scale = zero dome or coil clip!)
     const cx = Math.abs(px) - WEST_CAPSTAN_X;
     const cz = pz - WEST_CAPSTAN_Z;
     const cRad = Math.hypot(cx, cz);
     const ch = py - LANDING_TOP_Y;
-    const dCapBound = Math.max(cRad - 0.26, Math.abs(ch - 0.24) - 0.28);
+    const dCapBound = Math.max(cRad - 0.26, Math.abs(ch - 0.24) - 0.28) * 0.72;
     if (dCapBound < dBest + 0.04) {
       const dCapBase = Math.max(cRad - 0.21, Math.abs(ch - 0.028) - 0.028) - 0.006;
       const waist = ch - 0.195;
-      const coilGroove = 0.0022 * Math.sin(ch * 86.0);
-      const drumR = 0.116 + 0.42 * waist * waist + coilGroove;
-      const dCapDrum = Math.max((cRad - drumR) * 0.88, Math.abs(ch - 0.195) - 0.145);
+      const drumR = 0.106 + 0.44 * waist * waist;
+      const dCapDrum = Math.max((cRad - drumR) * 0.9, Math.abs(ch - 0.195) - 0.145);
       const dCapHead = Math.max(cRad - 0.165, Math.abs(ch - 0.365) - 0.028) - 0.006;
       const dCapDome = Math.hypot(cRad * 0.92, (ch - 0.412) * 1.45) * 0.72 - 0.07;
       dIron = Math.min(dIron, Math.min(dCapBase, Math.min(dCapDrum, Math.min(dCapHead, dCapDome))));
+
+      // Stacked 3-strand helical hawser coils wrapped tightly around the iron capstan barrel
+      const dCapCoils = evalCapstanCoilsCpu(cRad, py, ch, cx, cz);
+      dRope = Math.min(dRope, dCapCoils);
 
       // Burnished bronze capstan rim bands
       const dCapBronzeTop = Math.max(Math.abs(cRad - 0.168) - 0.009, Math.abs(ch - 0.365) - 0.015) - 0.003;
@@ -836,32 +989,31 @@ export function evalWestCanyonSdfCpu(
       dBronze = Math.min(dBronze, Math.min(dCapBronzeTop, dCapBronzeBase));
     }
 
-    // Taut diagonal iron back-stay anchor cables from capstan drum to near stanchion collar
-    const dBackStay = sdCapsuleCpu(
+    // Taut 3-strand braided near back-stay rope feeding tangentially off capstan coils to near stanchion saddle
+    const dBackStay = evalTwistedRopeFrameCpu(
       Math.abs(px),
       py,
       pz,
-      WEST_CAPSTAN_X,
-      -1.55,
-      WEST_CAPSTAN_Z,
-      WEST_BRIDGE_TOWER_X,
-      -0.62,
-      WEST_STANCHION_NEAR_Z,
-      0.017
+      NEAR_BACKSTAY_FRAME,
+      ROPE_NEAR_STAY_R0,
+      WEST_ROPE_CABLE_LAY_K
     );
-    dIron = Math.min(dIron, dBackStay);
+    dRope = Math.min(dRope, dBackStay);
 
-    dBest = Math.min(dWater, Math.min(dSandstone, Math.min(dLimestone, Math.min(dIron, dBronze))));
+    dBest = Math.min(
+      dWater,
+      Math.min(dSandstone, Math.min(dLimestone, Math.min(dIron, Math.min(dRope, dBronze))))
+    );
   }
 
-  // Zone 3: Watertight Gravity Catenary Timber-and-Iron Suspension Bridge + Bronze Hardware
+  // Zone 3: Watertight Gravity Catenary Cedar, 3-Strand Rope & Iron Suspension Bridge + Bronze Hardware
   const yDeckApprox = evalBridgeDeckYCpu(pz);
   const yCableApprox = evalBridgeCableYCpu(pz);
   const xCableApprox = evalBridgeCableXCpu(pz);
   const dBridgeEnv = Math.max(
-    Math.abs(px) - (xCableApprox + 0.18),
+    (Math.abs(px) - (xCableApprox + 0.18)) * 0.88,
     Math.max(
-      Math.abs(pz - 6.08) - 5.32,
+      (Math.abs(pz - 6.08) - 5.32) * 0.88,
       Math.max((yDeckApprox - 0.34 - py) * 0.84, (py - (yCableApprox + 0.22)) * 0.88)
     )
   );
@@ -875,20 +1027,18 @@ export function evalWestCanyonSdfCpu(
     const deckSlope = (0.13 - 1.68 * (1.0 - 2.0 * sSpan)) / BRIDGE_SPAN;
     const deckCos = 1.0 / Math.sqrt(1.0 + deckSlope * deckSlope);
 
-    // Individual weathered cedar planks (4.0 cm physical air gap between slats)
-    const plankIdx = Math.floor((pz - WEST_BRIDGE_Z0) / PLANK_PITCH + 0.5);
-    const plankCenterZ = clampCpu(
-      plankIdx * PLANK_PITCH + WEST_BRIDGE_Z0,
-      WEST_BRIDGE_Z0 + 0.09,
-      WEST_BRIDGE_Z1 - 0.09
-    );
+    // Individual hand-hewn desert-cedar planks: deterministic ±1.6 mm per-plank height variance + crisp 3 mm chamfer
+    const plankIdx = clampCpu(Math.floor((pz - WEST_BRIDGE_Z0) / PLANK_PITCH + 0.5), 0, 41);
+    const plankCenterZ = plankIdx * PLANK_PITCH + WEST_BRIDGE_Z0;
     const dzPlank = pz - plankCenterZ;
     const xDeckNow = evalBridgeDeckHalfWCpu(pz);
-    const plankW = xDeckNow + 0.008 * Math.sin(pz * 6.9);
-    const plankYOff = 0.003 * Math.cos(pz * 11.3);
-    const dPlank =
-      sdBox3Cpu(bx, (py - (yDeck + plankYOff)) * deckCos, dzPlank, plankW, 0.025, 0.096) * 0.96 -
-      0.004;
+    const plankFlat = invSmoothstepCpu(0.1, 0.119, Math.abs(dzPlank));
+    const plankW = xDeckNow + 0.004 * Math.sin(plankIdx * 7.23) * plankFlat;
+    const plankYOff = 0.0016 * Math.sin(plankIdx * 12.9898) * plankFlat;
+    const dyPlank = (py - (yDeck + plankYOff)) * deckCos;
+    const dPlankBox = sdBox3Cpu(bx, dyPlank, dzPlank, plankW, 0.026, 0.097) * 0.96 - 0.002;
+    const dPlankChamfer = (Math.abs(dyPlank) + Math.abs(dzPlank) - (0.028 + 0.099 - 0.003)) * 0.70710678;
+    const dPlank = Math.max(dPlankBox, dPlankChamfer);
 
     const dStringers =
       sdBox3Cpu(
@@ -903,18 +1053,13 @@ export function evalWestCanyonSdfCpu(
       0.004;
     dTimber = Math.min(dTimber, Math.min(dPlank, dStringers));
 
-    // Burnished bronze deck carriage-bolt heads along twin stringer lines
+    // Burnished bronze deck carriage-bolt heads along twin stringer lines (exact 1.0 Euclidean scale)
+    const boltR = Math.hypot(absBx - (xDeckNow - 0.13), dzPlank);
     const dDeckBolts =
-      Math.hypot(
-        absBx - (xDeckNow - 0.13),
-        (py - (yDeck + plankYOff + 0.027)) * 1.4,
-        dzPlank
-      ) *
-        0.72 -
-      0.013;
+      Math.max(boltR - 0.014, Math.abs(py - (yDeck + plankYOff + 0.028)) - 0.007) - 0.004;
     dBronze = Math.min(dBronze, dDeckBolts);
 
-    // Main catenary cables + exact-attached mid-height safety wire
+    // Fuller 3-strand braided main catenary hawsers + exact-attached 3-strand mid-railing tension ropes
     const sc = clampCpu((pz - WEST_STANCHION_NEAR_Z) / BRIDGE_CABLE_SPAN, 0, 1);
     const yCable = yCableApprox;
     const xCable = xCableApprox;
@@ -922,17 +1067,28 @@ export function evalWestCanyonSdfCpu(
     const cableSlopeX = (-0.64 * (1.0 - 2.0 * sc)) / BRIDGE_CABLE_SPAN;
     const cableCos = 1.0 / Math.sqrt(1.0 + cableSlopeY * cableSlopeY + cableSlopeX * cableSlopeX);
     const zInCableSpan = Math.max(WEST_STANCHION_NEAR_Z - pz, pz - WEST_STANCHION_FAR_Z);
+    const ropeArcS = pz - WEST_STANCHION_NEAR_Z;
 
+    const dxMain = absBx - xCable;
+    const dyMain = py - yCable;
+    const mainLayCos = evalRopeLay3CosCpu(dxMain, dyMain, ROPE_MAIN_R0, WEST_ROPE_CABLE_LAY_K * ropeArcS);
     const dMainCable = Math.max(
-      Math.hypot((absBx - xCable) * 0.98, (py - yCable) * cableCos) - 0.026,
+      (Math.hypot(dxMain * 0.98, dyMain * cableCos) - ROPE_MAIN_R0 * (1.0 + ROPE_TWIST_AMP * mainLayCos)) *
+        ROPE_LIPSCHITZ_SCALE,
       zInCableSpan
     );
+
     const xMidWire = evalMidWireXCpu(pz);
     const yMidWire = evalMidWireYCpu(pz);
+    const dxMid = absBx - xMidWire;
+    const dyMid = py - yMidWire;
+    const midLayCos = evalRopeLay3CosCpu(dxMid, dyMid, ROPE_MID_R0, WEST_ROPE_MID_LAY_K * ropeArcS);
     const dMidWire = Math.max(
-      Math.hypot((absBx - xMidWire) * 0.98, (py - yMidWire) * cableCos) - 0.013,
+      (Math.hypot(dxMid * 0.98, dyMid * cableCos) - ROPE_MID_R0 * (1.0 + ROPE_TWIST_AMP * midLayCos)) *
+        ROPE_LIPSCHITZ_SCALE,
       zInCableSpan
     );
+    dRope = Math.min(dRope, Math.min(dMainCable, dMidWire));
 
     // Near & Far forged-iron stanchion posts + burnished bronze saddle collars
     const nearPostR = Math.hypot(absBx - WEST_BRIDGE_TOWER_X, pz - WEST_STANCHION_NEAR_Z);
@@ -971,7 +1127,7 @@ export function evalWestCanyonSdfCpu(
       Math.max(farPostR - 0.05, Math.abs(py - -1.3) - 0.016) - 0.003
     );
 
-    // Inclined hanger rods, plumb-weights, bronze cable clamp sleeves & bronze turnbuckle sleeves
+    // Inclined hanger rods, plumb-weights, bronze rope-seizing clamp sleeves & bronze turnbuckle sleeves
     const hIdx = Math.floor((pz - HANGER_Z0) / HANGER_PITCH + 0.5);
     const hZ = clampCpu(hIdx * HANGER_PITCH + HANGER_Z0, HANGER_Z0, HANGER_Z1);
     const yCabH = evalBridgeCableYCpu(hZ);
@@ -998,22 +1154,16 @@ export function evalWestCanyonSdfCpu(
     const turnR = Math.hypot(absBx - xTurn, pz - hZ);
     const dTurnbuckleBronze = Math.max(turnR - 0.023, Math.abs(py - yTurn) - 0.048) - 0.004;
     const dCableClampBronze =
-      sdBox3Cpu(absBx - xCabH, py - yCabH, pz - hZ, 0.032, 0.034, 0.024) - 0.004;
+      sdBox3Cpu(absBx - xCabH, py - yCabH, pz - hZ, 0.035, 0.036, 0.024) - 0.004;
     const plumbR = Math.hypot(absBx - xDeckH, pz - hZ);
     const dPlumbBob = Math.hypot(plumbR * 1.08, (py - (yDeckH - 0.22)) * 0.96) * 0.9 - 0.034;
 
-    dIron = Math.min(
-      dIron,
-      Math.min(
-        Math.min(dMainCable, dMidWire),
-        Math.min(Math.min(dNearPost, dFarPost), Math.min(dHangerRod, dPlumbBob))
-      )
-    );
+    dIron = Math.min(dIron, Math.min(Math.min(dNearPost, dFarPost), Math.min(dHangerRod, dPlumbBob)));
     dBronze = Math.min(
       dBronze,
       Math.min(Math.min(dNearBronzeCollar, dFarBronzeCollar), Math.min(dTurnbuckleBronze, dCableClampBronze))
     );
-    dBest = Math.min(dBest, Math.min(dTimber, Math.min(dIron, dBronze)));
+    dBest = Math.min(dBest, Math.min(dTimber, Math.min(dIron, Math.min(dRope, dBronze))));
   }
 
   // Zone 4a: Cliff-Embedded Rock-Cut Spillway Channel (tightly bounded to y ∈ [-0.30, +1.52]; strictly encloses dChannel!)
@@ -1027,7 +1177,7 @@ export function evalWestCanyonSdfCpu(
     dSandstone = smaxCpu(sminCpu(dSandstone, dShelf, 0.12), -dChannel, 0.04);
     dBest = Math.min(
       dWater,
-      Math.min(dSandstone, Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, dBronze))))
+      Math.min(dSandstone, Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, Math.min(dRope, dBronze)))))
     );
   }
 
@@ -1049,7 +1199,7 @@ export function evalWestCanyonSdfCpu(
 
     dBest = Math.min(
       dWater,
-      Math.min(dSandstone, Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, dBronze))))
+      Math.min(dSandstone, Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, Math.min(dRope, dBronze)))))
     );
   }
 
@@ -1069,7 +1219,8 @@ export function evalWestCanyonSdfCpu(
     const prom = evalFarPromontoryCpu(px, py, pz);
     dSandstone = Math.min(dSandstone, prom.dPromSandstone);
     dLimestone = Math.min(dLimestone, prom.dPromLimestone);
-    dIron = Math.min(dIron, Math.min(prom.dFarSillIron, prom.dFarBackStayIron));
+    dIron = Math.min(dIron, prom.dFarIron);
+    dRope = Math.min(dRope, prom.dFarRope);
     dBronze = Math.min(dBronze, prom.dFarAnchorBronze);
 
     const cliff = evalRearCliffAndDoorVoidCpu(px, py, pz);
@@ -1090,7 +1241,10 @@ export function evalWestCanyonSdfCpu(
 
     dBest = Math.min(
       dBest,
-      Math.min(dSandstone, Math.min(dLimestone, Math.min(dIron, Math.min(dBronze, dBrazier))))
+      Math.min(
+        dSandstone,
+        Math.min(dLimestone, Math.min(dIron, Math.min(dRope, Math.min(dBronze, dBrazier))))
+      )
     );
   }
 
@@ -1105,7 +1259,7 @@ export function evalWestCanyonSdfCpu(
     dWater,
     Math.min(
       dSandstone,
-      Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, Math.min(dBronze, dBrazier))))
+      Math.min(dLimestone, Math.min(dTimber, Math.min(dIron, Math.min(dRope, Math.min(dBronze, dBrazier)))))
     )
   );
 }
@@ -1236,7 +1390,7 @@ export function evalWestCanyonShadowCpu(
 }
 
 // ---------------------------------------------------------------------------
-// 3. GPU TSL Shared Sub-Evaluators (Exact 1:1 Mirror of CPU Sub-Evaluators)
+// 3. GPU TSL Shared Sub-Evaluators (Outlined WGSL `fn`s, Exact 1:1 CPU Parity)
 // ---------------------------------------------------------------------------
 
 /** Shared wall half-width evaluator `(py, pz) => float` for cliff-proximity splash/wetness masks. */
@@ -1273,6 +1427,13 @@ const evalWestCanyonWallHalfWTsl = Fn(([py_in, pz_in]: [TslNode, TslNode]) => {
     .add(skyFlare)
     .add(amphitheaterOpen)
     .sub(deepGorgeNarrow);
+}).setLayout({
+  name: 'westWallHalfW',
+  type: 'float',
+  inputs: [
+    { name: 'py', type: 'float' },
+    { name: 'pz', type: 'float' },
+  ],
 });
 
 const evalCanyonWallsAndGrottoTsl = Fn(([p_in]: [TslNode]) => {
@@ -1289,7 +1450,7 @@ const evalCanyonWallsAndGrottoTsl = Fn(([p_in]: [TslNode]) => {
     .add(bellTsl(p.z.sub(2.95).div(1.25)).mul(0.34));
 
   const ampT = clamp(p.z.sub(6.5).div(4.6), float(0.0), float(1.0));
-  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul(2.85 * 6.0 / 4.6);
+  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul((2.85 * 6.0) / 4.6);
   const zPos = max(float(0.0), p.z);
   const mouthDen = float(1.0).add(zPos.mul(0.65));
   const mouthSlopeZ = float(0.507).div(mouthDen.mul(mouthDen));
@@ -1305,6 +1466,10 @@ const evalCanyonWallsAndGrottoTsl = Fn(([p_in]: [TslNode]) => {
     vec3(0.54, 1.24, 1.36)
   ).sub(0.4);
   return smaxTsl(dWalls, dGrottoCavity.negate(), float(0.16));
+}).setLayout({
+  name: 'westCanyonWalls',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /** Returns `vec2(dShelf, dChannel)`. */
@@ -1329,6 +1494,10 @@ const evalSpillwayShelfTsl = Fn(([p_in]: [TslNode]) => {
     vec3(0.65, 0.34, 0.11)
   ).sub(0.06);
   return vec2(dShelf, dChannel);
+}).setLayout({
+  name: 'westSpillway',
+  type: 'vec2',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /** Returns `vec4(dTravertine, dBowlHollow, dUnderCorbel, dCatchWater)`. */
@@ -1420,6 +1589,10 @@ const evalTravertineTerraceTsl = Fn(([p_in]: [TslNode]) => {
   );
 
   return vec4(dTravertine, dBowlHollow, dUnderCorbel, dCatchWater);
+}).setLayout({
+  name: 'westTravertine',
+  type: 'vec4',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 const evalNaturalArchTsl = Fn(([p_in]: [TslNode]) => {
@@ -1448,13 +1621,129 @@ const evalNaturalArchTsl = Fn(([p_in]: [TslNode]) => {
   )
     .mul(0.84)
     .sub(0.045);
+}).setLayout({
+  name: 'westArch',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
-/** Returns `vec4(dSandstone, dLimestone, dIron, dBronze)` for the foreground cliffhead landing & capstans. */
-const evalLandingZoneTsl = Fn(([p_in, dBest_in]: [TslNode, TslNode]) => {
-  const p = vec3(p_in);
-  const dBest = float(dBest_in);
+/** Outlined C^inf 3-strand helical lay cosine `cos(3 * atan2(dv, du) - phase)` (0 atan2 singularity!). */
+const evalRopeLay3CosTsl = Fn(([du_in, dv_in, r0_in, phase_in]: [TslNode, TslNode, TslNode, TslNode]) => {
+  const du = float(du_in);
+  const dv = float(dv_in);
+  const c = float(r0_in).mul(ROPE_CORE_SMOOTH);
+  const invRho = float(1.0).div(sqrt(du.mul(du).add(dv.mul(dv)).add(c.mul(c))));
+  const u = du.mul(invRho);
+  const v = dv.mul(invRho);
+  const u2 = u.mul(u);
+  const v2 = v.mul(v);
+  const phase = float(phase_in);
+  return u
+    .mul(u2.sub(v2.mul(WEST_ROPE_STRANDS)))
+    .mul(cos(phase))
+    .add(v.mul(u2.mul(WEST_ROPE_STRANDS).sub(v2)).mul(sin(phase)));
+}).setLayout({
+  name: 'westRopeLay3',
+  type: 'float',
+  inputs: [
+    { name: 'du', type: 'float' },
+    { name: 'dv', type: 'float' },
+    { name: 'r0', type: 'float' },
+    { name: 'phase', type: 'float' },
+  ],
+});
 
+/** Outlined 3-strand helical capstan drum rope windings (`WEST_CAPSTAN_COIL_Y0 .. Y1`). */
+const evalCapstanCoilsTsl = Fn(([cRad_in, py_in, ch_in, cx_in, cz_in]: [TslNode, TslNode, TslNode, TslNode, TslNode]) => {
+  const cRad = float(cRad_in);
+  const py = float(py_in);
+  const waist = float(ch_in).sub(0.195);
+  const rCoilCenter = float(0.127).add(waist.mul(waist).mul(0.2));
+  const phiCap = safeAtan2(cz_in, cx_in);
+  const phaseHelix = py.sub(WEST_CAPSTAN_COIL_Y0).div(WEST_CAPSTAN_COIL_PITCH).sub(phiCap.div(TWO_PI));
+  const dyCoil = phaseHelix.sub(floor(phaseHelix.add(0.5))).mul(WEST_CAPSTAN_COIL_PITCH);
+  const drCoil = cRad.sub(rCoilCenter);
+  const yOut = max(
+    float(0.0),
+    max(float(WEST_CAPSTAN_COIL_Y0 + 0.018).sub(py), py.sub(WEST_CAPSTAN_COIL_Y1 - 0.018))
+  );
+  const dyEff = max(abs(dyCoil), yOut);
+  const rTube = length(vec2(drCoil, dyEff));
+  const layCos = evalRopeLay3CosTsl(
+    drCoil,
+    dyCoil,
+    float(ROPE_CAPSTAN_COIL_R0),
+    phiCap.mul(WEST_CAPSTAN_COIL_LAY_K)
+  );
+  const capFade = invSmoothstep(0.0, 0.018, yOut);
+  return rTube.sub(float(ROPE_CAPSTAN_COIL_R0).mul(float(1.0).add(capFade.mul(layCos).mul(0.082)))).mul(0.86);
+}).setLayout({
+  name: 'westCapstanCoils',
+  type: 'float',
+  inputs: [
+    { name: 'cRad', type: 'float' },
+    { name: 'py', type: 'float' },
+    { name: 'ch', type: 'float' },
+    { name: 'cx', type: 'float' },
+    { name: 'cz', type: 'float' },
+  ],
+});
+
+/** Outlined 3-strand braided near back-stay rope from capstan coils to near stanchion bronze saddle. */
+const evalNearBackStayRopeTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const pAbs = vec3(abs(p.x), p.y, p.z);
+  const pa = pAbs.sub(vec3(NEAR_BACKSTAY_FRAME.ax, NEAR_BACKSTAY_FRAME.ay, NEAR_BACKSTAY_FRAME.az));
+  const T = vec3(NEAR_BACKSTAY_FRAME.tx, NEAR_BACKSTAY_FRAME.ty, NEAR_BACKSTAY_FRAME.tz);
+  const U = vec3(NEAR_BACKSTAY_FRAME.ux, NEAR_BACKSTAY_FRAME.uy, NEAR_BACKSTAY_FRAME.uz);
+  const V = vec3(NEAR_BACKSTAY_FRAME.vx, NEAR_BACKSTAY_FRAME.vy, NEAR_BACKSTAY_FRAME.vz);
+  const arcS = clamp(dot(pa, T), float(0.0), float(NEAR_BACKSTAY_FRAME.len));
+  const q = pa.sub(T.mul(arcS));
+  const rTube = length(q);
+  const layCos = evalRopeLay3CosTsl(
+    dot(q, U),
+    dot(q, V),
+    float(ROPE_NEAR_STAY_R0),
+    arcS.mul(WEST_ROPE_CABLE_LAY_K)
+  );
+  return rTube
+    .sub(float(ROPE_NEAR_STAY_R0).mul(float(1.0).add(layCos.mul(ROPE_TWIST_AMP))))
+    .mul(ROPE_LIPSCHITZ_SCALE);
+}).setLayout({
+  name: 'westNearBackStay',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
+});
+
+/** Outlined 3-strand braided far back-stay rope from far stanchion saddle to far sanctuary anchor ring. */
+const evalFarBackStayRopeTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const pAbs = vec3(abs(p.x), p.y, p.z);
+  const pa = pAbs.sub(vec3(FAR_BACKSTAY_FRAME.ax, FAR_BACKSTAY_FRAME.ay, FAR_BACKSTAY_FRAME.az));
+  const T = vec3(FAR_BACKSTAY_FRAME.tx, FAR_BACKSTAY_FRAME.ty, FAR_BACKSTAY_FRAME.tz);
+  const U = vec3(FAR_BACKSTAY_FRAME.ux, FAR_BACKSTAY_FRAME.uy, FAR_BACKSTAY_FRAME.uz);
+  const V = vec3(FAR_BACKSTAY_FRAME.vx, FAR_BACKSTAY_FRAME.vy, FAR_BACKSTAY_FRAME.vz);
+  const arcS = clamp(dot(pa, T), float(0.0), float(FAR_BACKSTAY_FRAME.len));
+  const q = pa.sub(T.mul(arcS));
+  const rTube = length(q);
+  const layCos = evalRopeLay3CosTsl(
+    dot(q, U),
+    dot(q, V),
+    float(ROPE_FAR_STAY_R0),
+    arcS.mul(WEST_ROPE_CABLE_LAY_K)
+  );
+  return rTube
+    .sub(float(ROPE_FAR_STAY_R0).mul(float(1.0).add(layCos.mul(ROPE_TWIST_AMP))))
+    .mul(ROPE_LIPSCHITZ_SCALE);
+}).setLayout({
+  name: 'westFarBackStay',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
+});
+
+/** Returns `vec2(dCliffAbutment, dLimeOut)` for the foreground cliffhead flagstone landing & stone piers. */
+const evalNearLandingStoneTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
   const lipChisel = sin(p.x.mul(3.2)).mul(0.018).add(cos(p.x.mul(7.5)).mul(0.01));
   const dSlabTop = sdBox3Tsl(
     vec3(p.x, p.y.add(1.845), p.z.sub(0.56)),
@@ -1476,78 +1765,328 @@ const evalLandingZoneTsl = Fn(([p_in, dBest_in]: [TslNode, TslNode]) => {
     vec3(0.115, 0.06, 0.115)
   ).sub(0.008);
 
+  return vec2(dCliffAbutment, min(dSlabTop, min(dSlabCorbel, dNearStonePier)));
+}).setLayout({
+  name: 'westLandingStone',
+  type: 'vec2',
+  inputs: [{ name: 'p', type: 'vec3' }],
+});
+
+/** Returns `vec3(dIron, dRope, dBronze)` for foreground sill iron, capstans + helical coils + rim bands, and near back-stay rope. */
+const evalCapstanHardwareTsl = Fn(([p_in, dBest_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const dBest = float(dBest_in);
+
   const dSillIron = sdBox3Tsl(
     vec3(p.x, p.y.add(1.775), p.z.sub(WEST_BRIDGE_Z0)),
     vec3(0.74, 0.028, 0.036)
   ).sub(0.005);
 
-  const dBackStay = sdCapsuleTsl(
-    vec3(abs(p.x), p.y, p.z),
-    vec3(WEST_CAPSTAN_X, -1.55, WEST_CAPSTAN_Z),
-    vec3(WEST_BRIDGE_TOWER_X, -0.62, WEST_STANCHION_NEAR_Z),
-    float(0.017)
-  );
-
-  const dLimeOut = min(dSlabTop, min(dSlabCorbel, dNearStonePier));
-  const dIronOut = min(dSillIron, dBackStay).toVar();
+  const dIronOut = dSillIron.toVar();
+  const dRopeOut = evalNearBackStayRopeTsl(p).toVar();
   const dBronzeOut = float(1e4).toVar();
 
-  // Strictly conservative bounding cylinder around twin foreground capstans (zero sliced-off dome!)
-  const cRad = length(vec2(abs(p.x).sub(WEST_CAPSTAN_X), p.z.sub(WEST_CAPSTAN_Z)));
+  // Strictly conservative bounding cylinder around twin foreground capstans (0.72x scale = zero dome or coil clip!)
+  const cx = abs(p.x).sub(WEST_CAPSTAN_X);
+  const cz = p.z.sub(WEST_CAPSTAN_Z);
+  const cRad = length(vec2(cx, cz));
   const ch = p.y.sub(LANDING_TOP_Y);
-  const dCapBound = max(cRad.sub(0.26), abs(ch.sub(0.24)).sub(0.28));
+  const dCapBound = max(cRad.sub(0.26), abs(ch.sub(0.24)).sub(0.28)).mul(0.72);
   If(dCapBound.lessThan(dBest.add(0.04)), () => {
     const dCapBase = max(cRad.sub(0.21), abs(ch.sub(0.028)).sub(0.028)).sub(0.006);
     const waist = ch.sub(0.195);
-    const coilGroove = sin(ch.mul(86.0)).mul(0.0022);
-    const drumR = float(0.116).add(waist.mul(waist).mul(0.42)).add(coilGroove);
-    const dCapDrum = max(cRad.sub(drumR).mul(0.88), abs(ch.sub(0.195)).sub(0.145));
+    const drumR = float(0.106).add(waist.mul(waist).mul(0.44));
+    const dCapDrum = max(cRad.sub(drumR).mul(0.9), abs(ch.sub(0.195)).sub(0.145));
     const dCapHead = max(cRad.sub(0.165), abs(ch.sub(0.365)).sub(0.028)).sub(0.006);
     const dCapDome = length(vec2(cRad.mul(0.92), ch.sub(0.412).mul(1.45))).mul(0.72).sub(0.07);
     dIronOut.assign(min(dIronOut, min(dCapBase, min(dCapDrum, min(dCapHead, dCapDome)))));
+
+    dRopeOut.assign(min(dRopeOut, evalCapstanCoilsTsl(cRad, p.y, ch, cx, cz)));
 
     const dCapBronzeTop = max(abs(cRad.sub(0.168)).sub(0.009), abs(ch.sub(0.365)).sub(0.015)).sub(0.003);
     const dCapBronzeBase = max(abs(cRad.sub(0.212)).sub(0.008), abs(ch.sub(0.036)).sub(0.011)).sub(0.002);
     dBronzeOut.assign(min(dCapBronzeTop, dCapBronzeBase));
   });
 
-  return vec4(dCliffAbutment, dLimeOut, dIronOut, dBronzeOut);
+  return vec3(dIronOut, dRopeOut, dBronzeOut);
+}).setLayout({
+  name: 'westCapstanHardware',
+  type: 'vec3',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'dBest', type: 'float' },
+  ],
+});
+
+/** Returns `vec3(dIron, dRope, dBronze)` for far sill iron, far anchor rings, far back-stay rope & far bronze collars/sleeves. */
+const evalFarHardwareTsl = Fn(([p_in]: [TslNode]) => {
+  const p = vec3(p_in);
+  const absX = abs(p.x);
+  const dFarSillIron = sdBox3Tsl(
+    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(WEST_BRIDGE_Z1)),
+    vec3(0.7, 0.024, 0.035)
+  ).sub(0.004);
+  const dFarBackStayRope = evalFarBackStayRopeTsl(p);
+  const anchorRingR = length(vec2(absX.sub(WEST_FAR_ANCHOR_X), p.z.sub(WEST_FAR_ANCHOR_Z)));
+  const dFarAnchorPost = max(
+    anchorRingR.sub(0.046),
+    abs(p.y.sub(WEST_FAR_ANCHOR_Y - 0.05)).sub(0.065)
+  ).sub(0.004);
+  const dFarAnchorCollar = sdBox3Tsl(
+    vec3(absX.sub(WEST_FAR_ANCHOR_X), p.y.sub(TERRACE_TOP_Y + 0.038), p.z.sub(WEST_FAR_ANCHOR_Z)),
+    vec3(0.072, 0.044, 0.072)
+  ).sub(0.006);
+  const dFarBackStaySleeve = length(vec3(absX.sub(1.03), p.y.add(1.39), p.z.sub(11.91))).sub(0.032);
+  return vec3(
+    min(dFarSillIron, dFarAnchorPost),
+    dFarBackStayRope,
+    min(dFarAnchorCollar, dFarBackStaySleeve)
+  );
+}).setLayout({
+  name: 'westFarHardware',
+  type: 'vec3',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /**
- * Returns `vec3(dTimber, dIron, dBronze)` for the suspension bridge span & bronze hardware.
- * Heavily sub-guarded (near/far stanchions, deck carriage bolts, hangers, bronze clamps/turnbuckles)
- * so inner sphere-trace steps skip ~65% of bridge micro-detail ALU with zero discontinuity!
+ * Lean pure-scalar bridge evaluator for the hot primary raymarch loop (`westCanyonSdf`):
+ * carries only scalar `dBridge` / `dMin` (zero dead `vec4` material registers!) and skips tiny
+ * decorative bronze bolts, rope clamps & turnbuckle sleeves whenever far from bridge core.
  */
-const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, TslNode]) => {
+const evalBridgeSpanScalarTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, TslNode]) => {
   const p = vec3(p_in);
   const swayAmp = float(swayAmp_in);
 
   const sSpan = clamp(p.z.sub(WEST_BRIDGE_Z0).div(BRIDGE_SPAN), float(0.0), float(1.0));
-  const swayX = sin(sSpan.mul(Math.PI)).mul(swayAmp);
-  const bx = p.x.sub(swayX);
+  const bx = p.x.sub(sin(sSpan.mul(Math.PI)).mul(swayAmp));
   const absBx = abs(bx);
 
   const yDeck = evalBridgeDeckYTsl(p.z);
   const deckSlope = float(0.13).sub(float(1.0).sub(sSpan.mul(2.0)).mul(1.68)).div(BRIDGE_SPAN);
   const deckCos = float(1.0).div(sqrt(float(1.0).add(deckSlope.mul(deckSlope))));
 
-  const plankIdx = floor(p.z.sub(WEST_BRIDGE_Z0).div(PLANK_PITCH).add(0.5));
-  const plankCenterZ = clamp(
-    plankIdx.mul(PLANK_PITCH).add(WEST_BRIDGE_Z0),
-    float(WEST_BRIDGE_Z0 + 0.09),
-    float(WEST_BRIDGE_Z1 - 0.09)
-  );
+  // Hand-hewn desert-cedar planks: deterministic ±1.6 mm per-plank height variance + crisp 3 mm 45-deg chamfer
+  const plankIdx = clamp(floor(p.z.sub(WEST_BRIDGE_Z0).div(PLANK_PITCH).add(0.5)), float(0.0), float(41.0));
+  const plankCenterZ = plankIdx.mul(PLANK_PITCH).add(WEST_BRIDGE_Z0);
   const dzPlank = p.z.sub(plankCenterZ);
   const xDeckNow = evalBridgeDeckHalfWTsl(p.z);
-  const plankW = xDeckNow.add(sin(p.z.mul(6.9)).mul(0.008));
-  const plankYOff = cos(p.z.mul(11.3)).mul(0.003);
-  const dPlank = sdBox3Tsl(
-    vec3(bx, p.y.sub(yDeck.add(plankYOff)).mul(deckCos), dzPlank),
-    vec3(plankW, float(0.025), float(0.096))
+  const plankFlat = invSmoothstep(0.1, 0.119, abs(dzPlank));
+  const plankW = xDeckNow.add(sin(plankIdx.mul(7.23)).mul(0.004).mul(plankFlat));
+  const plankYOff = sin(plankIdx.mul(12.9898)).mul(0.0016).mul(plankFlat);
+  const dyPlank = p.y.sub(yDeck.add(plankYOff)).mul(deckCos);
+  const dPlankBox = sdBox3Tsl(
+    vec3(bx, dyPlank, dzPlank),
+    vec3(plankW, float(0.026), float(0.097))
+  )
+    .mul(0.96)
+    .sub(0.002);
+  const dPlankChamfer = abs(dyPlank)
+    .add(abs(dzPlank))
+    .sub(0.028 + 0.099 - 0.003)
+    .mul(0.70710678);
+  const dPlank = max(dPlankBox, dPlankChamfer);
+
+  const dStringers = sdBox3Tsl(
+    vec3(absBx.sub(xDeckNow.sub(0.13)), p.y.sub(yDeck.sub(0.054)).mul(deckCos), p.z.sub(6.08)),
+    vec3(0.04, 0.032, 4.98)
   )
     .mul(0.96)
     .sub(0.004);
+
+  // Fuller 3-strand braided main catenary hawsers & mid-railing tension ropes
+  const sc = clamp(p.z.sub(WEST_STANCHION_NEAR_Z).div(BRIDGE_CABLE_SPAN), float(0.0), float(1.0));
+  const yCable = evalBridgeCableYTsl(p.z);
+  const xCable = evalBridgeCableXTsl(p.z);
+  const cableSlopeY = float(-0.36).sub(float(1.0).sub(sc.mul(2.0)).mul(3.44)).div(BRIDGE_CABLE_SPAN);
+  const cableSlopeX = float(1.0).sub(sc.mul(2.0)).mul(-0.64).div(BRIDGE_CABLE_SPAN);
+  const cableCos = float(1.0).div(
+    sqrt(float(1.0).add(cableSlopeY.mul(cableSlopeY)).add(cableSlopeX.mul(cableSlopeX)))
+  );
+  const zInCableSpan = max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z));
+  const ropeArcS = p.z.sub(WEST_STANCHION_NEAR_Z);
+
+  const dxMain = absBx.sub(xCable);
+  const dyMain = p.y.sub(yCable);
+  const mainLayCos = evalRopeLay3CosTsl(
+    dxMain,
+    dyMain,
+    float(ROPE_MAIN_R0),
+    ropeArcS.mul(WEST_ROPE_CABLE_LAY_K)
+  );
+  const dMainCable = max(
+    length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos)))
+      .sub(float(ROPE_MAIN_R0).mul(float(1.0).add(mainLayCos.mul(ROPE_TWIST_AMP))))
+      .mul(ROPE_LIPSCHITZ_SCALE),
+    zInCableSpan
+  );
+
+  const xMidWire = evalMidWireXTsl(p.z);
+  const yMidWire = evalMidWireYTsl(p.z);
+  const dxMid = absBx.sub(xMidWire);
+  const dyMid = p.y.sub(yMidWire);
+  const midLayCos = evalRopeLay3CosTsl(
+    dxMid,
+    dyMid,
+    float(ROPE_MID_R0),
+    ropeArcS.mul(WEST_ROPE_MID_LAY_K)
+  );
+  const dMidWire = max(
+    length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos)))
+      .sub(float(ROPE_MID_R0).mul(float(1.0).add(midLayCos.mul(ROPE_TWIST_AMP))))
+      .mul(ROPE_LIPSCHITZ_SCALE),
+    zInCableSpan
+  );
+
+  const dBridge = min(min(dPlank, dStringers), min(dMainCable, dMidWire)).toVar();
+  const dMin = min(float(dBest_in), dBridge).toVar();
+
+  // Sub-guard 1: Near forged stanchion & bronze saddle collars (skipped for all z > 1.35 m)
+  const dNearStanchionBound = max(
+    abs(p.z.sub(WEST_STANCHION_NEAR_Z)).sub(0.1),
+    abs(absBx.sub(WEST_BRIDGE_TOWER_X)).sub(0.1)
+  );
+  If(dNearStanchionBound.lessThan(dMin.add(0.03)), () => {
+    const nearPostR = length(vec2(absBx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_NEAR_Z)));
+    const dNearFlange = sdBox3Tsl(
+      vec3(absBx.sub(WEST_BRIDGE_TOWER_X), p.y.add(1.615), p.z.sub(WEST_STANCHION_NEAR_Z)),
+      vec3(0.072, 0.018, 0.072)
+    ).sub(0.004);
+    const dNearShaft = max(nearPostR.sub(0.042), max(float(-1.64).sub(p.y), p.y.sub(-0.57)));
+    const dNearBall = length(vec2(nearPostR, p.y.add(0.54))).sub(0.06);
+    const dNearBronzeCollar = min(
+      max(nearPostR.sub(0.058), abs(p.y.add(0.62)).sub(0.026)).sub(0.004),
+      max(nearPostR.sub(0.052), abs(p.y.add(1.185)).sub(0.018)).sub(0.003)
+    );
+    const dNearAll = min(min(dNearFlange, min(dNearShaft, dNearBall)), dNearBronzeCollar);
+    dBridge.assign(min(dBridge, dNearAll));
+    dMin.assign(min(dMin, dNearAll));
+  });
+
+  // Sub-guard 2: Far forged bollard & bronze collars (skipped for all z < 10.65 m)
+  const dFarStanchionBound = max(
+    abs(p.z.sub(WEST_STANCHION_FAR_Z)).sub(0.1),
+    abs(absBx.sub(WEST_BRIDGE_TOWER_X)).sub(0.1)
+  );
+  If(dFarStanchionBound.lessThan(dMin.add(0.03)), () => {
+    const farPostR = length(vec2(absBx.sub(WEST_BRIDGE_TOWER_X), p.z.sub(WEST_STANCHION_FAR_Z)));
+    const dFarFlange = sdBox3Tsl(
+      vec3(absBx.sub(WEST_BRIDGE_TOWER_X), p.y.add(1.545), p.z.sub(WEST_STANCHION_FAR_Z)),
+      vec3(0.07, 0.018, 0.07)
+    ).sub(0.004);
+    const dFarShaft = max(farPostR.sub(0.042), max(float(-1.57).sub(p.y), p.y.sub(-0.94)));
+    const dFarBall = length(vec2(farPostR, p.y.add(0.91))).sub(0.056);
+    const dFarBronzeCollar = min(
+      max(farPostR.sub(0.056), abs(p.y.add(0.98)).sub(0.024)).sub(0.004),
+      max(farPostR.sub(0.05), abs(p.y.add(1.3)).sub(0.016)).sub(0.003)
+    );
+    const dFarAll = min(min(dFarFlange, min(dFarShaft, dFarBall)), dFarBronzeCollar);
+    dBridge.assign(min(dBridge, dFarAll));
+    dMin.assign(min(dMin, dFarAll));
+  });
+
+  // Sub-guard 3: Inclined hanger rods, plumb-bobs & bronze clamps/turnbuckles (strictly conservative 0.90x bound)
+  const dHangerZoneBound = max(
+    max(xDeckNow.sub(0.08).sub(absBx), absBx.sub(xCable.add(0.08))),
+    max(float(HANGER_Z0 - 0.08).sub(p.z), p.z.sub(HANGER_Z1 + 0.08))
+  ).mul(0.9);
+  If(dHangerZoneBound.lessThan(dMin.add(0.03)), () => {
+    const hIdx = floor(p.z.sub(HANGER_Z0).div(HANGER_PITCH).add(0.5));
+    const hZ = clamp(hIdx.mul(HANGER_PITCH).add(HANGER_Z0), float(HANGER_Z0), float(HANGER_Z1));
+    const yCabH = evalBridgeCableYTsl(hZ);
+    const xCabH = evalBridgeCableXTsl(hZ);
+    const yDeckH = evalBridgeDeckYTsl(hZ);
+    const xDeckH = evalBridgeDeckHalfWTsl(hZ);
+    const dHangerUpper = sdCapsuleTsl(
+      vec3(absBx, p.y, p.z),
+      vec3(xCabH, yCabH, hZ),
+      vec3(xDeckH, yDeckH, hZ),
+      float(0.01)
+    );
+    const dHangerDrop = sdCapsuleTsl(
+      vec3(absBx, p.y, p.z),
+      vec3(xDeckH, yDeckH, hZ),
+      vec3(xDeckH, yDeckH.sub(0.22), hZ),
+      float(0.009)
+    );
+    const dHangerRod = min(dHangerUpper, dHangerDrop);
+    const plumbR = length(vec2(absBx.sub(xDeckH), p.z.sub(hZ)));
+    const dPlumbBob = length(vec2(plumbR.mul(1.08), p.y.sub(yDeckH.sub(0.22)).mul(0.96)))
+      .mul(0.9)
+      .sub(0.034);
+    dBridge.assign(min(dBridge, min(dHangerRod, dPlumbBob)));
+    dMin.assign(min(dMin, min(dHangerRod, dPlumbBob)));
+
+    // Skip tiny bronze clamps & turnbuckle sleeves unless strictly within 5.5 cm of bridge core & near hanger/cable!
+    If(dBridge.lessThan(0.055).and(min(dHangerRod, dMainCable).lessThan(dMin.add(0.032))), () => {
+      const xTurn = xCabH.add(xDeckH).mul(0.5);
+      const yTurn = yCabH.add(yDeckH).mul(0.5);
+      const turnR = length(vec2(absBx.sub(xTurn), p.z.sub(hZ)));
+      const dTurnbuckleBronze = max(turnR.sub(0.023), abs(p.y.sub(yTurn)).sub(0.048)).sub(0.004);
+      const dCableClampBronze = sdBox3Tsl(
+        vec3(absBx.sub(xCabH), p.y.sub(yCabH), p.z.sub(hZ)),
+        vec3(0.035, 0.036, 0.024)
+      ).sub(0.004);
+      dBridge.assign(min(dBridge, min(dTurnbuckleBronze, dCableClampBronze)));
+    });
+  });
+
+  // Sub-guard 4: Tiny deck carriage-bolt heads (skipped whenever dBridge > 0.055 OR outside tight 3D bolt box!)
+  const dBoltBound = max(
+    abs(p.y.sub(yDeck.add(0.028))).sub(0.015),
+    max(abs(absBx.sub(xDeckNow.sub(0.13))).sub(0.02), abs(dzPlank).sub(0.02))
+  );
+  If(dBridge.lessThan(0.055).and(dBoltBound.lessThan(dMin.add(0.01))), () => {
+    const boltR = length(vec2(absBx.sub(xDeckNow.sub(0.13)), dzPlank));
+    const dDeckBolts = max(boltR.sub(0.014), abs(p.y.sub(yDeck.add(plankYOff).add(0.028))).sub(0.007)).sub(0.004);
+    dBridge.assign(min(dBridge, dDeckBolts));
+  });
+
+  return dBridge;
+}).setLayout({
+  name: 'westBridgeSpanScalar',
+  type: 'float',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+    { name: 'dBest', type: 'float' },
+  ],
+});
+
+/**
+ * 4-way bridge span classifier `(p, swayAmp, dBest) => vec4(dTimber, dIron, dRope, dBronze)`
+ * evaluated ONCE at `pHit` via `westCanyonBridgeParts`.
+ */
+const evalBridgeSpanPartsTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+
+  const sSpan = clamp(p.z.sub(WEST_BRIDGE_Z0).div(BRIDGE_SPAN), float(0.0), float(1.0));
+  const bx = p.x.sub(sin(sSpan.mul(Math.PI)).mul(swayAmp));
+  const absBx = abs(bx);
+
+  const yDeck = evalBridgeDeckYTsl(p.z);
+  const deckSlope = float(0.13).sub(float(1.0).sub(sSpan.mul(2.0)).mul(1.68)).div(BRIDGE_SPAN);
+  const deckCos = float(1.0).div(sqrt(float(1.0).add(deckSlope.mul(deckSlope))));
+
+  const plankIdx = clamp(floor(p.z.sub(WEST_BRIDGE_Z0).div(PLANK_PITCH).add(0.5)), float(0.0), float(41.0));
+  const plankCenterZ = plankIdx.mul(PLANK_PITCH).add(WEST_BRIDGE_Z0);
+  const dzPlank = p.z.sub(plankCenterZ);
+  const xDeckNow = evalBridgeDeckHalfWTsl(p.z);
+  const plankFlat = invSmoothstep(0.1, 0.119, abs(dzPlank));
+  const plankW = xDeckNow.add(sin(plankIdx.mul(7.23)).mul(0.004).mul(plankFlat));
+  const plankYOff = sin(plankIdx.mul(12.9898)).mul(0.0016).mul(plankFlat);
+  const dyPlank = p.y.sub(yDeck.add(plankYOff)).mul(deckCos);
+  const dPlankBox = sdBox3Tsl(
+    vec3(bx, dyPlank, dzPlank),
+    vec3(plankW, float(0.026), float(0.097))
+  )
+    .mul(0.96)
+    .sub(0.002);
+  const dPlankChamfer = abs(dyPlank)
+    .add(abs(dzPlank))
+    .sub(0.028 + 0.099 - 0.003)
+    .mul(0.70710678);
+  const dPlank = max(dPlankBox, dPlankChamfer);
 
   const dStringers = sdBox3Tsl(
     vec3(absBx.sub(xDeckNow.sub(0.13)), p.y.sub(yDeck.sub(0.054)).mul(deckCos), p.z.sub(6.08)),
@@ -1566,38 +2105,58 @@ const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, T
     sqrt(float(1.0).add(cableSlopeY.mul(cableSlopeY)).add(cableSlopeX.mul(cableSlopeX)))
   );
   const zInCableSpan = max(float(WEST_STANCHION_NEAR_Z).sub(p.z), p.z.sub(WEST_STANCHION_FAR_Z));
+  const ropeArcS = p.z.sub(WEST_STANCHION_NEAR_Z);
 
+  const dxMain = absBx.sub(xCable);
+  const dyMain = p.y.sub(yCable);
+  const mainLayCos = evalRopeLay3CosTsl(
+    dxMain,
+    dyMain,
+    float(ROPE_MAIN_R0),
+    ropeArcS.mul(WEST_ROPE_CABLE_LAY_K)
+  );
   const dMainCable = max(
-    length(vec2(absBx.sub(xCable).mul(0.98), p.y.sub(yCable).mul(cableCos))).sub(0.026),
+    length(vec2(dxMain.mul(0.98), dyMain.mul(cableCos)))
+      .sub(float(ROPE_MAIN_R0).mul(float(1.0).add(mainLayCos.mul(ROPE_TWIST_AMP))))
+      .mul(ROPE_LIPSCHITZ_SCALE),
     zInCableSpan
   );
+
   const xMidWire = evalMidWireXTsl(p.z);
   const yMidWire = evalMidWireYTsl(p.z);
+  const dxMid = absBx.sub(xMidWire);
+  const dyMid = p.y.sub(yMidWire);
+  const midLayCos = evalRopeLay3CosTsl(
+    dxMid,
+    dyMid,
+    float(ROPE_MID_R0),
+    ropeArcS.mul(WEST_ROPE_MID_LAY_K)
+  );
   const dMidWire = max(
-    length(vec2(absBx.sub(xMidWire).mul(0.98), p.y.sub(yMidWire).mul(cableCos))).sub(0.013),
+    length(vec2(dxMid.mul(0.98), dyMid.mul(cableCos)))
+      .sub(float(ROPE_MID_R0).mul(float(1.0).add(midLayCos.mul(ROPE_TWIST_AMP))))
+      .mul(ROPE_LIPSCHITZ_SCALE),
     zInCableSpan
   );
 
-  const dIron = min(dMainCable, dMidWire).toVar();
+  const dRope = min(dMainCable, dMidWire);
+  const dIron = float(1e4).toVar();
   const dBronze = float(1e4).toVar();
-  const dMin = min(float(dBest_in), min(dTimber, dIron)).toVar();
+  const dMin = min(float(dBest_in), min(dTimber, dRope)).toVar();
 
-  // Sub-guard 1: Deck carriage-bolt heads (ONLY within 4 cm of plank top stringer lines; 0.72x scale = strictly conservative!)
+  // Deck carriage-bolt heads along twin stringer lines
   const dBoltBound = max(
-    abs(p.y.sub(yDeck.add(0.027))).sub(0.04),
-    abs(absBx.sub(xDeckNow.sub(0.13))).sub(0.04)
-  ).mul(0.72);
-  If(dBoltBound.lessThan(dMin.add(0.02)), () => {
-    const dDeckBolts = length(
-      vec3(absBx.sub(xDeckNow.sub(0.13)), p.y.sub(yDeck.add(plankYOff).add(0.027)).mul(1.4), dzPlank)
-    )
-      .mul(0.72)
-      .sub(0.013);
+    abs(p.y.sub(yDeck.add(0.028))).sub(0.015),
+    max(abs(absBx.sub(xDeckNow.sub(0.13))).sub(0.02), abs(dzPlank).sub(0.02))
+  );
+  If(dBoltBound.lessThan(dMin.add(0.015)), () => {
+    const boltR = length(vec2(absBx.sub(xDeckNow.sub(0.13)), dzPlank));
+    const dDeckBolts = max(boltR.sub(0.014), abs(p.y.sub(yDeck.add(plankYOff).add(0.028))).sub(0.007)).sub(0.004);
     dBronze.assign(min(dBronze, dDeckBolts));
     dMin.assign(min(dMin, dDeckBolts));
   });
 
-  // Sub-guard 2: Near forged stanchion & bronze collars (skipped for all z > 1.35 m!)
+  // Near forged stanchion & bronze saddle collars
   const dNearStanchionBound = max(
     abs(p.z.sub(WEST_STANCHION_NEAR_Z)).sub(0.1),
     abs(absBx.sub(WEST_BRIDGE_TOWER_X)).sub(0.1)
@@ -1620,7 +2179,7 @@ const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, T
     dMin.assign(min(dMin, min(dNearPost, dNearBronzeCollar)));
   });
 
-  // Sub-guard 3: Far forged bollard & bronze collars (skipped for all z < 10.65 m — 100% of close-up!)
+  // Far forged bollard & bronze saddle collars
   const dFarStanchionBound = max(
     abs(p.z.sub(WEST_STANCHION_FAR_Z)).sub(0.1),
     abs(absBx.sub(WEST_BRIDGE_TOWER_X)).sub(0.1)
@@ -1643,7 +2202,7 @@ const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, T
     dMin.assign(min(dMin, min(dFarPost, dFarBronzeCollar)));
   });
 
-  // Sub-guard 4: Inclined hanger rods, plumb-bobs & bronze clamps/turnbuckles (skipped over walkway center; 0.90x scale = strictly conservative!)
+  // Inclined hanger rods, plumb-bobs, bronze rope-seizing clamps & bronze turnbuckle sleeves
   const dHangerZoneBound = max(
     max(xDeckNow.sub(0.08).sub(absBx), absBx.sub(xCable.add(0.08))),
     max(float(HANGER_Z0 - 0.08).sub(p.z), p.z.sub(HANGER_Z1 + 0.08))
@@ -1675,21 +2234,28 @@ const evalBridgeZoneTsl = Fn(([p_in, swayAmp_in, dBest_in]: [TslNode, TslNode, T
     dIron.assign(min(dIron, min(dHangerRod, dPlumbBob)));
     dMin.assign(min(dMin, min(dHangerRod, dPlumbBob)));
 
-    // Only evaluate tiny bronze clamps & turnbuckle sleeves when strictly near the hanger/cable!
-    If(min(dHangerRod, dMainCable).lessThan(dMin.add(0.055)), () => {
+    If(min(dHangerRod, dMainCable).lessThan(dMin.add(0.04)), () => {
       const xTurn = xCabH.add(xDeckH).mul(0.5);
       const yTurn = yCabH.add(yDeckH).mul(0.5);
       const turnR = length(vec2(absBx.sub(xTurn), p.z.sub(hZ)));
       const dTurnbuckleBronze = max(turnR.sub(0.023), abs(p.y.sub(yTurn)).sub(0.048)).sub(0.004);
       const dCableClampBronze = sdBox3Tsl(
         vec3(absBx.sub(xCabH), p.y.sub(yCabH), p.z.sub(hZ)),
-        vec3(0.032, 0.034, 0.024)
+        vec3(0.035, 0.036, 0.024)
       ).sub(0.004);
       dBronze.assign(min(dBronze, min(dTurnbuckleBronze, dCableClampBronze)));
     });
   });
 
-  return vec3(dTimber, dIron, dBronze);
+  return vec4(dTimber, dIron, dRope, dBronze);
+}).setLayout({
+  name: 'westBridgeSpanParts',
+  type: 'vec4',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+    { name: 'dBest', type: 'float' },
+  ],
 });
 
 /** Returns `vec3(dRearCliff, dDoorwayVoid, dInnerChamberBack)`. */
@@ -1744,10 +2310,14 @@ const evalRearCliffAndDoorVoidTsl = Fn(([p_in]: [TslNode]) => {
   );
 
   return vec3(dRearCliff, dDoorwayVoid, dInnerChamberBack);
+}).setLayout({
+  name: 'westRearCliff',
+  type: 'vec3',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
-/** Returns `vec4(dPromSandstone, dPromLimestone, dFarIron, dFarBronze)`. */
-const evalFarPromontoryTsl = Fn(([p_in]: [TslNode]) => {
+/** Returns `vec2(dPromSandstone, dPromLimestone)` for the grounded stepped sanctuary promontory stone only. */
+const evalFarPromontoryStoneTsl = Fn(([p_in]: [TslNode]) => {
   const p = vec3(p_in);
   const absX = abs(p.x);
   const promHalfW = float(1.16).add(smoothstep(float(11.05), float(13.25), p.z).mul(0.84));
@@ -1774,10 +2344,6 @@ const evalFarPromontoryTsl = Fn(([p_in]: [TslNode]) => {
     vec3(absX.sub(WEST_BRIDGE_TOWER_X), p.y.sub(TERRACE_TOP_Y + 0.03), p.z.sub(WEST_STANCHION_FAR_Z)),
     vec3(0.11, 0.04, 0.11)
   ).sub(0.006);
-  const dFarSillIron = sdBox3Tsl(
-    vec3(p.x, p.y.sub(TERRACE_TOP_Y - 0.018), p.z.sub(WEST_BRIDGE_Z1)),
-    vec3(0.7, 0.024, 0.035)
-  ).sub(0.004);
 
   const baseFlare = invSmoothstep(-6.2, -2.2, p.y).mul(0.26);
   const strataPillar = softSignTsl(sin(p.y.mul(2.35).add(0.4)).mul(2.6))
@@ -1808,30 +2374,14 @@ const evalFarPromontoryTsl = Fn(([p_in]: [TslNode]) => {
     .sub(0.016);
   const dPromMasonry = min(dFarPromontoryCap, min(dFrontButtressPier, dCornerButtressPier));
 
-  const dFarBackStayRod = sdCapsuleTsl(
-    vec3(absX, p.y, p.z),
-    vec3(WEST_BRIDGE_TOWER_X, -0.98, WEST_STANCHION_FAR_Z),
-    vec3(WEST_FAR_ANCHOR_X, WEST_FAR_ANCHOR_Y, WEST_FAR_ANCHOR_Z),
-    float(0.017)
-  );
-  const anchorRingR = length(vec2(absX.sub(WEST_FAR_ANCHOR_X), p.z.sub(WEST_FAR_ANCHOR_Z)));
-  const dFarAnchorPost = max(
-    anchorRingR.sub(0.046),
-    abs(p.y.sub(WEST_FAR_ANCHOR_Y - 0.05)).sub(0.065)
-  ).sub(0.004);
-
-  const dFarAnchorCollar = sdBox3Tsl(
-    vec3(absX.sub(WEST_FAR_ANCHOR_X), p.y.sub(TERRACE_TOP_Y + 0.038), p.z.sub(WEST_FAR_ANCHOR_Z)),
-    vec3(0.072, 0.044, 0.072)
-  ).sub(0.006);
-  const dFarBackStaySleeve = length(vec3(absX.sub(1.03), p.y.add(1.39), p.z.sub(11.91))).sub(0.028);
-
-  return vec4(
+  return vec2(
     sminTsl(dPromMasonry, dFarCliffPillar, float(0.09)),
-    min(min(dFarPaving, dTerraceRetaining), dFarStonePier),
-    min(dFarSillIron, min(dFarBackStayRod, dFarAnchorPost)),
-    min(dFarAnchorCollar, dFarBackStaySleeve)
+    min(min(dFarPaving, dTerraceRetaining), dFarStonePier)
   );
+}).setLayout({
+  name: 'westFarPromStone',
+  type: 'vec2',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /** Returns `vec3(dSanctuary, dBrazierBronze, dBrazierEmber)`. */
@@ -1978,6 +2528,13 @@ const evalPetraTempleAndBraziersTsl = Fn(([p_in, dDoorwayVoid_in]: [TslNode, Tsl
   });
 
   return vec3(dSanctuary, dBrazierBronze, dBrazierEmber);
+}).setLayout({
+  name: 'westPetraTemple',
+  type: 'vec3',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'dDoor', type: 'float' },
+  ],
 });
 
 const evalRiverBouldersTsl = Fn(([p_in]: [TslNode]) => {
@@ -1995,10 +2552,14 @@ const evalRiverBouldersTsl = Fn(([p_in]: [TslNode]) => {
     dMin.assign(min(dMin, dB));
   }
   return dMin;
+}).setLayout({
+  name: 'westRiverBoulders',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 // ---------------------------------------------------------------------------
-// 4. Frozen `WestCanyonSdfApi` TSL Implementations
+// 4. Frozen `WestCanyonSdfApi` Outlined WGSL Implementations
 // ---------------------------------------------------------------------------
 
 /** Strictly conservative Stage-1 empty-space bounding envelope (`dEnv <= dExact` across z ∈ [0, 28]). */
@@ -2027,7 +2588,7 @@ const westCanyonEnvelopeSdf = Fn(([p_in]: [TslNode]) => {
     .sub(deepGorgeMax);
   const relX = p.x.sub(gorgeCurveX);
   const ampT = clamp(p.z.sub(6.5).div(4.6), float(0.0), float(1.0));
-  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul(2.85 * 6.0 / 4.6);
+  const ampSlopeZ = ampT.mul(float(1.0).sub(ampT)).mul((2.85 * 6.0) / 4.6);
   const zPos = max(float(0.0), p.z);
   const mouthDen = float(1.0).add(zPos.mul(0.65));
   const mouthSlopeZ = float(0.507).div(mouthDen.mul(mouthDen));
@@ -2048,9 +2609,9 @@ const westCanyonEnvelopeSdf = Fn(([p_in]: [TslNode]) => {
   const yCabEnv = evalBridgeCableYTsl(p.z);
   const xCabEnv = evalBridgeCableXTsl(p.z);
   const dBridgeBox = max(
-    abs(p.x).sub(xCabEnv.add(0.2)),
+    abs(p.x).sub(xCabEnv.add(0.2)).mul(0.88),
     max(
-      abs(p.z.sub(6.08)).sub(5.36),
+      abs(p.z.sub(6.08)).sub(5.36).mul(0.88),
       max(yDeckEnv.sub(0.36).sub(p.y).mul(0.84), p.y.sub(yCabEnv.add(0.24)).mul(0.88))
     )
   );
@@ -2085,12 +2646,16 @@ const westCanyonEnvelopeSdf = Fn(([p_in]: [TslNode]) => {
       min(min(dBridgeBox, min(dSpillEnvBox, dTravEnvBox)), min(dArchBox, dFarZoneBox))
     )
   );
+}).setLayout({
+  name: 'westCanyonEnvelopeSdf',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /**
  * Lean scalar primary-march SDF `(p, swayAmp) => float` for the Stage-2 raymarch loop & detail normals.
- * Tracks only scalar `dBest` / `dSandstone` registers for minimal VGPR pressure while remaining
- * bit-for-bit identical to `westCanyonParts(p, swayAmp).x` and `evalWestCanyonSdfCpu`.
+ * Outlined WGSL `fn` tracking only scalar `dBest` / `dSandstone` / `dOther` registers (zero dead material
+ * `vec4` registers in the hot loop) with 1:1 geometric parity to `evalWestCanyonSdfCpu`.
  */
 const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
@@ -2100,28 +2665,29 @@ const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   const dOther = p.y.sub(WEST_GORGE_WATER_Y).toVar();
   const dBest = min(dOther, dSandstone).toVar();
 
-  // Zone 2: Foreground landing, stone piers & capstans (z <= 1.55, y <= -0.45)
-  If(max(p.z.sub(1.55), p.y.add(0.45)).lessThan(dBest.add(0.04)), () => {
-    const land = evalLandingZoneTsl(p, dBest);
-    dSandstone.assign(min(dSandstone, land.x));
-    dOther.assign(min(dOther, min(land.y, min(land.z, land.w))));
+  // Zone 2: Foreground landing, stone piers, capstans + helical coils & near back-stay rope
+  If(max(p.z.sub(1.55), p.y.add(0.45)).mul(0.9).lessThan(dBest.add(0.04)), () => {
+    const landStone = evalNearLandingStoneTsl(p);
+    dSandstone.assign(min(dSandstone, landStone.x));
+    dOther.assign(min(dOther, landStone.y));
+    const capHw = evalCapstanHardwareTsl(p, min(dOther, dSandstone));
+    dOther.assign(min(dOther, min(capHw.x, min(capHw.y, capHw.z))));
     dBest.assign(min(dOther, dSandstone));
   });
 
-  // Zone 3: Catenary suspension bridge + bronze hardware (sub-guarded inside!)
+  // Zone 3: Pure-scalar catenary cedar, 3-strand rope & iron bridge (sub-guarded inside!)
   const yDeckApprox = evalBridgeDeckYTsl(p.z);
   const yCableApprox = evalBridgeCableYTsl(p.z);
   const xCableApprox = evalBridgeCableXTsl(p.z);
   const dBridgeEnv = max(
-    abs(p.x).sub(xCableApprox.add(0.18)),
+    abs(p.x).sub(xCableApprox.add(0.18)).mul(0.88),
     max(
-      abs(p.z.sub(6.08)).sub(5.32),
+      abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
       max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
     )
   );
   If(dBridgeEnv.lessThan(dBest.add(0.04)), () => {
-    const br = evalBridgeZoneTsl(p, swayAmp, dBest);
-    dOther.assign(min(dOther, min(br.x, min(br.y, br.z))));
+    dOther.assign(min(dOther, evalBridgeSpanScalarTsl(p, swayAmp, dBest)));
     dBest.assign(min(dOther, dSandstone));
   });
 
@@ -2158,13 +2724,23 @@ const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dBest.assign(min(dOther, dSandstone));
   });
 
-  // Zone 6: Towering cliff-carved Petra sanctuary, grounded promontory & twin braziers
+  // Zone 6: Towering cliff-carved Petra sanctuary, grounded promontory, far back-stay rope & twin braziers
   If(float(10.55).sub(p.z).lessThan(dBest.add(0.05)), () => {
-    const prom = evalFarPromontoryTsl(p);
+    const promStone = evalFarPromontoryStoneTsl(p);
     const cliff = evalRearCliffAndDoorVoidTsl(p);
-    dSandstone.assign(min(dSandstone, min(prom.x, min(cliff.x, cliff.z))));
-    dOther.assign(min(dOther, min(prom.y, min(prom.z, prom.w))));
+    dSandstone.assign(min(dSandstone, min(promStone.x, min(cliff.x, cliff.z))));
+    dOther.assign(min(dOther, promStone.y));
     dBest.assign(min(dOther, dSandstone));
+
+    const dFarHwBound = max(
+      abs(p.x).sub(1.28),
+      max(abs(p.y.add(1.35)).sub(0.55), abs(p.z.sub(11.65)).sub(0.7))
+    ).mul(0.94);
+    If(dFarHwBound.lessThan(dBest.add(0.04)), () => {
+      const farHw = evalFarHardwareTsl(p);
+      dOther.assign(min(dOther, min(farHw.x, min(farHw.y, farHw.z))));
+      dBest.assign(min(dOther, dSandstone));
+    });
 
     const dTempleBound = max(
       abs(p.x).sub(2.15),
@@ -2184,50 +2760,144 @@ const westCanyonSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   });
 
   return dBest;
+}).setLayout({
+  name: 'westCanyonSdf',
+  type: 'float',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
+});
+
+/**
+ * Dedicated 4-way bridge & capstan hardware classifier `(p, swayAmp) => vec4(dTimber, dIron, dRope, dBronze)`
+ * evaluated ONCE on bridge, capstan, or far-anchor hits for clean separation of cedar planks, charcoal iron,
+ * 3-strand braided hemp rope (hawsers, mid-ropes, capstan coils, near & far back-stays), and antique bronze.
+ */
+const westCanyonBridgeParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+  const p = vec3(p_in);
+  const swayAmp = float(swayAmp_in);
+  const absX = abs(p.x);
+
+  const dTimber = float(1e4).toVar();
+  const dIron = float(1e4).toVar();
+  const dRope = float(1e4).toVar();
+  const dBronze = float(1e4).toVar();
+
+  // 1. Near foreground capstans, coiled drum rope windings, near back-stay rope & near sill iron
+  If(
+    p.z
+      .lessThan(1.55)
+      .and(absX.lessThan(1.48))
+      .and(p.y.greaterThan(-2.05))
+      .and(p.y.lessThan(-0.42)),
+    () => {
+      const capHw = evalCapstanHardwareTsl(p, float(0.16));
+      dIron.assign(min(dIron, capHw.x));
+      dRope.assign(min(dRope, capHw.y));
+      dBronze.assign(min(dBronze, capHw.z));
+    }
+  );
+
+  // 2. Main catenary bridge span (planks, stringers, stanchions, hangers, main/mid ropes, bronze collars/bolts)
+  const yDeckApprox = evalBridgeDeckYTsl(p.z);
+  const yCableApprox = evalBridgeCableYTsl(p.z);
+  const xCableApprox = evalBridgeCableXTsl(p.z);
+  const dBridgeEnv = max(
+    absX.sub(xCableApprox.add(0.18)).mul(0.88),
+    max(
+      abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
+      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
+    )
+  );
+  If(dBridgeEnv.lessThan(0.16), () => {
+    const br = evalBridgeSpanPartsTsl(p, swayAmp, float(0.16));
+    dTimber.assign(min(dTimber, br.x));
+    dIron.assign(min(dIron, br.y));
+    dRope.assign(min(dRope, br.z));
+    dBronze.assign(min(dBronze, br.w));
+  });
+
+  // 3. Far back-stay rope, far sill iron, far cliff anchor rings & far bronze anchor collars/turnbuckle sleeves
+  If(
+    p.z
+      .greaterThan(10.8)
+      .and(p.z.lessThan(12.45))
+      .and(absX.lessThan(1.38))
+      .and(p.y.greaterThan(-2.05))
+      .and(p.y.lessThan(-0.72)),
+    () => {
+      const farHw = evalFarHardwareTsl(p);
+      dIron.assign(min(dIron, farHw.x));
+      dRope.assign(min(dRope, farHw.y));
+      dBronze.assign(min(dBronze, farHw.z));
+    }
+  );
+
+  return vec4(dTimber, dIron, dRope, dBronze);
+}).setLayout({
+  name: 'westCanyonBridgeParts',
+  type: 'vec4',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
 });
 
 /**
  * Primary surface distance pack `(p, swayAmp) => vec4(dTotal, dTimber, dIron, dLimestone)`
- * evaluated ONCE at `pHit`. Uses tightened hit-proximity gates (`min(dBest, 0.14)`) so distant zones
- * never re-evaluate when `pHit` sits on the bridge, travertine, arch, or Petra sanctuary.
+ * evaluated ONCE at `pHit`. Delegates all bridge/capstan/far-anchor hardware classification to
+ * `westCanyonBridgeParts` (zero duplicated bridge AST!) while safely grouping iron + rope + bronze
+ * into `dIron` for backwards compatibility with callers not reading `westCanyonBridgeParts`.
  */
 const westCanyonParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
   const swayAmp = float(swayAmp_in);
+  const absX = abs(p.x);
 
   const dWater = p.y.sub(WEST_GORGE_WATER_Y).toVar();
   const dSandstone = evalCanyonWallsAndGrottoTsl(p).toVar();
   const dLimestone = float(1e4).toVar();
   const dTimber = float(1e4).toVar();
   const dIron = float(1e4).toVar();
-  const dExtra = float(1e4).toVar(); // tracks dBronze & dBrazier so dTotal === westCanyonSdf at pHit!
+  const dExtra = float(1e4).toVar(); // tracks sanctuary braziers so dTotal === westCanyonSdf at pHit!
   const dBest = min(dWater, dSandstone).toVar();
 
-  If(max(p.z.sub(1.55), p.y.add(0.45)).lessThan(min(dBest, float(0.14)).add(0.04)), () => {
-    const land = evalLandingZoneTsl(p, min(dBest, float(0.14)));
-    dSandstone.assign(min(dSandstone, land.x));
-    dLimestone.assign(min(dLimestone, land.y));
-    dIron.assign(min(dIron, land.z));
-    dExtra.assign(min(dExtra, land.w));
-    dBest.assign(min(dBest, min(min(dSandstone, dLimestone), min(dIron, dExtra))));
+  // Foreground landing stone only (hardware handled once via westCanyonBridgeParts below!)
+  If(max(p.z.sub(1.55), p.y.add(0.45)).mul(0.9).lessThan(min(dBest, float(0.14)).add(0.04)), () => {
+    const landStone = evalNearLandingStoneTsl(p);
+    dSandstone.assign(min(dSandstone, landStone.x));
+    dLimestone.assign(min(dLimestone, landStone.y));
+    dBest.assign(min(dBest, min(dSandstone, dLimestone)));
   });
 
+  // Single unified bridge + capstan + far-anchor hardware evaluation via outlined westCanyonBridgeParts
   const yDeckApprox = evalBridgeDeckYTsl(p.z);
   const yCableApprox = evalBridgeCableYTsl(p.z);
   const xCableApprox = evalBridgeCableXTsl(p.z);
   const dBridgeEnv = max(
-    abs(p.x).sub(xCableApprox.add(0.18)),
+    absX.sub(xCableApprox.add(0.18)).mul(0.88),
     max(
-      abs(p.z.sub(6.08)).sub(5.32),
+      abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
       max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
     )
   );
-  If(dBridgeEnv.lessThan(min(dBest, float(0.14)).add(0.04)), () => {
-    const br = evalBridgeZoneTsl(p, swayAmp, min(dBest, float(0.14)));
-    dTimber.assign(min(dTimber, br.x));
-    dIron.assign(min(dIron, br.y));
-    dExtra.assign(min(dExtra, br.z));
-    dBest.assign(min(dBest, min(dTimber, min(dIron, dExtra))));
+  const inNearHw = p.z
+    .lessThan(1.55)
+    .and(absX.lessThan(1.48))
+    .and(p.y.greaterThan(-2.05))
+    .and(p.y.lessThan(-0.42));
+  const inFarHw = p.z
+    .greaterThan(10.8)
+    .and(p.z.lessThan(12.45))
+    .and(absX.lessThan(1.38))
+    .and(p.y.greaterThan(-2.05))
+    .and(p.y.lessThan(-0.72));
+  If(dBridgeEnv.lessThan(min(dBest, float(0.14)).add(0.04)).or(inNearHw).or(inFarHw), () => {
+    const bp = westCanyonBridgeParts(p, swayAmp);
+    dTimber.assign(min(dTimber, bp.x));
+    dIron.assign(min(dIron, min(bp.y, min(bp.z, bp.w))));
+    dBest.assign(min(dBest, min(dTimber, dIron)));
   });
 
   const dSpillBound = max(
@@ -2249,13 +2919,11 @@ const westCanyonParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dSandstone.assign(max(sminTsl(dSandstone, trav.z, float(0.1)), trav.y.negate()));
     dLimestone.assign(min(dLimestone, trav.x));
     dWater.assign(min(dWater, trav.w));
-    dBest.assign(
-      min(dWater, min(dSandstone, min(dLimestone, min(dTimber, min(dIron, dExtra)))))
-    );
+    dBest.assign(min(dWater, min(dSandstone, min(dLimestone, min(dTimber, dIron)))));
   });
 
   const dArchEnv = max(
-    abs(p.x).sub(3.6),
+    absX.sub(3.6),
     max(abs(p.y.sub(ARCH_BOUND_CENTER_Y)).sub(ARCH_BOUND_HALF_Y), abs(p.z.sub(WEST_ARCH_Z)).sub(1.08))
   );
   If(dArchEnv.lessThan(min(dBest, float(0.16)).add(0.08)), () => {
@@ -2264,16 +2932,14 @@ const westCanyonParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   });
 
   If(float(10.55).sub(p.z).lessThan(min(dBest, float(0.14)).add(0.05)), () => {
-    const prom = evalFarPromontoryTsl(p);
+    const promStone = evalFarPromontoryStoneTsl(p);
     const cliff = evalRearCliffAndDoorVoidTsl(p);
-    dSandstone.assign(min(dSandstone, min(prom.x, min(cliff.x, cliff.z))));
-    dLimestone.assign(min(dLimestone, prom.y));
-    dIron.assign(min(dIron, prom.z));
-    dExtra.assign(min(dExtra, prom.w));
-    dBest.assign(min(dBest, min(min(dSandstone, dLimestone), min(dIron, dExtra))));
+    dSandstone.assign(min(dSandstone, min(promStone.x, min(cliff.x, cliff.z))));
+    dLimestone.assign(min(dLimestone, promStone.y));
+    dBest.assign(min(dBest, min(dSandstone, dLimestone)));
 
     const dTempleBound = max(
-      abs(p.x).sub(2.15),
+      absX.sub(2.15),
       max(abs(p.y.add(0.52)).sub(1.25), abs(p.z.sub(13.36)).sub(0.72))
     ).mul(0.78);
     If(dTempleBound.lessThan(min(dBest, float(0.14)).add(0.04)), () => {
@@ -2287,49 +2953,32 @@ const westCanyonParts = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dSandstone.assign(min(dSandstone, evalRiverBouldersTsl(p)));
   });
 
-  const dTotal = min(
-    dWater,
-    min(dSandstone, min(dLimestone, min(dTimber, min(dIron, dExtra))))
-  );
+  const dTotal = min(dWater, min(dSandstone, min(dLimestone, min(dTimber, min(dIron, dExtra)))));
   return vec4(dTotal, dTimber, dIron, dLimestone);
+}).setLayout({
+  name: 'westCanyonParts',
+  type: 'vec4',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
 });
 
 /**
- * Accent & architectural sub-material distance pack `(p, swayAmp) => vec4(dBronze, dTravertine, dSanctuary, dBrazier)`
- * evaluated ONCE at `pHit`. Spatially gated so only the active zone around `pHit` runs.
+ * Ultra-lean non-bridge accent classifier `(p, swayAmp) => vec4(dBronze, dTravertine, dSanctuary, dBrazier)`.
+ * Evaluates ONLY travertine terrace (`dTravertine`), Petra rose-sandstone masonry (`dSanctuary`),
+ * and sanctuary tripod braziers (`dBrazier` + brazier `dBronze` strictly inside `z > 12.2`).
+ * Never touches bridge, capstan, landing, or far-anchor hardware (all handled once in `westCanyonBridgeParts`).
  */
-const westCanyonAccents = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
+const westCanyonAccents = Fn(([p_in, _swayAmp_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
-  const swayAmp = float(swayAmp_in);
 
   const dBronze = float(1e4).toVar();
   const dTravertine = float(1e4).toVar();
   const dSanctuary = float(1e4).toVar();
   const dBrazier = float(1e4).toVar();
 
-  // Foreground capstan bronze rim bands
-  If(p.z.lessThan(1.35).and(p.y.lessThan(-0.95)), () => {
-    const land = evalLandingZoneTsl(p, float(0.15));
-    dBronze.assign(min(dBronze, land.w));
-  });
-
-  // Bridge burnished bronze collars, cable clamps, turnbuckle sleeves & deck carriage bolts
-  const yDeckApprox = evalBridgeDeckYTsl(p.z);
-  const yCableApprox = evalBridgeCableYTsl(p.z);
-  const xCableApprox = evalBridgeCableXTsl(p.z);
-  const dBridgeEnv = max(
-    abs(p.x).sub(xCableApprox.add(0.18)),
-    max(
-      abs(p.z.sub(6.08)).sub(5.32),
-      max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
-    )
-  );
-  If(dBridgeEnv.lessThan(0.15), () => {
-    const br = evalBridgeZoneTsl(p, swayAmp, float(0.15));
-    dBronze.assign(min(dBronze, br.z));
-  });
-
-  // Multi-tiered Pamukkale travertine rimstone terrace (tightly bounded to y ∈ [-3.60, -1.70])
+  // 1. Multi-tiered Pamukkale travertine rimstone terrace (tightly bounded to y ∈ [-3.60, -1.70])
   const dTravBound = max(
     p.x.add(1.18),
     max(abs(p.z.sub(WEST_POOL_Z)).sub(1.2), max(float(-3.6).sub(p.y), p.y.add(1.7)))
@@ -2338,11 +2987,8 @@ const westCanyonAccents = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
     dTravertine.assign(evalTravertineTerraceTsl(p).x);
   });
 
-  // Far anchor bronze collars, Petra rose-sandstone sanctuary masonry & twin glowing tripod braziers
-  If(p.z.greaterThan(10.8), () => {
-    const prom = evalFarPromontoryTsl(p);
-    dBronze.assign(min(dBronze, prom.w));
-
+  // 2. Petra rose-sandstone sanctuary masonry & twin glowing tripod braziers (strictly z > 12.2)
+  If(p.z.greaterThan(12.2), () => {
     const dTempleBound = max(
       abs(p.x).sub(2.15),
       max(abs(p.y.add(0.52)).sub(1.25), abs(p.z.sub(13.36)).sub(0.72))
@@ -2351,19 +2997,24 @@ const westCanyonAccents = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
       const dDoorwayVoid = sdBox3Tsl(vec3(p.x, p.y.add(0.98), p.z.sub(14.08)), vec3(0.36, 0.46, 0.8));
       const temple = evalPetraTempleAndBraziersTsl(p, dDoorwayVoid);
       dSanctuary.assign(temple.x);
-      dBronze.assign(min(dBronze, temple.y));
+      dBronze.assign(temple.y);
       dBrazier.assign(temple.z);
     });
   });
 
   return vec4(dBronze, dTravertine, dSanctuary, dBrazier);
+}).setLayout({
+  name: 'westCanyonAccents',
+  type: 'vec4',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
 });
 
 /**
  * Ultra-lean geometrically consistent shadow, AO & water-reflection SDF `(p, swayAmp) => float`.
- * Shares exact macro canyon walls, grotto cove, and carved rear cliff while using lightweight
- * inner-shrunk macro proxies for travertine, spillway, arch, bridge, and sanctuary (~2.5-3× faster,
- * 0 self-shadow mismatches on sunlit exteriors!).
+ * Outlined WGSL `fn` (emitted ONCE instead of inlined 9x across shadow/AO/reflection/sunbeams!).
  */
 const westCanyonShadowSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   const p = vec3(p_in);
@@ -2488,6 +3139,13 @@ const westCanyonShadowSdf = Fn(([p_in, swayAmp_in]: [TslNode, TslNode]) => {
   });
 
   return dOut;
+}).setLayout({
+  name: 'westCanyonShadowSdf',
+  type: 'float',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+  ],
 });
 
 /**
@@ -2505,10 +3163,18 @@ const evalCanyonRockNormalSdfTsl = Fn(
       dOut.assign(min(dOut, dSandstone));
     });
     If(float(needFar_in).greaterThan(0.5), () => {
-      const prom = evalFarPromontoryTsl(p);
+      const promStone = evalFarPromontoryStoneTsl(p);
       const cliff = evalRearCliffAndDoorVoidTsl(p);
-      dSandstone.assign(min(dSandstone, min(prom.x, min(cliff.x, cliff.z))));
-      dOut.assign(min(dOut, min(dSandstone, min(prom.y, min(prom.z, prom.w)))));
+      dSandstone.assign(min(dSandstone, min(promStone.x, min(cliff.x, cliff.z))));
+      dOut.assign(min(dOut, min(dSandstone, promStone.y)));
+      const dFarHwBound = max(
+        abs(p.x).sub(1.28),
+        max(abs(p.y.add(1.35)).sub(0.55), abs(p.z.sub(11.65)).sub(0.7))
+      ).mul(0.94);
+      If(dFarHwBound.lessThan(dOut.add(0.04)), () => {
+        const farHw = evalFarHardwareTsl(p);
+        dOut.assign(min(dOut, min(farHw.x, min(farHw.y, farHw.z))));
+      });
     });
     If(float(needRiver_in).greaterThan(0.5), () => {
       dOut.assign(min(dOut, evalRiverBouldersTsl(p)));
@@ -2516,7 +3182,16 @@ const evalCanyonRockNormalSdfTsl = Fn(
 
     return dOut;
   }
-);
+).setLayout({
+  name: 'westRockNormalSdf',
+  type: 'float',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'needArch', type: 'float' },
+    { name: 'needFar', type: 'float' },
+    { name: 'needRiver', type: 'float' },
+  ],
+});
 
 /**
  * Zone-Fast 3-tap forward-difference surface normal reusing already-evaluated `dCenter`.
@@ -2534,9 +3209,9 @@ const westCanyonNormal = Fn(
     const yCableApprox = evalBridgeCableYTsl(p.z);
     const xCableApprox = evalBridgeCableXTsl(p.z);
     const dBridgeEnv = max(
-      absX.sub(xCableApprox.add(0.18)),
+      absX.sub(xCableApprox.add(0.18)).mul(0.88),
       max(
-        abs(p.z.sub(6.08)).sub(5.32),
+        abs(p.z.sub(6.08)).sub(5.32).mul(0.88),
         max(yDeckApprox.sub(0.34).sub(p.y).mul(0.84), p.y.sub(yCableApprox.add(0.22)).mul(0.88))
       )
     );
@@ -2583,7 +3258,16 @@ const westCanyonNormal = Fn(
 
     return normalize(vec3(dx, dy, dz));
   }
-);
+).setLayout({
+  name: 'westCanyonNormal',
+  type: 'vec3',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'swayAmp', type: 'float' },
+    { name: 'dCenter', type: 'float' },
+    { name: 'eps', type: 'float' },
+  ],
+});
 
 /** Exact water surface distance & upper-basin flag `(p) => vec2(dWaterTotal, isUpperBasin)`. */
 const evalWestWaterSdfTsl = Fn(([p_in]: [TslNode]) => {
@@ -2597,6 +3281,10 @@ const evalWestWaterSdfTsl = Fn(([p_in]: [TslNode]) => {
   const dWaterTotal = min(dGorgeWater, dCatchWater);
   const isUpperBasin = p.y.greaterThan(-4.0).select(float(1.0), float(0.0));
   return vec2(dWaterTotal, isUpperBasin);
+}).setLayout({
+  name: 'westWaterSdf',
+  type: 'vec2',
+  inputs: [{ name: 'p', type: 'vec3' }],
 });
 
 /** Frozen GPU TSL SDF contract exported for `westCanyon.ts` and `westCanyonMaterials.ts`. */
@@ -2605,6 +3293,7 @@ export const WEST_CANYON_SDF: WestCanyonSdfApi = {
   westCanyonSdf,
   westCanyonShadowSdf,
   westCanyonParts,
+  westCanyonBridgeParts,
   westCanyonAccents,
   westCanyonNormal,
   evalWestWaterSdfTsl,
