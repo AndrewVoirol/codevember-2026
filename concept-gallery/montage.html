@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Codevember 2026 — Concept Archive Montage</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #16191d;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    }
+    canvas {
+      width: 100vw;
+      height: 100vh;
+      max-width: 177.78vh;
+      max-height: 56.25vw;
+      display: block;
+      background: #212529;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage" width="1920" height="1080"></canvas>
+  <script type="module">
+    const W = 1920;
+    const H = 1080;
+    const DURATION = 30.5;
+    const FPS = 30;
+    const SLATE_MODE = new URLSearchParams(location.search).get('slate') === '1';
+
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    // Offscreen sub-frame canvas for multi-sample shutter motion blur
+    const subCanvas = document.createElement('canvas');
+    subCanvas.width = W;
+    subCanvas.height = H;
+    const sctx = subCanvas.getContext('2d', { alpha: false });
+
+    // Pre-baked deterministic mineral-tooth grain tile (zero per-frame noise allocs)
+    const grainTile = document.createElement('canvas');
+    grainTile.width = 256;
+    grainTile.height = 256;
+    const gctx = grainTile.getContext('2d');
+    {
+      const imgData = gctx.createImageData(256, 256);
+      let s = 133742;
+      const rand = () => {
+        s = (s + 0x6D2B79F5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      for (let i = 0; i < imgData.data.length; i += 4) {
+        const v = 128 + (rand() - 0.5) * 34;
+        imgData.data[i] = v;
+        imgData.data[i + 1] = v;
+        imgData.data[i + 2] = v;
+        imgData.data[i + 3] = 16;
+      }
+      gctx.putImageData(imgData, 0, 0);
+    }
+    const grainPattern = sctx.createPattern(grainTile, 'repeat');
+
+    // Pure math utilities (matching lib/motion.mjs)
+    const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+    const easeInOutCubic = (x) => {
+      const u = clamp(x, 0, 1);
+      return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+    };
+    const smootherstep = (a, b, x) => {
+      const u = clamp((x - a) / Math.max(1e-6, b - a), 0, 1);
+      return u * u * u * (u * (u * 6 - 15) + 10);
+    };
+    const hash01 = (n, seed = 1) => {
+      let h = (Math.imul(n | 0, 374761393) + Math.imul(seed | 0, 668265263)) | 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+
+    // Fritsch-Carlson Monotone Cubic Hermite Interpolation (zero overshoot, zero stop-and-go whiplash)
+    function monotoneCubic1D(t, keys) {
+      const n = keys.length;
+      if (t <= keys[0][0]) return keys[0][1];
+      if (t >= keys[n - 1][0]) return keys[n - 1][1];
+      const h = new Array(n - 1);
+      const d = new Array(n - 1);
+      for (let i = 0; i < n - 1; i++) {
+        h[i] = keys[i + 1][0] - keys[i][0];
+        d[i] = (keys[i + 1][1] - keys[i][1]) / Math.max(1e-6, h[i]);
+      }
+      const m = new Array(n);
+      m[0] = d[0];
+      m[n - 1] = d[n - 2];
+      for (let i = 1; i < n - 1; i++) {
+        if (d[i - 1] * d[i] <= 0) m[i] = 0;
+        else {
+          const w1 = 2 * h[i] + h[i - 1];
+          const w2 = h[i] + 2 * h[i - 1];
+          m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+        }
+      }
+      let seg = 0;
+      for (let i = 0; i < n - 1; i++) {
+        if (t >= keys[i][0] && t <= keys[i + 1][0]) { seg = i; break; }
+      }
+      const dt = h[seg];
+      const u = (t - keys[seg][0]) / dt;
+      const u2 = u * u;
+      const u3 = u2 * u;
+      const h00 = 2 * u3 - 3 * u2 + 1;
+      const h10 = u3 - 2 * u2 + u;
+      const h01 = -2 * u3 + 3 * u2;
+      const h11 = u3 - u2;
+      return h00 * keys[seg][1] + h10 * dt * m[seg] + h01 * keys[seg + 1][1] + h11 * dt * m[seg + 1];
+    }
+
+    // Analytical decaying beat pulse
+    function hitPulse(t, onsets, decay = 0.13) {
+      let best = 0;
+      for (let i = 0; i < onsets.length; i++) {
+        const dt = t - onsets[i][0];
+        if (dt >= 0 && dt < decay * 5) {
+          const v = onsets[i][1] * Math.exp(-dt / decay);
+          if (v > best) best = v;
+        }
+      }
+      return best;
+    }
+
+    // Load manifest, beats, and all 56 concept images
+    const [manifest, beatsData] = await Promise.all([
+      fetch('./manifest.json').then(r => r.json()),
+      fetch('./assets/beats.json').then(r => r.json()),
+    ]);
+
+    const images = await Promise.all(
+      manifest.map(item => new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve({ ...item, img });
+        img.onerror = reject;
+        img.src = item.path;
+      }))
+    );
+
+    const byDay = {};
+    for (const it of images) {
+      (byDay[it.day] ||= []).push(it);
+    }
+    const kicks = beatsData.onsets?.kick || [];
+
+    // Palette (Codevember Chalky Slate + Mineral Pigments)
+    const C_SLATE = '#212529';
+    const C_SLATE_DEEP = '#15181c';
+    const C_EGGSHELL = '#f3efe6';
+    const C_MUTED = '#9ca3ab';
+    const C_AMBER = '#d98a36';
+    const C_AMBER_HOT = '#f4b860';
+    const C_CELADON = '#7da896';
+
+    // 3D Perspective Projector (strictly roll = 0 for vestibular comfort)
+    function project3D(wx, wy, wz, cam) {
+      const dz = cam.z - wz; // camera looks toward -Z
+      if (dz < 18) return null;
+      const f = (H * 0.5) / Math.tan((cam.fov * Math.PI) / 360);
+      const s = f / dz;
+      return {
+        x: W * 0.5 + (wx - cam.x) * s,
+        y: H * 0.5 - (wy - cam.y) * s,
+        s,
+        dz,
+      };
+    }
+
+    // Draw a crisp 0px architectural 3D plate with optional yaw/tilt foreshortening, top accent bar, and drop shadow
+    function drawPlate3D(c, item, opts) {
+      const {
+        x = 0, y = 0, z = 0,
+        worldH = 260,
+        alpha = 1,
+        accent = 0,        // 0..1 top amber bar intensity
+        accentColor = C_AMBER,
+        yaw = 0,           // radians around Y (subtle 3D card turn)
+        pitch = 0,         // radians around X
+        shadow = 0.45,
+        sheen = 0,         // -1..2 diagonal softbox sheen position
+        cam,
+      } = opts;
+
+      if (alpha <= 0.005) return;
+      const p = project3D(x, y, z, cam);
+      if (!p) return;
+
+      const worldW = worldH * item.aspect;
+      const pw = worldW * p.s;
+      const ph = worldH * p.s;
+
+      // Frustum cull
+      if (p.x + pw < -120 || p.x - pw > W + 120 || p.y + ph < -120 || p.y - ph > H + 120) return;
+
+      // Distance fog fade for deep corridor atmosphere
+      const distFade = clamp(1 - (p.dz - 900) / 1400, 0.12, 1);
+      const nearFade = clamp((p.dz - 26) / 65, 0, 1);
+      const finalAlpha = alpha * distFade * nearFade;
+      if (finalAlpha <= 0.005) return;
+
+      const scaleX = Math.cos(yaw);
+      const scaleY = Math.cos(pitch);
+      const skewY = Math.sin(yaw) * 0.14;
+
+      c.save();
+      c.globalAlpha = finalAlpha;
+      c.translate(p.x, p.y);
+      c.transform(scaleX, skewY, 0, scaleY, 0, 0);
+
+      // Soft studio drop shadow (no box-inside-box!)
+      if (shadow > 0) {
+        c.shadowColor = `rgba(8, 10, 13, ${shadow * finalAlpha})`;
+        c.shadowBlur = Math.min(48, 28 * p.s);
+        c.shadowOffsetY = Math.min(24, 14 * p.s);
+      }
+
+      // Plate base fill (Chalky Slate deep)
+      c.fillStyle = '#181b1f';
+      c.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+
+      // Reset shadow before drawing image & accents
+      c.shadowColor = 'transparent';
+      c.shadowBlur = 0;
+      c.shadowOffsetY = 0;
+
+      // Draw crisp image (0px corners)
+      c.drawImage(item.img, -pw * 0.5, -ph * 0.5, pw, ph);
+
+      // Subtle hairline edge (1px) so dark slate plates read cleanly against studio backdrop
+      c.strokeStyle = `rgba(243, 239, 230, ${0.14 * finalAlpha})`;
+      c.lineWidth = Math.max(1, 1.1 * p.s);
+      c.strokeRect(-pw * 0.5, -ph * 0.5, pw, ph);
+
+      // Optional single razor-sharp top accent bar (TASTE.md max 1 bounding edge)
+      if (accent > 0.01) {
+        const barH = Math.max(2, 3.5 * p.s);
+        c.fillStyle = accentColor;
+        c.globalAlpha = finalAlpha * accent;
+        c.fillRect(-pw * 0.5, -ph * 0.5, pw, barH);
+      }
+
+      // Optional studio softbox diagonal sheen sweep
+      if (sheen > -0.4 && sheen < 1.4) {
+        c.save();
+        c.beginPath();
+        c.rect(-pw * 0.5, -ph * 0.5, pw, ph);
+        c.clip();
+        const sx = lerp(-pw * 0.8, pw * 0.8, sheen);
+        const grad = c.createLinearGradient(sx - pw * 0.25, -ph * 0.5, sx + pw * 0.25, ph * 0.5);
+        grad.addColorStop(0, 'rgba(243, 239, 230, 0)');
+        grad.addColorStop(0.5, 'rgba(243, 239, 230, 0.16)');
+        grad.addColorStop(1, 'rgba(243, 239, 230, 0)');
+        c.fillStyle = grad;
+        c.fillRect(-pw * 0.5, -ph * 0.5, pw, ph);
+        c.restore();
+      }
+
+      c.restore();
+    }
+
+    // Draw Chalky Slate architectural studio backdrop + subtle perspective floor grid
+    function drawBackdrop(c, t, cam, kick) {
+      // Studio softbox radial gradient
+      const bg = c.createRadialGradient(W * 0.5, H * 0.44, 80, W * 0.5, H * 0.5, W * 0.72);
+      const lift = kick * 6;
+      bg.addColorStop(0, `rgb(${42 + lift}, ${47 + lift}, ${53 + lift})`);
+      bg.addColorStop(0.55, C_SLATE);
+      bg.addColorStop(1, C_SLATE_DEEP);
+      c.fillStyle = bg;
+      c.fillRect(0, 0, W, H);
+
+      // Subtle mineral-tooth texture
+      c.fillStyle = grainPattern;
+      c.fillRect(0, 0, W, H);
+
+      // Subtle 3D architectural floor perspective plane along x = 0 corridor
+      const floorY = -225;
+      c.save();
+      c.lineWidth = 1;
+      // Longitudinal rail lines
+      for (let gx = -900; gx <= 900; gx += 180) {
+        const pNear = project3D(gx, floorY, cam.z - 80, cam);
+        const pFar = project3D(gx, floorY, cam.z - 2200, cam);
+        if (!pNear || !pFar) continue;
+        const distAlpha = gx === 0 ? 0.08 : 0.038;
+        c.strokeStyle = `rgba(243, 239, 230, ${distAlpha})`;
+        c.beginPath();
+        c.moveTo(pNear.x, pNear.y);
+        c.lineTo(pFar.x, pFar.y);
+        c.stroke();
+      }
+      // Transverse Z-markers every 150 units
+      const zStart = Math.floor((cam.z - 2200) / 150) * 150;
+      const zEnd = Math.floor((cam.z - 80) / 150) * 150;
+      for (let gz = zStart; gz <= zEnd; gz += 150) {
+        const pL = project3D(-900, floorY, gz, cam);
+        const pR = project3D(900, floorY, gz, cam);
+        if (!pL || !pR) continue;
+        const fade = clamp(1 - (cam.z - gz) / 2100, 0, 1);
+        c.strokeStyle = `rgba(243, 239, 230, ${0.045 * fade})`;
+        c.beginPath();
+        c.moveTo(pL.x, pL.y);
+        c.lineTo(pR.x, pR.y);
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    // Unboxed, high-contrast literary/architectural typography (min 18px, zero boxes)
+    function drawUnboxedKicker(c, dayText, titleText, alpha, accentColor = C_AMBER, yPos = 960) {
+      if (alpha <= 0.01) return;
+      c.save();
+      // Subtle bottom nocturnal vignette so text always has >= 9:1 contrast
+      const vig = c.createLinearGradient(0, H - 230, 0, H);
+      vig.addColorStop(0, 'rgba(18, 21, 25, 0)');
+      vig.addColorStop(1, `rgba(18, 21, 25, ${0.78 * alpha})`);
+      c.fillStyle = vig;
+      c.fillRect(0, H - 230, W, 230);
+
+      c.globalAlpha = alpha;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+
+      // Day kicker
+      c.font = '600 22px "Inter", -apple-system, sans-serif';
+      c.letterSpacing = '0.24em';
+      c.fillStyle = accentColor;
+      c.lineWidth = 6;
+      c.strokeStyle = 'rgba(12, 14, 18, 0.9)';
+      c.strokeText(dayText, W * 0.5, yPos - 34);
+      c.fillText(dayText, W * 0.5, yPos - 34);
+
+      // Theme title
+      c.font = '300 44px "Inter", -apple-system, sans-serif';
+      c.letterSpacing = '0.18em';
+      c.fillStyle = C_EGGSHELL;
+      c.lineWidth = 8;
+      c.strokeText(titleText, W * 0.5, yPos + 12);
+      c.fillText(titleText, W * 0.5, yPos + 12);
+      c.restore();
+    }
+
+    // =========================================================================
+    // MASTER CAMERA SPLINE (Fritsch-Carlson Monotone Cubic along x = 0 corridor)
+    // =========================================================================
+    // Corridor stages sit at uniform Z stations:
+    //   Act I Vault:      z = 600 -> 150
+    //   Day 15 Mirage:    z = -150
+    //   Day 16 Spore:     z = -550
+    //   Day 17 Kelp:      z = -950
+    //   Day 18 Pendulum:  z = -1350
+    //   Day 20 Cocoon:    z = -1750
+    //   Day 28 Hive:      z = -2150
+    //   Day 29 Portal:    z = -2550 -> -3050 (fly through 3 archways!)
+    //   Act V Gallery:    z = -3550 (wall at -4200, camera pulls back to reveal all 56!)
+    const camZKeys = [
+      [0.00, 920],
+      [1.88, 720],
+      [4.38, 175],     // arrive at Mirage (plate at -150, dz=325)
+      [6.80, 145],     // subtle push during Mirage
+      [7.27, -215],    // glide through parted Mirage -> Spore (-550, dz=335)
+      [9.20, -235],
+      [9.67, -615],    // -> Kelp (-950, dz=335)
+      [11.62, -635],
+      [12.11, -1015],  // -> Pendulum (-1350, dz=335)
+      [14.53, -1045],
+      [15.00, -1415],  // -> Cocoon (-1750, dz=335)
+      [18.85, -1435],  // Cocoon fan -> silk lantern lock
+      [20.30, -1465],
+      [20.78, -1815],  // -> Hive (-2150, dz=335)
+      [22.72, -1835],
+      [23.20, -2200],  // -> Portal 1 (-2520)
+      [24.38, -2520],  // through Portal 1 -> Portal 2 (-2820)
+      [25.31, -2820],  // through Portal 2 -> Portal 3 (-3120)
+      [26.25, -3350],  // emerge into Museum Wall space (wall at -4320)
+      [27.80, -3100],  // smooth pullback revealing all 56 plates!
+      [30.50, -3040],  // gentle breathing settle
+    ];
+
+    function getCamera(t, kick) {
+      const z = monotoneCubic1D(t, camZKeys);
+      // Subtle FOV punch ONLY on the big 4.38s beat drop (<= 0.8 deg per TASTE.md)
+      const dropPunch = (t >= 4.38 && t < 5.0) ? Math.exp(-(t - 4.38) / 0.16) * 0.75 : 0;
+      return {
+        x: 0,
+        y: Math.sin(t * 0.55) * 3.5, // ultra-gentle breath, zero roll
+        z,
+        fov: 46 + dropPunch,
+      };
+    }
+
+    // =========================================================================
+    // SCENE RENDERER (Pure function of time t)
+    // =========================================================================
+    function renderFrame(c, t) {
+      const kick = hitPulse(t, kicks, 0.12);
+      const cam = getCamera(t, kick);
+      drawBackdrop(c, t, cam, kick);
+
+      // Collect all 3D plates to painter-sort back-to-front
+      const drawQueue = [];
+      const pushPlate = (item, opts) => {
+        const dz = cam.z - (opts.z ?? 0);
+        if (dz > 18 && dz < 2600 && (opts.alpha ?? 1) > 0.005) {
+          drawQueue.push({ item, opts, dz });
+        }
+      };
+
+      // -----------------------------------------------------------------------
+      // ACT I: 3D ORBITAL SPECIMEN VAULT (0.00s - 4.70s)
+      // -----------------------------------------------------------------------
+      if (t < 4.9) {
+        const vaultFade = smootherstep(1.1, 2.1, t) * (1 - smootherstep(4.25, 4.75, t));
+        if (vaultFade > 0.01) {
+          const spin = t * 0.62;
+          const radius = lerp(255, 195, smootherstep(1.4, 4.38, t));
+          for (let i = 0; i < 32; i++) {
+            const item = images[(i * 2) % images.length];
+            const ring = Math.floor(i / 8); // 4 depth rings right along the flight path
+            const angle = (i % 8) * (Math.PI * 2 / 8) + spin * (ring % 2 === 0 ? 1 : -0.85) + ring * 0.42;
+            const px = Math.cos(angle) * radius;
+            const py = Math.sin(angle) * radius * 0.56 + 12;
+            const pz = 340 - ring * 145;
+            pushPlate(item, {
+              x: px, y: py, z: pz,
+              worldH: 88,
+              alpha: vaultFade * 0.92,
+              yaw: -Math.cos(angle) * 0.28,
+              accent: 0.55,
+              cam,
+            });
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT II-A: DAY 15 · MIRAGE — 3D PAPER-TUNNEL ACCORDION (3.8s - 7.9s)
+      // -----------------------------------------------------------------------
+      if (t >= 3.6 && t <= 8.0) {
+        const mirage = byDay[15];
+        const enter = smootherstep(3.85, 4.48, t);
+        const part = smootherstep(6.72, 7.38, t);
+        const fade = enter * (1 - smootherstep(7.35, 7.85, t));
+
+        const stackIndices = [7, 11, 12, 8, 9, 4, 5];
+        const heroFlipIdx = Math.floor(clamp((t - 4.38) / 0.46875, 0, 4.99));
+        const heroIds = [7, 11, 8, 9, 5];
+        const heroItem = mirage[heroIds[heroFlipIdx] % mirage.length];
+
+        // Flanking accordion tunnel wings visible inside safe frame
+        for (let i = 1; i < stackIndices.length; i++) {
+          const item = mirage[stackIndices[i] % mirage.length];
+          const side = i % 2 === 0 ? 1 : -1;
+          const depth = Math.ceil(i / 2);
+          const spreadX = side * (175 + depth * 42 + part * 260);
+          const pz = -150 - depth * 64;
+          pushPlate(item, {
+            x: spreadX,
+            y: 24 + (depth % 2 === 0 ? 14 : -12),
+            z: pz,
+            worldH: 136 - depth * 10,
+            alpha: fade * (0.82 - depth * 0.12),
+            yaw: -side * (0.28 + part * 0.24),
+            accent: 0.35,
+            cam,
+          });
+        }
+
+        if (part < 0.05) {
+          pushPlate(heroItem, {
+            x: 0, y: 24, z: -150,
+            worldH: 176 + kick * 5,
+            alpha: fade,
+            accent: 0.88 + kick * 0.12,
+            sheen: (t - 4.38) * 0.55 - 0.1,
+            cam,
+          });
+        } else {
+          const splitX = easeInOutCubic(part) * 320;
+          pushPlate(mirage[5], {
+            x: -splitX, y: 24, z: -150 + part * 70,
+            worldH: 170, alpha: fade * (1 - part * 0.65), yaw: 0.25 * part, accent: 0.8, cam,
+          });
+          pushPlate(mirage[10], {
+            x: splitX, y: 24, z: -150 + part * 70,
+            worldH: 170, alpha: fade * (1 - part * 0.65), yaw: -0.25 * part, accent: 0.8, cam,
+          });
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT II-B: DAY 16 · SPORE — ARCHITECTURAL TRIPTYCH VITRINE (6.8s - 10.2s)
+      // -----------------------------------------------------------------------
+      if (t >= 6.8 && t <= 10.3) {
+        const spore = byDay[16];
+        const enter = smootherstep(7.0, 7.55, t);
+        const part = smootherstep(9.18, 9.78, t);
+        const fade = enter * (1 - smootherstep(9.75, 10.2, t));
+
+        const fan = easeOutCubic(enter);
+        const wingX = lerp(80, 225, fan) + easeInOutCubic(part) * 260;
+
+        pushPlate(spore[1], {
+          x: -wingX, y: 20, z: -595,
+          worldH: 136, alpha: fade * 0.92, yaw: 0.26 + part * 0.22,
+          accent: 0.55, accentColor: C_CELADON, cam,
+        });
+        pushPlate(spore[2], {
+          x: wingX, y: 20, z: -595,
+          worldH: 136, alpha: fade * 0.92, yaw: -0.26 - part * 0.22,
+          accent: 0.55, accentColor: C_CELADON, cam,
+        });
+        pushPlate(spore[0], {
+          x: 0, y: 26 + easeInOutCubic(part) * 260, z: -550,
+          worldH: 174 + kick * 6, alpha: fade * (1 - part * 0.85),
+          accent: 0.95, accentColor: C_CELADON,
+          sheen: (t - 7.3) * 0.65,
+          cam,
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT II-C: DAY 17 · KELP — VERTICAL WETMOUNT CAROUSEL (9.2s - 12.6s)
+      // -----------------------------------------------------------------------
+      if (t >= 9.2 && t <= 12.7) {
+        const kelp = byDay[17];
+        const enter = smootherstep(9.45, 9.9, t);
+        const part = smootherstep(11.62, 12.22, t);
+        const fade = enter * (1 - smootherstep(12.2, 12.6, t));
+
+        const scroll = (t - 9.67) * 1.15;
+        for (let i = 0; i < kelp.length; i++) {
+          const rel = i - 2.6 - scroll * 0.85;
+          const dist = Math.abs(rel);
+          const px = rel * 185 + (rel >= 0 ? 1 : -1) * easeInOutCubic(part) * 240;
+          const py = 24 + Math.sin(t * 2.4 + i * 1.1) * 15 + (i % 2 === 0 ? 8 : -10);
+          const pz = -950 - dist * 55;
+          const isCenter = dist < 0.65;
+          pushPlate(kelp[i], {
+            x: px, y: py, z: pz,
+            worldH: isCenter ? 196 + kick * 5 : 162,
+            alpha: fade * clamp(1.05 - dist * 0.22, 0.25, 1),
+            yaw: clamp(-rel * 0.16, -0.4, 0.4),
+            accent: isCenter ? 0.95 : 0.35,
+            accentColor: C_CELADON,
+            cam,
+          });
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT II-D: DAY 18 · PENDULUM — METRONOME RAPID-FIRE FLIP DECK (11.7s - 15.6s)
+      // -----------------------------------------------------------------------
+      if (t >= 11.7 && t <= 15.6) {
+        const pend = byDay[18];
+        const enter = smootherstep(11.9, 12.35, t);
+        const part = smootherstep(14.55, 15.15, t);
+        const fade = enter * (1 - smootherstep(15.1, 15.5, t));
+
+        const step = Math.floor(Math.max(0, (t - 12.11) / 0.234375));
+        const activeIdx = step % pend.length;
+        const prevIdx = (step + pend.length - 1) % pend.length;
+        const nextIdx = (step + 1) % pend.length;
+
+        const swing = Math.sin((t - 12.11) * Math.PI * 2.133) * 26;
+        const splitX = easeInOutCubic(part) * 280;
+        pushPlate(pend[prevIdx], {
+          x: -225 - splitX, y: 24 + swing, z: -1405,
+          worldH: 146, alpha: fade * 0.78, yaw: 0.25, accent: 0.38, cam,
+        });
+        pushPlate(pend[nextIdx], {
+          x: 225 + splitX, y: 24 - swing, z: -1405,
+          worldH: 146, alpha: fade * 0.78, yaw: -0.25, accent: 0.38, cam,
+        });
+
+        const frac = ((t - 12.11) / 0.234375) % 1;
+        const flipSnap = easeOutCubic(clamp(frac * 3.5, 0, 1));
+        pushPlate(pend[activeIdx], {
+          x: 0, y: 24 - easeInOutCubic(part) * 260, z: -1350,
+          worldH: (186 + kick * 6) * lerp(0.95, 1.0, flipSnap),
+          alpha: fade * (1 - part * 0.85),
+          accent: 0.95,
+          accentColor: C_AMBER_HOT,
+          cam,
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT III: DAY 20 · COCOON — 3D RADIAL METAMORPHOSIS FAN (14.6s - 21.4s)
+      // -----------------------------------------------------------------------
+      if (t >= 14.6 && t <= 21.4) {
+        const coc = byDay[20];
+        const enter = smootherstep(14.8, 15.3, t);
+        const lockHero = smootherstep(18.55, 19.05, t);
+        const part = smootherstep(20.28, 20.88, t);
+        const fade = enter * (1 - smootherstep(20.85, 21.3, t));
+
+        const step = Math.floor(Math.max(0, (t - 15.0) / 0.26));
+        const activeIdx = lockHero > 0.5 ? 13 : (step % coc.length);
+
+        const arcCount = 8;
+        for (let i = 0; i < arcCount; i++) {
+          const item = coc[(i * 2) % coc.length];
+          const u = (i / (arcCount - 1)) * 2 - 1;
+          const angle = u * 1.15;
+          const spread = lerp(235, 285, lockHero) + easeInOutCubic(part) * 240;
+          const px = Math.sin(angle) * spread;
+          const py = 26 - Math.cos(angle) * 48 + 44;
+          const pz = -1820 - Math.abs(u) * 85;
+          pushPlate(item, {
+            x: px, y: py, z: pz,
+            worldH: 106,
+            alpha: fade * (0.76 - Math.abs(u) * 0.2),
+            yaw: -u * 0.30,
+            accent: 0.32,
+            cam,
+          });
+        }
+
+        if (fade > 0.05) {
+          const pCenter = project3D(0, 24, -1750, cam);
+          if (pCenter) {
+            c.save();
+            const rGlow = (220 + lockHero * 140 + kick * 30) * pCenter.s;
+            const g = c.createRadialGradient(pCenter.x, pCenter.y, 10, pCenter.x, pCenter.y, rGlow);
+            g.addColorStop(0, `rgba(217, 138, 54, ${(0.20 + lockHero * 0.16) * fade})`);
+            g.addColorStop(1, 'rgba(217, 138, 54, 0)');
+            c.fillStyle = g;
+            c.fillRect(pCenter.x - rGlow, pCenter.y - rGlow, rGlow * 2, rGlow * 2);
+            c.restore();
+          }
+        }
+
+        if (part < 0.05) {
+          pushPlate(coc[activeIdx], {
+            x: 0, y: 24, z: -1750,
+            worldH: lerp(176, 188, lockHero) + kick * 6,
+            alpha: fade,
+            accent: 0.95,
+            accentColor: C_AMBER_HOT,
+            sheen: lockHero > 0.3 ? (t - 18.8) * 0.75 : -1,
+            cam,
+          });
+        } else {
+          const splitX = easeInOutCubic(part) * 320;
+          pushPlate(coc[13], {
+            x: -splitX, y: 24, z: -1750 + part * 60,
+            worldH: 184, alpha: fade * (1 - part * 0.7), yaw: 0.22 * part, accent: 0.9, cam,
+          });
+          pushPlate(coc[14], {
+            x: splitX, y: 24, z: -1750 + part * 60,
+            worldH: 184, alpha: fade * (1 - part * 0.7), yaw: -0.22 * part, accent: 0.9, cam,
+          });
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT IV-A: DAY 28 · HIVE — MECHANICAL SHUTTER TRIPTYCH (20.4s - 23.8s)
+      // -----------------------------------------------------------------------
+      if (t >= 20.4 && t <= 23.8) {
+        const hive = byDay[28];
+        const enter = smootherstep(20.6, 21.05, t);
+        const part = smootherstep(22.68, 23.28, t);
+        const fade = enter * (1 - smootherstep(23.25, 23.7, t));
+
+        const wingX = lerp(90, 235, easeOutCubic(enter)) + easeInOutCubic(part) * 280;
+        pushPlate(hive[1], {
+          x: -wingX, y: 22, z: -2190,
+          worldH: 138, alpha: fade * 0.92, yaw: 0.24 + part * 0.24, accent: 0.55, cam,
+        });
+        pushPlate(hive[2], {
+          x: wingX, y: 22, z: -2190,
+          worldH: 138, alpha: fade * 0.92, yaw: -0.24 - part * 0.24, accent: 0.55, cam,
+        });
+        pushPlate(hive[0], {
+          x: 0, y: 24 + easeInOutCubic(part) * 280, z: -2150,
+          worldH: 178 + kick * 6, alpha: fade * (1 - part * 0.85),
+          accent: 0.95, accentColor: C_AMBER_HOT,
+          sheen: (t - 20.9) * 0.65,
+          cam,
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT IV-B: DAY 29 · PORTAL — 3-ARCHWAY Z-CORRIDOR FLY-THROUGH (22.7s - 26.8s)
+      // -----------------------------------------------------------------------
+      if (t >= 22.7 && t <= 26.8) {
+        const portal = byDay[29];
+        const enter = smootherstep(22.9, 23.35, t);
+        const portalZs = [-2520, -2820, -3120];
+        for (let i = 0; i < 3; i++) {
+          const pz = portalZs[i];
+          const dz = cam.z - pz;
+          const passFade = clamp((dz - 35) / 110, 0, 1);
+          pushPlate(portal[i], {
+            x: 0, y: 24, z: pz,
+            worldH: 196 + kick * 5,
+            alpha: enter * passFade,
+            accent: 0.95,
+            accentColor: C_AMBER,
+            sheen: clamp((380 - dz) / 300, -0.3, 1.3),
+            cam,
+          });
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT V: THE 56-CONCEPT ARCHITECTURAL MUSEUM WALL PULLBACK (25.6s - 30.5s)
+      // -----------------------------------------------------------------------
+      if (t >= 25.6) {
+        const wallEnter = smootherstep(25.8, 26.7, t);
+        const wallZ = -4180;
+        const cols = 8;
+        const rows = 7;
+        const cellW = 162;
+        const cellH = 104;
+        const sheenWave = (t - 26.5) * 0.55;
+
+        for (let i = 0; i < images.length; i++) {
+          const r = Math.floor(i / cols);
+          const col = i % cols;
+          const gx = (col - (cols - 1) * 0.5) * cellW;
+          const gy = ((rows - 1) * 0.5 - r) * cellH + 64;
+
+          const distNorm = Math.hypot(col - 3.5, r - 3) / 4.8;
+          const localEnter = smootherstep(0, 0.75, wallEnter - distNorm * 0.22);
+          const zOffset = (1 - easeOutCubic(localEnter)) * 220;
+
+          const diag = (col / cols + r / rows) * 0.5;
+          const localSheen = (sheenWave - diag) * 3.0;
+
+          pushPlate(images[i], {
+            x: gx,
+            y: gy,
+            z: wallZ - zOffset,
+            worldH: 88,
+            alpha: localEnter * 0.96,
+            shadow: 0.25,
+            accent: localSheen > 0 && localSheen < 1 ? 0.9 : 0.24,
+            accentColor: C_AMBER,
+            sheen: localSheen,
+            cam,
+          });
+        }
+      }
+
+      // Sort back-to-front and render all 3D plates
+      drawQueue.sort((a, b) => b.dz - a.dz);
+      for (const q of drawQueue) {
+        drawPlate3D(c, q.item, q.opts);
+      }
+
+      // -----------------------------------------------------------------------
+      // DETERMINISTIC FLOATING MINERAL DUST / SPORE MOTES (zero Math.random!)
+      // -----------------------------------------------------------------------
+      {
+        c.save();
+        const isSpore = t >= 7.0 && t <= 9.9;
+        const isCocoon = t >= 15.0 && t <= 20.8;
+        const moteColor = isSpore ? C_CELADON : (isCocoon ? C_AMBER_HOT : C_EGGSHELL);
+        const moteAlphaBase = (isSpore || isCocoon) ? 0.42 : 0.16;
+        for (let i = 0; i < 42; i++) {
+          const mx = (hash01(i, 11) - 0.5) * 1100;
+          const my = (hash01(i, 23) - 0.5) * 620 + Math.sin(t * 0.9 + i) * 18;
+          const rawZ = ((hash01(i, 37) * 1400 - t * 90) % 1400 + 1400) % 1400;
+          const mz = cam.z - 90 - rawZ;
+          const p = project3D(mx, my, mz, cam);
+          if (!p) continue;
+          const r = Math.max(1.1, (1.5 + hash01(i, 53) * 2.2) * p.s);
+          const fade = clamp(1 - rawZ / 1300, 0, 1) * clamp(rawZ / 160, 0, 1);
+          c.fillStyle = moteColor;
+          c.globalAlpha = moteAlphaBase * fade;
+          c.fillRect(p.x - r * 0.5, p.y - r * 0.5, r, r); // crisp architectural dust specks
+        }
+        c.restore();
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT I OPENING TITLE (0.00s - 2.30s, parts left/right cleanly!)
+      // -----------------------------------------------------------------------
+      if (t < 2.5) {
+        const titleIn = smootherstep(0.05, 0.55, t);
+        const titlePart = smootherstep(1.65, 2.35, t);
+        const alpha = titleIn * (1 - titlePart);
+        const splitX = easeInOutCubic(titlePart) * 220;
+
+        c.save();
+        c.globalAlpha = alpha;
+        // Thin warm amber horizon rule drawing outward from center
+        const lineW = easeOutCubic(clamp(t / 0.7, 0, 1)) * 420;
+        c.fillStyle = C_AMBER;
+        c.fillRect(W * 0.5 - lineW * 0.5, H * 0.5 - 2, lineW, 2);
+
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+
+        c.font = '300 78px "Inter", -apple-system, sans-serif';
+        c.letterSpacing = '0.22em';
+        c.fillStyle = C_EGGSHELL;
+        c.fillText('CODEVEMBER \'26', W * 0.5 - splitX * 0.35, H * 0.5 - 52);
+
+        c.font = '600 22px "Inter", -apple-system, sans-serif';
+        c.letterSpacing = '0.28em';
+        c.fillStyle = C_AMBER;
+        c.fillText('56 UNBUILT CONCEPTS', W * 0.5 + splitX * 0.35, H * 0.5 + 42);
+        c.restore();
+      }
+
+      // -----------------------------------------------------------------------
+      // UNBOXED DAY KICKERS (1 hero kicker per stage, zero boxes!)
+      // -----------------------------------------------------------------------
+      const stages = [
+        { t0: 4.38, t1: 7.15, day: 'DAY 15', title: 'MIRAGE', color: C_AMBER },
+        { t0: 7.35, t1: 9.55, day: 'DAY 16', title: 'SPORE', color: C_CELADON },
+        { t0: 9.75, t1: 11.98, day: 'DAY 17', title: 'KELP', color: C_CELADON },
+        { t0: 12.18, t1: 14.88, day: 'DAY 18', title: 'PENDULUM', color: C_AMBER_HOT },
+        { t0: 15.08, t1: 20.65, day: 'DAY 20', title: 'COCOON', color: C_AMBER_HOT },
+        { t0: 20.85, t1: 23.08, day: 'DAY 28', title: 'HIVE', color: C_AMBER_HOT },
+        { t0: 23.28, t1: 26.05, day: 'DAY 29', title: 'PORTAL', color: C_AMBER },
+      ];
+      for (const st of stages) {
+        if (t >= st.t0 && t <= st.t1) {
+          const a = smootherstep(st.t0, st.t0 + 0.25, t) * (1 - smootherstep(st.t1 - 0.25, st.t1, t));
+          drawUnboxedKicker(c, st.day, st.title, a, st.color, 975);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT V END CARD PAYOFF (27.6s - 30.5s, 2.9s clean centered hold!)
+      // -----------------------------------------------------------------------
+      if (t >= 27.5) {
+        const endA = smootherstep(27.65, 28.25, t);
+        drawUnboxedKicker(c, 'CODEVEMBER 2026', '56 CONCEPTS  ·  CONCEPT ARCHIVE', endA, C_AMBER_HOT, 972);
+      }
+
+      // Optional Director's Review Slate (?slate=1 ONLY — strictly off in Final Cut!)
+      if (SLATE_MODE) {
+        c.save();
+        c.fillStyle = 'rgba(12, 14, 18, 0.72)';
+        c.fillRect(28, 24, 340, 34);
+        c.font = '600 16px monospace';
+        c.fillStyle = C_AMBER_HOT;
+        c.fillText(`REVIEW SLATE // T+${t.toFixed(2)}s // F${String(Math.round(t * FPS)).padStart(4, '0')}`, 40, 46);
+        c.restore();
+      }
+    }
+
+    // Public deterministic seek API + Multi-Sample Shutter Motion Blur
+    window.__DURATION__ = DURATION;
+    window.__FPS__ = FPS;
+    window.__READY__ = true;
+
+    window.seek = (t) => {
+      renderFrame(ctx, clamp(t, 0, DURATION));
+    };
+
+    window.seekBlurred = (t, fps = FPS, samples = 4, shutter = 0.5) => {
+      const dt = shutter / fps;
+      ctx.globalCompositeOperation = 'source-over';
+      for (let i = 0; i < samples; i++) {
+        const frac = samples === 1 ? 0 : (i / (samples - 1)) - 0.5;
+        renderFrame(sctx, clamp(t + frac * dt, 0, DURATION));
+        ctx.globalAlpha = 1 / (i + 1);
+        ctx.drawImage(subCanvas, 0, 0);
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    // Live interactive preview loop when opened directly in browser (paused when ?render=1)
+    const isRender = new URLSearchParams(location.search).get('render') === '1';
+    if (!isRender) {
+      let start = performance.now();
+      function loop(now) {
+        const t = ((now - start) / 1000) % DURATION;
+        renderFrame(ctx, t);
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    } else {
+      window.seek(0);
+    }
+  </script>
+</body>
+</html>

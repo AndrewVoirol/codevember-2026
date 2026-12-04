@@ -58,8 +58,39 @@ function discoverMpaInputs(rootDir: string): Record<string, string> {
   return inputs;
 }
 
+function copyConceptGalleryPlugin() {
+  return {
+    name: 'copy-concept-gallery',
+    closeBundle() {
+      const src = path.resolve(__dirname, 'concept-gallery');
+      const dst = path.resolve(__dirname, 'dist', 'concept-gallery');
+      if (!fs.existsSync(src)) return;
+      fs.mkdirSync(dst, { recursive: true });
+      for (const file of ['index.html', 'montage.html', 'manifest.json']) {
+        const from = path.join(src, file);
+        if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dst, file));
+      }
+      const imagesSrc = path.join(src, 'images');
+      if (fs.existsSync(imagesSrc)) {
+        fs.cpSync(imagesSrc, path.join(dst, 'images'), { recursive: true });
+      }
+      const beatsSrc = path.join(src, 'assets', 'beats.json');
+      if (fs.existsSync(beatsSrc)) {
+        fs.mkdirSync(path.join(dst, 'assets'), { recursive: true });
+        fs.copyFileSync(beatsSrc, path.join(dst, 'assets', 'beats.json'));
+      }
+      const mp4Src = path.join(src, 'out', 'codevember-concepts-montage.mp4');
+      if (fs.existsSync(mp4Src)) {
+        fs.mkdirSync(path.join(dst, 'out'), { recursive: true });
+        fs.copyFileSync(mp4Src, path.join(dst, 'out', 'codevember-concepts-montage.mp4'));
+      }
+    },
+  };
+}
+
 export default defineConfig({
   appType: 'mpa',
+  plugins: [copyConceptGalleryPlugin()],
   build: {
     target: 'esnext',
     chunkSizeWarningLimit: 1200,
